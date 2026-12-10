@@ -187,8 +187,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "add failed" }
             & "$bundle\asset-preview.exe" status --json
             if ($LASTEXITCODE -ne 0) { throw "status failed" }
+            & "$bundle\asset-preview.exe" restart
+            if ($LASTEXITCODE -ne 0) { throw "restart failed" }
           } finally {
             & "$bundle\asset-preview.exe" stop
+            if ($LASTEXITCODE -ne 0) { throw "stop failed" }
           }
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4

@@ -141,6 +141,7 @@ def _win_pipe_rpc(pipe_name: str, data: bytes, timeout: float) -> bytes:
     INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
     ERROR_PIPE_BUSY = 231
     ERROR_BROKEN_PIPE = 109
+    ERROR_PIPE_NOT_CONNECTED = 233
 
     kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
     kernel32.CreateFileW.restype = wintypes.HANDLE
@@ -184,7 +185,7 @@ def _win_pipe_rpc(pipe_name: str, data: bytes, timeout: float) -> bytes:
             avail = wintypes.DWORD(0)
             if not kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
                 err = ctypes.get_last_error()
-                if err == ERROR_BROKEN_PIPE:
+                if err in (ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED):
                     break
                 raise ctypes.WinError(err)
             if avail.value == 0:
@@ -196,7 +197,7 @@ def _win_pipe_rpc(pipe_name: str, data: bytes, timeout: float) -> bytes:
             got = wintypes.DWORD(0)
             if not kernel32.ReadFile(handle, buf, read_len, ctypes.byref(got), None):
                 err = ctypes.get_last_error()
-                if err == ERROR_BROKEN_PIPE:
+                if err in (ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED):
                     break
                 raise ctypes.WinError(err)
             if got.value == 0:

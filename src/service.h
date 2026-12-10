@@ -331,6 +331,7 @@ private:
     qsizetype closedPreviewCount() const;
     QJsonObject reopenClosed();
     QLocalServer server;
+    QLocalSocket* activeSocket = nullptr;
     QFileSystemWatcher watcher;
     QTimer debounce;
     int clients = 0;

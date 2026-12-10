@@ -604,15 +604,26 @@ Service::Service(QString sock, QString state, QString runtime)
                 auto message=doc.object();
                 // Keep the live messaging capability out of the registry, notifications and diagnostics.
                 const auto channel=message.take("agy_channel").toObject();
+                activeSocket = socket;
                 auto response = error.error == QJsonParseError::NoError && doc.isObject()
                     ? request(message,incomingAgentRequest(socket,message)) : failure("Invalid JSON object");
+                activeSocket = nullptr;
                 const auto method=message["method"].toString();
                 if (response["ok"].toBool() && !channel.isEmpty() && (method=="add" || method=="show" || method=="open")) {
                     const auto source=method=="add"?message["entry"].toObject():message;
                     agyChannels.remember(source["agy"].toObject()["conversation_id"].toString(),channel);
                 }
                 socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n');
+#ifdef _WIN32
+                // On Windows Named Pipes, disconnectFromServer() invokes DisconnectNamedPipe()
+                // as soon as bytes enter the pipe buffer, which can discard unread data and
+                // cause ERROR_PIPE_NOT_CONNECTED on the client. Flush and let the client close
+                // its handle after reading the newline-terminated reply; the 5s timer bounds
+                // unresponsive peers.
+                socket->flush();
+#else
                 socket->disconnectFromServer();
+#endif
             });
         }
     });
@@ -1766,7 +1777,16 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             if (window) window->hide();
             reconcile(); return success();
         }
-        if (method=="quit") { QTimer::singleShot(0,qApp,&QCoreApplication::quit); return success(); }
+        if (method=="quit") {
+#ifdef _WIN32
+            if (activeSocket) {
+                connect(activeSocket, &QLocalSocket::disconnected, qApp, &QCoreApplication::quit, Qt::QueuedConnection);
+                QTimer::singleShot(250, qApp, &QCoreApplication::quit);
+                return success();
+            }
+#endif
+            QTimer::singleShot(0,qApp,&QCoreApplication::quit); return success();
+        }
         if (method=="layout") {
             if (r.contains("layout") && !r["layout"].isString()) return failure("layout must be a string");
             QString next=r["layout"].toString(layout);

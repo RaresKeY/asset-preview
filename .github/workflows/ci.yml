@@ -166,8 +166,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "status failed" }
             & "$bundle\asset-preview.exe" list --json
             if ($LASTEXITCODE -ne 0) { throw "list failed" }
+            & "$bundle\asset-preview.exe" restart
+            if ($LASTEXITCODE -ne 0) { throw "restart failed" }
+            & "$bundle\asset-preview.exe" list --json
+            if ($LASTEXITCODE -ne 0) { throw "list after restart failed" }
           } finally {
             & "$bundle\asset-preview.exe" stop
+            if ($LASTEXITCODE -ne 0) { throw "stop failed" }
           }
       - name: Upload Windows portable build artifact
         uses: actions/upload-artifact@v4
