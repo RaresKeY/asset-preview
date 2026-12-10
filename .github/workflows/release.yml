@@ -87,7 +87,7 @@ jobs:
           docker run --rm -v "$PWD:/project" -w /project asset-preview-packaging python3 packaging/extra-formats.py release --formats appimage deb rpm
           docker run --rm -v "$PWD:/project" -w /project archlinux:base-devel bash packaging/build-arch.sh /project/release
           sudo apt-get update
-          sudo apt-get install -y flatpak
+          sudo apt-get install -y flatpak librsvg2-common
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
           python3 packaging/extra-formats.py release --formats flatpak

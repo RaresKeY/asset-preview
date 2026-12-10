@@ -1327,15 +1327,25 @@ qsizetype Service::closedPreviewCount() const {
     return count;
 }
 
-void Service::rememberClose(const QStringList& oldOrder, const QString& oldSelected,
-                            const QJsonObject& oldProjects, const QStringList& oldProjectOrder) {
-    CloseAction action{{},oldSelected,oldProjects,oldProjectOrder};
+Service::CloseAction Service::prepareClose(const QStringList& oldOrder, const QString& oldSelected,
+                                           const QJsonObject& oldProjects, const QStringList& oldProjectOrder) const {
+    CloseAction action{{},{},oldSelected,oldProjects,oldProjectOrder};
     const QSet<QString> surviving(order.cbegin(),order.cend());
     for (qsizetype index=0; index<oldOrder.size(); ++index) {
         const auto& id=oldOrder[index];
         if (!surviving.contains(id)) action.entries.append({entries.value(id)->config,index});
     }
-    if (action.entries.isEmpty()) return;
+    return action;
+}
+
+void Service::rememberClose(CloseAction action) {
+    if (!action.entries.isEmpty() && action.incoming.isEmpty()) {
+        for (qsizetype i=0; i<incoming.size(); ++i) {
+            const auto target=incoming[i].toObject();
+            if (noticeLabel(target).isEmpty()) action.incoming.append({target,incoming.size()-1-i});
+        }
+    }
+    if (action.entries.isEmpty() && action.incoming.isEmpty()) return;
     closeHistory.append(std::move(action));
     auto count=closedPreviewCount();
     // Evict whole actions so even a full registry can be closed and reopened together.
@@ -1346,9 +1356,10 @@ void Service::rememberClose(const QStringList& oldOrder, const QString& oldSelec
 }
 
 QJsonObject Service::reopenClosed() {
-    if (!inspectionId.isEmpty()) return failure("Return to Preview before reopening another asset");
     while (!closeHistory.isEmpty()) {
         const auto& action=closeHistory.last();
+        if (!inspectionId.isEmpty() && !action.entries.isEmpty())
+            return failure("Return to Preview before reopening another asset");
         QList<ClosedEntry> restoring;
         QSet<QString> missingProjects;
         QStringList ids;
@@ -1368,8 +1379,25 @@ QJsonObject Service::reopenClosed() {
             restoring.append(std::move(closed));
         }
         if (restoring.isEmpty()) {
+            QJsonArray restoredNotices;
+            const auto nextIncoming=mergeClosedIncoming(action.incoming,&restoredNotices);
+            if (restoredNotices.isEmpty()) {
+                closeHistory.removeLast();
+                continue;
+            }
+            if (!writeIncoming(nextIncoming,false))
+                return failure("Could not restore incoming preview notifications");
+            if (overviewIncomingOnly && (layout=="gallery" || layout=="single")) {
+                const auto visibleIds=overviewOrder();
+                if (!visibleIds.isEmpty() && !visibleIds.contains(selected)) {
+                    const auto oldSelected=selected;
+                    selected=visibleIds.contains(action.selected)?action.selected:visibleIds.first();
+                    try { save(); } catch (...) { selected=oldSelected; }
+                }
+            }
             closeHistory.removeLast();
-            continue;
+            reconcile();
+            return success({{"id",selected},{"ids",QJsonArray{}},{"incoming",restoredNotices}});
         }
         if (entries.size()+restoring.size()>MaxPreviewRegistrations) return previewLimitReached();
         if (projects.size()+missingProjects.size()>MaxProjects) return projectLimitReached();
@@ -1409,6 +1437,14 @@ QJsonObject Service::reopenClosed() {
         save();
         rollback.dismiss();
         inspectionId=inspected;
+        QJsonArray restoredNotices;
+        if (!action.incoming.isEmpty()) {
+            const auto nextIncoming=mergeClosedIncoming(action.incoming,&restoredNotices);
+            if (!restoredNotices.isEmpty() && !writeIncoming(nextIncoming,false)) {
+                restoredNotices={};
+                if (window) window->reportError("Could not restore incoming preview notifications");
+            }
+        }
         closeHistory.removeLast();
         const QSet<QString> restoredSet(ids.cbegin(),ids.cend());
         selectionHistory.removeIf([&restoredSet](const QString& id) { return restoredSet.contains(id); });
@@ -1417,10 +1453,12 @@ QJsonObject Service::reopenClosed() {
             selectionHistory.append(oldSelected);
         }
         reconcile();
-        return success({{"id",selected},{"ids",QJsonArray::fromStringList(ids)}});
+        QJsonObject result{{"id",selected},{"ids",QJsonArray::fromStringList(ids)}};
+        if (!restoredNotices.isEmpty()) result["incoming"]=restoredNotices;
+        return success(result);
     }
     if (window) window->navigation();
-    return failure("No closed previews to reopen");
+    return failure("No closed previews or notifications to reopen");
 }
 
 QJsonObject Service::request(const QJsonObject& r,bool agent) {
@@ -1631,12 +1669,14 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             const auto oldProjects=projects; const auto oldProjectOrder=projectOrder;
             order.clear(); selected.clear(); comparison.clear(); projects={}; projectOrder.clear();
             try { save(); } catch (...) { order=previousOrder; selected=previousSelected; comparison=oldComparison; projects=oldProjects; projectOrder=oldProjectOrder; throw; }
-            rememberClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
+            auto closed=prepareClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
             selectionHistory.clear();
             inspectionId.clear();
             // Persist first so failed saves leave running previews intact.
             for (const auto& id:previousOrder) deactivate(id);
-            entries.clear(); cache.clear(false,"close_all"); reconcile(); return success();
+            entries.clear();
+            rememberClose(std::move(closed));
+            cache.clear(false,"close_all"); reconcile(); return success();
         }
         if (method=="remove_many") {
             if (!r["ids"].isArray() || r["ids"].toArray().isEmpty() || r["ids"].toArray().size()>MaxPreviewRegistrations)
@@ -1662,10 +1702,11 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             }
             if (std::any_of(comparison.cbegin(),comparison.cend(),[&ids](const QString& id) { return ids.contains(id); })) comparison.clear();
             try { save(); } catch (...) { order=previousOrder; selected=previousSelected; comparison=previousComparison; throw; }
-            rememberClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
+            auto closed=prepareClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
             selectionHistory.removeIf([&ids](const QString& id) { return ids.contains(id); });
             selectionHistory.removeAll(selected);
             for (const auto& id:previousOrder) if (ids.contains(id)) { deactivate(id); entries.remove(id); }
+            rememberClose(std::move(closed));
             if (ids.contains(inspectionId)) inspectionId.clear();
             if (order.isEmpty()) cache.clear(false,"close_all");
             reconcile(); return success();
@@ -1871,10 +1912,11 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             try { save(); } catch (...) {
                 order=previousOrder; selected=previousSelected; comparison=oldComparison; throw;
             }
-            rememberClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
+            auto closed=prepareClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
             selectionHistory.removeAll(id);
             selectionHistory.removeAll(selected);
             deactivate(id); entries.remove(id);
+            rememberClose(std::move(closed));
             if (inspectionId==id) inspectionId.clear();
             reconcile(); return success();
         }
@@ -2791,7 +2833,7 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
     });
     auto* help=menuBar()->addMenu("&Help");
     action(help,"&Keyboard Shortcuts","help-contents",QKeySequence::HelpContents,[this] {
-        QMessageBox::information(this,"Keyboard Shortcuts","Point at a preview to target its shortcuts and menus.\nOutside previews, the last active preview stays the target.\n\nOpen assets: Ctrl+O\nSelect previews: checkbox / Ctrl+click\nSelect range: Shift+click · Add range: Ctrl+Shift+click\nClose checked previews: Close selected in toolbar / File menu\nOverview: Ctrl+F search · Enter opens first match · Esc clears search\nOverview: Ctrl+Space toggles selection\nClose preview: Ctrl+W\nReopen closed preview: Ctrl+Shift+T\nPrevious / next: Left / Right\nFull screen: F11 · Exit: Esc or F11\nVideo full screen: double click\nFit image / 3D / graph: F\nFiles: Alt+Z soft wrap · Ctrl+F find\nReset camera: Ctrl+Home\nEdges: E · Triangle count: M (3D)\nPerspective / orthographic: 5 or Numpad 5\n4 View: Ctrl+Alt+Q (3D Preview)\nCamera: 1 front · 3 right · 7 top · 9 isometric\nCtrl+1 / 3 / 7: opposite view · Numpad supported\nSave screenshot: Ctrl+Shift+S\nCopy screenshot: Ctrl+Shift+C\nReload / rebuild: Ctrl+R\nAudio/video: Space pause · M mute · Home restart\nAudio/video seek: Shift+Left / Right\n3D animation: Space pause · Home restart · Shift+Left / Right seek");
+        QMessageBox::information(this,"Keyboard Shortcuts","Point at a preview to target its shortcuts and menus.\nOutside previews, the last active preview stays the target.\n\nOpen assets: Ctrl+O\nSelect previews: checkbox / Ctrl+click\nSelect range: Shift+click · Add range: Ctrl+Shift+click\nClose checked previews: Close selected in toolbar / File menu\nOverview: Ctrl+F search · Enter opens first match · Esc clears search\nOverview: Ctrl+Space toggles selection\nClose preview: Ctrl+W\nUndo close (previews / notifications): Ctrl+Shift+T\nPrevious / next: Left / Right\nFull screen: F11 · Exit: Esc or F11\nVideo full screen: double click\nFit image / 3D / graph: F\nFiles: Alt+Z soft wrap · Ctrl+F find\nReset camera: Ctrl+Home\nEdges: E · Triangle count: M (3D)\nPerspective / orthographic: 5 or Numpad 5\n4 View: Ctrl+Alt+Q (3D Preview)\nCamera: 1 front · 3 right · 7 top · 9 isometric\nCtrl+1 / 3 / 7: opposite view · Numpad supported\nSave screenshot: Ctrl+Shift+S\nCopy screenshot: Ctrl+Shift+C\nReload / rebuild: Ctrl+R\nAudio/video: Space pause · M mute · Home restart\nAudio/video seek: Shift+Left / Right\n3D animation: Space pause · Home restart · Shift+Left / Right seek");
     });
     action(help,"&About Asset Preview","help-about",{},[this] { QMessageBox::about(this,"About Asset Preview","Asset Preview\nLive images, audio, models, videos and baked materials.\nMIT licensed. Dependencies retain their own licenses."); });
 }
@@ -3515,7 +3557,9 @@ void PreviewWindow::navigation() {
     next->setEnabled(n>0 && (raw<0 || (i/count+1)*count<n));
     closeAllButton->setEnabled(!service->order.isEmpty());
     refreshMarked();
-    closeAction->setEnabled(service->entries.contains(service->selected)); reopenAction->setEnabled(!service->closeHistory.isEmpty() && service->inspectionId.isEmpty());
+    closeAction->setEnabled(service->entries.contains(service->selected));
+    reopenAction->setEnabled(!service->closeHistory.isEmpty() &&
+        (service->inspectionId.isEmpty() || service->closeHistory.last().entries.isEmpty()));
     const auto selected=service->entries.value(service->selected);
     const bool ready=selected && selected->active && selected->view && selected->view->metrics()["loads"].toInt()>0;
     saveAction->setEnabled(ready);

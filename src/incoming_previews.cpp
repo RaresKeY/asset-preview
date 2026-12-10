@@ -133,6 +133,42 @@ void Service::pruneIncoming() {
     for(auto i=next.size();i-->0;)if(noticeLabel(next[i].toObject()).isEmpty())next.removeAt(i);
     if(!writeIncoming(next,false) && window)window->reportError("Could not update incoming preview notifications");
 }
+bool Service::dismissIncoming(QJsonArray targets) {
+    const auto oldIncoming=incoming;
+    QJsonArray next;
+    CloseAction action;
+    action.selected=selected;
+    for(qsizetype i=0;i<oldIncoming.size();++i) {
+        const auto item=oldIncoming[i];
+        if(targets.contains(item))action.incoming.append({item.toObject(),oldIncoming.size()-1-i});
+        else next.append(item);
+    }
+    if(action.incoming.isEmpty())return true;
+    if(!writeIncoming(next,false))return false;
+    rememberClose(std::move(action));
+    if(overviewIncomingOnly && window && !reconciling)reconcile();
+    else if(window)window->navigation();
+    return true;
+}
+QJsonArray Service::mergeClosedIncoming(const QList<ClosedNotice>& notices, QJsonArray* added) const {
+    auto next=incoming;
+    QJsonArray restored;
+    // Closed notices are stored newest-first; restore oldest-first so fromBack offsets stay exact.
+    for(auto i=notices.size();i-->0;) {
+        const auto& notice=notices[i];
+        if(noticeLabel(notice.target).isEmpty() || next.contains(notice.target))continue;
+        const auto at=next.size()-std::min(notice.fromBack,next.size());
+        next.insert(at,notice.target);
+        restored.prepend(notice.target);
+    }
+    while(next.size()>MaxNotices)next.removeLast();
+    if(added) {
+        QJsonArray kept;
+        for(const auto& item:restored)if(next.contains(item))kept.append(item);
+        *added=kept;
+    }
+    return next;
+}
 
 void PreviewWindow::setupIncomingButton() {
     incomingButton=new QToolButton(menuBar());
@@ -179,9 +215,7 @@ void PreviewWindow::setupIncomingButton() {
         openAll->setEnabled(!service->incomingEntryIds().isEmpty());
         connect(openAll,&QAction::triggered,this,[this] { openAllIncoming(); });
         connect(menu->addAction("&Dismiss all"),&QAction::triggered,this,[this,displayed] {
-            auto next=service->incoming;
-            for(auto i=next.size();i-->0;)if(displayed.contains(next[i]))next.removeAt(i);
-            if(!service->writeIncoming(next))reportError("Could not dismiss notifications");
+            if(!service->dismissIncoming(displayed))reportError("Could not dismiss notifications");
         });
     });
     refreshIncomingButton();
@@ -199,7 +233,7 @@ void PreviewWindow::openAllIncoming() {
 }
 void PreviewWindow::dismissAllIncoming() {
     if(service->incoming.isEmpty())return;
-    if(!service->writeIncoming(QJsonArray{}))reportError("Could not dismiss notifications");
+    if(!service->dismissIncoming(service->incoming))reportError("Could not dismiss notifications");
 }
 void PreviewWindow::refreshIncomingButton() {
     if(!incomingButton)return;

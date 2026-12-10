@@ -322,10 +322,12 @@ Image entries retain `image_view`: `{"zoom":1.5,"pan":[0.1,-0.05]}`. Zoom is
 bounded to 0.05–32; pan offsets are fractions of the viewport width and height.
 `metrics.image_view` reports the current state. Same-kind reconnections retain it.
 
-`reopen` reverses the latest close action in this service session. It restores
-the closed batch together and returns `ids` in registration order and `id` for
-the selected restored preview. Already re-registered IDs are skipped. The history
-retains up to 32 actions and 5120 configurations, evicting whole actions.
+`reopen` reverses the latest close or notification-dismiss action in this service
+session. It restores the closed batch together and returns `ids` in registration
+order, `id` for the selected restored preview, and `incoming` when incoming
+notifications were also or solely restored. Already re-registered IDs, already
+present notices, and notices whose targets no longer exist are skipped. The
+history retains up to 32 actions and 5120 configurations, evicting whole actions.
 `list.closed_count` reports the number of retained preview configurations.
 Entry `selected` identifies the shortcut/menu target independently of decoded
 `active`. Hovering a visible preview updates this selection without clicking;

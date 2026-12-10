@@ -15,7 +15,9 @@ Choosing a layout, comparison or inspection opens that view. **Open all incoming
 flat arrival order inside Gallery with **Incoming only** enabled, starting from the
 first incoming preview so Left/Right arrows step through the queue in order without
 collapsing notices underfoot. Dismiss all clears the displayed notices and keeps their
-files registered. Settings → Keep my view when agents send previews is checked by default.
+files registered; Ctrl+Shift+T or File > Undo Close restores dismissed notices (and
+notices pruned by closing previews or Close All) in their original order. Settings →
+Keep my view when agents send previews is checked by default.
 
 Every preview kind offers **Copy Original File** and **Open in Dolphin** in
 the File menu and preview options. Right-clicking an Overview or Gallery

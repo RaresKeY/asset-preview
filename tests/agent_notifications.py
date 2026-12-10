@@ -440,6 +440,95 @@ class AgentNotifications(unittest.TestCase):
         self.assertEqual(len(self.state()["entries"]), 8)
         capture("incoming-gallery-empty")
 
+        # Ctrl+Shift+T recovers the dismissed notifications and restores Incoming Gallery.
+        controls.chord("Control_L", "Shift_L", "t")
+        eventually(lambda: len(self.state()["incoming"]) == 6 and self.state()["active"] == 1)
+        self.assertEqual(tiles(), ["inc-1", "inc-2", "inc-3", "inc-4", "inc-5", "inc-6"])
+        self.assertEqual(self.state()["selected"], "inc-1")
+        self.assertTrue(self.state()["presentation"]["dismiss_incoming"]["visible"])
+
+    def test_undo_close_recovers_close_all_partial_close_and_dismissed_notifications(self):
+        self.rpc({"method": "add", "entry": {"id": "mine", "path": self.image("mine"), "project": "base"}})
+        self.viewer.show("mine")
+        eventually(lambda: self.viewer.row("mine")["active"])
+        controls = XInput(self.rpc)
+        self.addCleanup(controls.close)
+
+        def send(name, project="batch"):
+            self.rpc({"method": "add", "agent": True, "entry": {"id": name, "path": self.image(name), "project": project}})
+
+        def click(box):
+            controls.click(box["x"] + box["width"] // 2, box["y"] + box["height"] // 2)
+
+        send("first")
+        send("second")
+        send("third", "other")
+        self.rpc({"method": "compare", "agent": True, "ids": ["first", "second"]})
+        self.rpc({"method": "layout", "agent": True, "layout": "gallery", "project_filter": "batch"})
+        original_incoming = self.state()["incoming"]
+        self.assertEqual(len(original_incoming), 5)
+
+        # Close All removes all previews and prunes all notifications; Undo Close restores both together.
+        self.rpc({"method": "close_all"})
+        self.assertEqual(self.state()["entries"], [])
+        self.assertEqual(self.state()["incoming"], [])
+        controls.chord("Control_L", "Shift_L", "t")
+        eventually(lambda: len(self.state()["entries"]) == 4 and self.state()["incoming"] == original_incoming)
+        self.assertEqual(self.state()["selected"], "mine")
+
+        # Partial close prunes only notices referencing the closed preview; Undo Close restores them
+        # in exact relative order behind any newer arrival.
+        self.rpc({"method": "remove", "id": "second"})
+        self.assertTrue(all(n.get("id") != "second" and "second" not in n.get("ids", []) for n in self.state()["incoming"]))
+        send("arrived-later")
+        expected_after_reopen = [{"method": "zoom", "id": "arrived-later"}] + original_incoming
+        reopened = self.rpc({"method": "reopen"})
+        self.assertEqual(reopened["ids"], ["second"])
+        self.assertEqual(self.state()["incoming"], expected_after_reopen)
+
+        # Menu Dismiss all preserves arrivals that landed while the menu was open,
+        # and Ctrl+Shift+T restores the dismissed notices behind that arrival without changing the view.
+        self.rpc({"method": "zoom", "id": "mine"})
+        eventually(lambda: self.state()["selected"] == "mine" and self.viewer.row("mine")["active"])
+        click(self.state()["presentation"]["incoming_button"])
+        eventually(lambda: self.state()["options_open"])
+        send("arrived-in-menu")
+        controls.press("d")
+        eventually(lambda: self.state()["incoming"] == [{"method": "zoom", "id": "arrived-in-menu"}])
+        self.assertEqual(self.state()["selected"], "mine")
+        controls.chord("Control_L", "Shift_L", "t")
+        expected_restored = [{"method": "zoom", "id": "arrived-in-menu"}] + expected_after_reopen
+        eventually(lambda: self.state()["incoming"] == expected_restored)
+        self.assertEqual(self.state()["selected"], "mine")
+        self.assertEqual(self.state()["layout"], "single")
+
+        # Stacked undo: Dismiss all -> Close All -> first Undo Close restores previews,
+        # second Undo Close restores the previously dismissed notifications.
+        click(self.state()["presentation"]["incoming_button"])
+        eventually(lambda: self.state()["options_open"])
+        controls.press("d")
+        eventually(lambda: not self.state()["incoming"])
+        self.rpc({"method": "close_all"})
+        self.assertEqual(self.state()["entries"], [])
+        controls.chord("Control_L", "Shift_L", "t")
+        eventually(lambda: len(self.state()["entries"]) == 6)
+        self.assertEqual(self.state()["incoming"], [])
+        controls.chord("Control_L", "Shift_L", "t")
+        eventually(lambda: self.state()["incoming"] == expected_restored)
+
+        # In Incoming Gallery, Close All clears everything and Ctrl+Shift+T brings back both
+        # previews and incoming notifications so the gallery repopulates immediately.
+        self.rpc({"method": "layout", "layout": "gallery", "overview_incoming_only": True, "group_projects": False, "project_filter": ""})
+        eventually(lambda: self.state()["layout"] == "gallery" and self.state()["overview_incoming_only"] and self.state()["active"] == 1)
+        gallery_selected = self.state()["selected"]
+        gallery_tiles = [t["id"] for t in self.state()["presentation"]["overview"]["tiles"]]
+        self.rpc({"method": "close_all"})
+        eventually(lambda: not self.state()["entries"] and not self.state()["incoming"] and self.state()["active"] == 0)
+        controls.chord("Control_L", "Shift_L", "t")
+        eventually(lambda: self.state()["incoming"] == expected_restored and self.state()["active"] == 1)
+        self.assertEqual(self.state()["selected"], gallery_selected)
+        self.assertEqual([t["id"] for t in self.state()["presentation"]["overview"]["tiles"]], gallery_tiles)
+
 
 if __name__ == "__main__":
     unittest.main()

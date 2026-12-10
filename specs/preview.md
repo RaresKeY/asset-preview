@@ -116,8 +116,10 @@ card names identify the active preview.
 Clicking a native preview surface transfers keyboard focus back from its
 playback controls even if the pointer has stayed at the same position.
 Ctrl+W closes the targeted preview. Ctrl+Shift+T or File > Undo Close reverses
-the latest close action, restoring the affected previews with their positions,
-display options and inspection state. The history retains configuration only.
+the latest close or notification-dismiss action, restoring affected previews
+with their positions, display options and inspection state as well as any
+incoming notifications dismissed or pruned by that action in their original
+order. The history retains configuration and notice targets only.
 Each live card and overview tile has a top-right checkbox for a separate,
 session-only close selection. Checkbox clicks and Ctrl+clicks on content toggle
 one preview; Shift+click selects the inclusive registration-order range from

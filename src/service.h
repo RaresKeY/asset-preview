@@ -319,15 +319,20 @@ private:
     QJsonObject preferences;
     QStringList selectionHistory;
     struct ClosedEntry { QJsonObject config; qsizetype index; };
+    struct ClosedNotice { QJsonObject target; qsizetype fromBack; };
     struct CloseAction {
         QList<ClosedEntry> entries;
+        QList<ClosedNotice> incoming;
         QString selected;
         QJsonObject projects;
         QStringList projectOrder;
     };
     QList<CloseAction> closeHistory;
-    void rememberClose(const QStringList& oldOrder, const QString& oldSelected,
-                       const QJsonObject& oldProjects, const QStringList& oldProjectOrder);
+    CloseAction prepareClose(const QStringList& oldOrder, const QString& oldSelected,
+                             const QJsonObject& oldProjects, const QStringList& oldProjectOrder) const;
+    void rememberClose(CloseAction action);
+    bool dismissIncoming(QJsonArray targets);
+    QJsonArray mergeClosedIncoming(const QList<ClosedNotice>& notices, QJsonArray* added=nullptr) const;
     qsizetype closedPreviewCount() const;
     QJsonObject reopenClosed();
     QLocalServer server;
