@@ -63,7 +63,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git cmake ninja pkgconf python \
-            qt6-base qt6-svg qt6-imageformats \
+            mesa qt6-base qt6-svg qt6-imageformats \
             f3d vtk assimp mpv ffmpeg md4c
       - uses: actions/checkout@v4
       - name: Configure and build
@@ -74,6 +74,7 @@ jobs:
       - name: Verify backends and offscreen test suite
         env:
           QT_QPA_PLATFORM: offscreen
+          LIBGL_ALWAYS_SOFTWARE: "1"
           ASSET_PREVIEW_TEST_NULL_AUDIO: "1"
         run: |
           ./build/asset-preview-server --check-backends
