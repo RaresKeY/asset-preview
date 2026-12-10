@@ -63,7 +63,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git cmake ninja pkgconf python \
-            mesa qt6-base qt6-svg qt6-imageformats \
+            mesa xorg-server-xvfb qt6-base qt6-svg qt6-imageformats \
             f3d vtk assimp mpv ffmpeg md4c
       - uses: actions/checkout@v4
       - name: Configure and build
@@ -80,15 +80,17 @@ jobs:
           ASSET_PREVIEW_TEST_NULL_AUDIO: "1"
         run: |
           ./build/asset-preview-server --check-backends
-          for suite in \
-            cache-diagnostics preview-cache audio-waveform \
-            inspection-document inspection-cli inspection-matching inspection-panel \
-            metadata placement texture-preview video-controls project-grid \
-            selection files thumbnail-queue overview-dispatch \
-            codex-origin crash-logging functional projects overview; do
-            echo "=== Running test suite: $suite ==="
-            ./tools/test.sh "$suite"
-          done
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -euo pipefail -c '
+            for suite in \
+              cache-diagnostics preview-cache audio-waveform \
+              inspection-document inspection-cli inspection-matching inspection-panel \
+              metadata placement texture-preview video-controls project-grid \
+              selection files thumbnail-queue overview-dispatch \
+              codex-origin crash-logging functional projects overview; do
+              echo "=== Running test suite: $suite ==="
+              ./tools/test.sh "$suite"
+            done
+          '
 
   windows-x86_64:
     runs-on: windows-latest

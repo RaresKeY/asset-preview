@@ -64,7 +64,7 @@ def resolve_dll_closure(targets: list[Path], ucrt_bin: Path, msys_root: Path) ->
             if "not found" in line.lower():
                 dll_name = line.strip().split("=>", 1)[0].strip()
                 # Ignore Windows API-set virtual DLLs that ntldd may report unresolved.
-                if dll_name.lower().startswith(("api-ms-win-", "ext-ms-win-")):
+                if dll_name.lower().startswith(("api-ms-", "ext-ms-")):
                     continue
                 raise RuntimeError(f"Unresolved DLL dependency for {item}: {line.strip()}")
             match = re.search(r"=>\s+(.+?)\s+\(0x[0-9a-fA-F]+\)", line)
