@@ -201,11 +201,16 @@ def main() -> int:
     if manifest_src.is_file():
         shutil.copy2(manifest_src, bundle / "build/backend-manifest.json")
 
-    # Copy any dynamic F3D reader plugins (native, assimp, etc.) if MSYS2 built them dynamically.
+    # Copy dynamic F3D native/Assimp reader plugins if MSYS2 built them dynamically.
+    # Skip unrelated optional format plugins (OpenVDB, USD, OCCT, Alembic, etc.) whose
+    # optdepends are intentionally not installed.
+    allowed_f3d_plugins = {"libf3d-plugin-native.dll", "libf3d-plugin-assimp.dll"}
     for plugin_dir in (ucrt_bin, ucrt_root / "lib", ucrt_root / "lib/f3d"):
         if not plugin_dir.is_dir():
             continue
         for plugin in plugin_dir.glob("libf3d-plugin-*.dll"):
+            if plugin.name.lower() not in allowed_f3d_plugins:
+                continue
             dst = bundle / "build" / plugin.name
             if not dst.exists():
                 shutil.copy2(plugin, dst)
