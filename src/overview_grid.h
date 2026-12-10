@@ -69,6 +69,7 @@ private:
     void reflow(const ScrollAnchor&);
     void syncHeadingButtons();
     void pruneKeys();
+    void syncProtectedThumbnails();
     void updateTile(const QString&);
     void updateHover(QPoint);
     void syncDemand();
@@ -96,7 +97,7 @@ private:
     QElapsedTimer spinClock;
     QSet<QString> loading;
     ThumbnailQueue* queue;
-    bool hasWarmItems=false,warmReady=false,warmEnabled=false;
+    bool hasWarmItems=false,warmReady=false,warmEnabled=false,recoveryScheduled=false;
     QStringList nearby,inlineModels;
     QSet<QString> active;
 };

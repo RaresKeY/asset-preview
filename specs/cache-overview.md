@@ -59,7 +59,11 @@ and flat Overview, as well as Gallery and the picker. Shrinking remains smooth.
 Thumbnail identity version 2 skips
 older smoothed enlargements. Legacy larger derivatives shrink once
 on lookup. Thumbnail admission evicts inactive payloads before thumbnails when
-the shared byte/entry limit is reached. The overview does not retain a widget,
+the shared byte/entry limit is reached. Visible Overview, Gallery, picker and
+inline selection thumbnails are protected in RAM: unprotected background
+thumbnails and inactive payloads never evict protected visible thumbnails, and
+unprotected admissions refuse with `protected_capacity` if every slot is
+protected. The overview does not retain a widget,
 pixmap or engine per registration. RAM clears on hide/minimize, Close all and
 View > Clear Image and Thumbnail Cache. Linux MemAvailable is checked on cache
 transitions, clearing/refusing retention below the greater of 256 MiB or 5% of
@@ -266,7 +270,11 @@ There is no queued thread backlog: slots are filled from current demand.
 
 Visible images lead visible content jobs. After 250 ms without a demand or
 source change, nearby project members precede the remaining open registrations.
-All 256 tiny thumbnails fit the existing 16 MiB subquota. Ordinary active views
+All 256 tiny thumbnails fit the existing 16 MiB subquota. Once RAM reaches its
+thumbnail/entry budget, distant background warming beyond visible and nearby
+items verifies or writes small-disk derivatives without evicting RAM entries, so
+sessions with more than 256 registrations do not churn visible tiles out of RAM.
+Ordinary active views
 are excluded when they provide their own frame on departure. Files and video
 keep canonical first-page/midpoint derivatives and can generate their selected
 Gallery tile while an ordinary preview is active. Warming pauses while
@@ -282,8 +290,12 @@ approximately 8 ms per GUI callback. Source identities deduplicate concurrent
 jobs across aliases. Successful frames enter the existing bounded shared cache;
 source/config/dependency fingerprints are checked again before publication.
 OBJ MTL membership changes refresh the dependency manifest even if the OBJ is
-unchanged. Failed identities are attempted once, cancelled identities can retry,
-and old attempt keys are pruned with the current bounded registration identities.
+unchanged. Failed identities are tracked separately from warmed/succeeded ones
+so genuinely failed or unsupported sources are attempted once, cancelled
+identities can retry, evicted visible tiles report `visible_ready: false` and
+recover asynchronously from disk or decode (with `paintEvent` staying strictly
+RAM-only), and old identity keys are pruned with the current bounded
+registration identities.
 
 Hiding/minimizing cancels the owned model group and cooperatively cancels raster
 publication, clears RAM through the ordinary service lifecycle, and stops finite

@@ -32,6 +32,8 @@ public:
     void setItems(const QList<Item>&);
     void demand(QStringList visible,QStringList nearby,QSet<QString> excluded,bool enabled,bool warm);
     void refresh(bool reset=false);
+    bool needsRecovery(const QString& id,const QString& key) const;
+    void recoverVisible();
     QSet<QString> loadingIds() const;
     QStringList workingIds() const;
     QJsonObject metrics() const;
@@ -46,9 +48,10 @@ private:
     void schedule(int delay=25,bool debounce=true);
     void work();
     void decode(const Item&,const QString&,bool);
-    void render(const Item&,const QString&,bool);
+    bool render(const Item&,const QString&,bool);
     void cancelRender();
     void publish(const Item&,const QString&,const QImage&);
+    void syncProtectedThumbnails();
     void notify();
     bool eligible(const QString&) const;
     bool inFlight(const QString&) const;
@@ -57,7 +60,7 @@ private:
     QList<Item> items;
     QMap<QString,Item> byId;
     QStringList visible,nearby;
-    QSet<QString> excluded,dirty,hydrated,attempted;
+    QSet<QString> excluded,dirty,hydrated,failed,warmed;
     QMap<QString,QString> keys;
     QMap<QString,Decode> decodes;
     QThreadPool pool;

@@ -55,6 +55,19 @@ ThumbnailQueue::~ThumbnailQueue() {
     cancelRender();
     if (process) { process->disconnect(this); process->waitForFinished(1000); }
     pool.clear(); pool.waitForDone();
+    if (cache) cache->setProtectedThumbnails({},this);
+}
+void ThumbnailQueue::syncProtectedThumbnails() {
+    if(!cache)return;
+    QSet<QString> protectedKeys;
+    if(enabled) {
+        protectedKeys.reserve(visible.size());
+        for(const auto& id:visible) {
+            const auto key=keys.value(id);
+            if(!key.isEmpty())protectedKeys.insert(key);
+        }
+    }
+    cache->setProtectedThumbnails(protectedKeys,this);
 }
 bool ThumbnailQueue::eligible(const QString& id) const { return enabled && byId.contains(id) && !excluded.contains(id); }
 bool ThumbnailQueue::inFlight(const QString& key) const { return decodes.contains(key) || (process && renderKey==key); }
@@ -79,7 +92,8 @@ void ThumbnailQueue::setItems(const QList<Item>& next) {
     for (auto& job:decodes) if(!byId.contains(job.id))*job.cancelled=true;
     if (!renderId.isEmpty() && !byId.contains(renderId))cancelRender();
     QSet<QString> retained; for(const auto& key:keys)retained.insert(key);
-    attempted.intersect(retained); schedule();
+    failed.intersect(retained); warmed.intersect(retained);
+    syncProtectedThumbnails(); schedule();
 }
 void ThumbnailQueue::demand(QStringList front,QStringList next,QSet<QString> omit,bool active,bool background) {
     const bool navigation=visible!=front || nearby!=next || excluded!=omit || enabled!=active;
@@ -103,15 +117,31 @@ void ThumbnailQueue::demand(QStringList front,QStringList next,QSet<QString> omi
     if (!enabled) {
         dispatch.stop();
         // Hidden RAM is cleared by the owner. A later show rehydrates disk.
-        hydrated.clear(); dirty.clear(); keys.clear(); attempted.clear();
+        hydrated.clear(); dirty.clear(); keys.clear(); failed.clear(); warmed.clear();
     } else schedule();
+    syncProtectedThumbnails();
     notify();
 }
 void ThumbnailQueue::refresh(bool reset) {
     for (const auto& item:items)dirty.insert(item.id);
     hydrated.clear();
-    if(reset) { backgroundSuppressed=true; attempted.clear(); for(auto& job:decodes)*job.cancelled=true; cancelRender(); }
+    if(reset) { backgroundSuppressed=true; failed.clear(); warmed.clear(); for(auto& job:decodes)*job.cancelled=true; cancelRender(); }
     quiet.restart(); schedule();
+}
+bool ThumbnailQueue::needsRecovery(const QString& id,const QString& key) const {
+    return enabled && !dispatch.isActive() && !key.isEmpty() && eligible(id) && visible.contains(id) &&
+        !dirty.contains(id) && hydrated.contains(id) && keys.value(id)==key && !inFlight(key) && !failed.contains(key);
+}
+void ThumbnailQueue::recoverVisible() {
+    if(!enabled || dispatch.isActive() || !cache->allowsPreload())return;
+    for(const auto& id:visible) {
+        if(!eligible(id))continue;
+        const auto key=keys.value(id);
+        if(!dirty.contains(id) && hydrated.contains(id) && !key.isEmpty() && cache->peekThumbnail(key).isNull() && !inFlight(key) && !failed.contains(key)) {
+            schedule(1,false);
+            return;
+        }
+    }
 }
 void ThumbnailQueue::schedule(int delay,bool debounce) {
     if(!enabled) { dispatch.stop(); return; }
@@ -129,6 +159,7 @@ void ThumbnailQueue::work() {
     QStringList order; order.reserve(items.size());
     QSet<QString> seen; seen.reserve(items.size());
     const QSet<QString> visibleSet(visible.begin(),visible.end());
+    const QSet<QString> nearbySet(nearby.begin(),nearby.end());
     auto append=[&](const QStringList& ids) {
         for(bool images:{true,false})for(const auto& id:ids) {
             if(seen.contains(id) || excluded.contains(id))continue;
@@ -147,49 +178,87 @@ void ThumbnailQueue::work() {
     QElapsedTimer slice; slice.start(); int prepared=0;
     for(const auto& id:order) {
         const auto it=byId.constFind(id); if(it==byId.cend())continue;
-        const auto& item=*it; const bool front=visibleSet.contains(id);
+        const auto& item=*it;
+        const bool front=visibleSet.contains(id);
+        const bool near=!front && nearbySet.contains(id);
         if(!front && quiet.elapsed()<BackgroundDelay) { schedule(BackgroundDelay-int(quiet.elapsed()),false); break; }
         if(!front && item.kind!="image" && item.kind!="model" && item.kind!="material" && item.kind!="file" && item.kind!="video")continue;
-        if(dirty.contains(id) || !keys.contains(id) || !hydrated.contains(id)) {
+        const bool needsKey=dirty.contains(id) || !keys.contains(id) || !hydrated.contains(id);
+        const auto existingKey=keys.value(id);
+        const bool needsVisibleRecovery=front && !needsKey && !existingKey.isEmpty() && cache->peekThumbnail(existingKey).isNull() && !inFlight(existingKey) && !failed.contains(existingKey);
+        if(needsKey || needsVisibleRecovery) {
             if(prepared>=4 || (prepared && slice.elapsed()>=8)) { schedule(1,false); break; }
             ++prepared;
-            const auto old=keys.value(id),key=keyFor?keyFor(id):QString();
-            keys[id]=key; dirty.remove(id); hydrated.insert(id);
-            if(key!=old) {
-                for(auto& job:decodes)if(job.id==id && job.key!=key)*job.cancelled=true;
-                if(renderId==id && renderKey!=key)cancelRender();
+            QString key=existingKey;
+            if(needsKey) {
+                const auto old=existingKey;
+                key=keyFor?keyFor(id):QString();
+                keys[id]=key; dirty.remove(id); hydrated.insert(id);
+                if(front)syncProtectedThumbnails();
+                if(key!=old) {
+                    for(auto& job:decodes)if(job.id==id && job.key!=key)*job.cancelled=true;
+                    if(renderId==id && renderKey!=key)cancelRender();
+                }
+            } else if(front) {
+                syncProtectedThumbnails();
             }
-            // Hydrate before checking attempts: the RAM pool can have evicted a
-            // successful output while a full image was retained elsewhere.
-            if(!key.isEmpty() && (front || cache->peekThumbnail(key).isNull()))cache->thumbnail(key,item.bound());
+            // Hydrate before checking failures/decode: the RAM pool can have
+            // evicted a successful output while a full image or pressure trim ran.
+            // Distant background items beyond RAM capacity warm disk without
+            // evicting visible or nearby thumbnails from RAM.
+            const qint64 estimatedBytes=qint64(item.bound().width())*item.bound().height()*4;
+            const bool retainInRam=front || near || cache->hasThumbnailRoom(estimatedBytes);
+            if(!key.isEmpty()) {
+                if(front) {
+                    if(cache->thumbnail(key,item.bound()).isNull())warmed.remove(key);
+                } else if(retainInRam) {
+                    if(cache->peekThumbnail(key).isNull()) {
+                        if(!cache->thumbnail(key,item.bound()).isNull())warmed.insert(key);
+                        else warmed.remove(key);
+                    }
+                } else if(cache->peekThumbnail(key).isNull() && !warmed.contains(key)) {
+                    if(cache->hasDiskThumbnail(key))warmed.insert(key);
+                }
+            }
             if(changed)changed(id,key);
             if(front && (item.kind=="model" || item.kind=="material") && sourcesChanged)sourcesChanged();
         }
         const auto key=keys.value(id);
-        if(key.isEmpty() || !cache->peekThumbnail(key).isNull() || inFlight(key) || attempted.contains(key))continue;
+        if(key.isEmpty() || !cache->peekThumbnail(key).isNull() || inFlight(key) || failed.contains(key))continue;
+        if(!front && warmed.contains(key))continue;
         if(item.kind=="image") {
             // Leave the second slot available for foreground arrivals during
             // warming. Decode cancellation is cooperative, never a GUI wait.
             if(decodes.size()>=(front?ImageWorkers:1))continue;
-            attempted.insert(key); decode(item,key,front);
+            decode(item,key,front);
         } else if(item.kind=="model" || item.kind=="material" || item.kind=="file" || item.kind=="video") {
             if(process) {
                 if(front && !renderForeground && !cancelled)cancelRender();
                 continue;
             }
-            attempted.insert(key); render(item,key,front);
-        } else attempted.insert(key);
+            if(!render(item,key,front))failed.insert(key);
+        } else failed.insert(key);
     }
     if(prepared) {
         // Superseded source identities must not accumulate across save cycles.
         QSet<QString> retained; retained.reserve(keys.size());
         for(const auto& key:keys)retained.insert(key);
-        attempted.intersect(retained);
+        failed.intersect(retained);
+        warmed.intersect(retained);
     }
 }
 void ThumbnailQueue::notify() { if(activityChanged)activityChanged(); }
 void ThumbnailQueue::publish(const Item& item,const QString& key,const QImage& image) {
-    cache->putThumbnail(key,image,item.bound());
+    bool isVisible=visible.contains(item.id),isNearby=!isVisible && nearby.contains(item.id);
+    for(auto it=keys.cbegin();it!=keys.cend();++it)if(it.value()==key) {
+        if(visible.contains(it.key()))isVisible=true;
+        else if(nearby.contains(it.key()))isNearby=true;
+    }
+    if(isVisible)syncProtectedThumbnails();
+    const bool retain=isVisible || isNearby || cache->hasThumbnailRoom(image.sizeInBytes());
+    cache->putThumbnail(key,image,item.bound(),retain);
+    warmed.insert(key);
+    if(retain && cache->allowsPreload() && cache->peekThumbnail(key).isNull())failed.insert(key);
     for(auto it=keys.cbegin();it!=keys.cend();++it)if(it.value()==key && changed)changed(it.key(),key);
 }
 void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
@@ -219,7 +288,8 @@ void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
             guard->decodes.remove(key);
             const bool valid=!*token && guard->eligible(item.id) && (guard->visible.contains(item.id) || guard->warm) &&
                 guard->keyFor && guard->keyFor(item.id)==key && !image.isNull();
-            if(*token || (!valid && !image.isNull()))guard->attempted.remove(key);
+            if(valid)guard->failed.remove(key);
+            else if(!*token && image.isNull())guard->failed.insert(key);
             guard->cache->observe("thumbnail",valid?"generated":image.isNull()?"skipped":"discarded",key,image.sizeInBytes(),
                 valid?(front?"visible":"background_image"):*token?"cancelled":"bounded_or_replaced",elapsed,{{"nice",nice}});
             if(valid) { guard->publish(item,key,image); ++guard->decoded; }
@@ -227,15 +297,15 @@ void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
         },Qt::QueuedConnection);
     }));
 }
-void ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
+bool ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
     const auto config=configFor?configFor(item.id):QJsonObject{};
     const QFileInfo source(item.path); const auto request=QJsonDocument(config).toJson(QJsonDocument::Compact);
     const qint64 sourceLimit=item.kind=="video"?qint64(8)*1024*1024*1024:item.kind=="file"?2*1024*1024:256*1024*1024;
-    if(config.isEmpty() || root.isEmpty() || !source.isFile() || source.size()>sourceLimit || request.size()>64*1024)return;
+    if(config.isEmpty() || root.isEmpty() || !source.isFile() || source.size()>sourceLimit || request.size()>64*1024)return false;
     directory=std::make_unique<QTemporaryDir>(root+"/job-XXXXXX");
-    if(!directory->isValid()) { directory.reset(); return; }
+    if(!directory->isValid()) { directory.reset(); return false; }
     QFile input(directory->filePath("request.json"));
-    if(!input.open(QIODevice::WriteOnly) || input.write(request)!=request.size()) { directory.reset(); return; }
+    if(!input.open(QIODevice::WriteOnly) || input.write(request)!=request.size()) { directory.reset(); return false; }
     input.close();
     cancelled=timedOut=false; renderId=item.id; renderKey=key; renderForeground=front;
     auto* child=new QProcess(this); process=child;
@@ -259,7 +329,8 @@ void ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
         QImage image; const auto path=directory->filePath("thumbnail.png");
         if(success && QFileInfo(path).size()<=preview::PreviewCache::DiskItemLimit)image=smallImage(path,item.bound());
         const bool valid=!cancelled && eligible(item.id) && (visible.contains(item.id) || warm) && keyFor && keyFor(item.id)==key && !image.isNull();
-        if((cancelled && !timedOut) || (!valid && !image.isNull()))attempted.remove(key);
+        if(valid)failed.remove(key);
+        else if(timedOut || (!cancelled && image.isNull()))failed.insert(key);
         if(!details["renderer"].toString().isEmpty())lastRenderer=details["renderer"].toString();
         lastError=details["error"].toString();
         if(!success && !cancelled && lastError.isEmpty())lastError="Thumbnail worker failed";
@@ -274,6 +345,7 @@ void ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
     connect(child,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[finish](int code,QProcess::ExitStatus status) { finish(code==0 && status==QProcess::NormalExit); });
     connect(child,&QProcess::errorOccurred,this,[finish](QProcess::ProcessError error) { if(error==QProcess::FailedToStart)finish(false); });
     deadline.start(30000); child->start(QCoreApplication::applicationFilePath(),{"--thumbnail-job",directory->path()}); notify(); if(sourcesChanged)sourcesChanged();
+    return true;
 }
 void ThumbnailQueue::cancelRender() {
     if(!process)return;
@@ -299,7 +371,7 @@ QJsonObject ThumbnailQueue::metrics() const {
     bool ready=true;
     for(const auto& id:visible)if(eligible(id)) {
         const auto key=keys.value(id);
-        if(dirty.contains(id) || !hydrated.contains(id) || (!key.isEmpty() && cache->peekThumbnail(key).isNull() && (!attempted.contains(key) || inFlight(key)))) { ready=false; break; }
+        if(dirty.contains(id) || !hydrated.contains(id) || (!key.isEmpty() && cache->peekThumbnail(key).isNull() && (!failed.contains(key) || inFlight(key)))) { ready=false; break; }
     }
     return {{"worker_active",!decodes.isEmpty() || bool(process) || dispatch.isActive()},{"worker_limit",3},
         {"visible_ready",ready},{"foreground_active",enabled && !ready},

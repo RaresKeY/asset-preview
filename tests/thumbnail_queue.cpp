@@ -117,6 +117,57 @@ int main(int argc,char** argv) {
         queue.demand({"document","clip"}, {}, {}, true,false);
         until([&] { return !queue.metrics()["worker_active"].toBool(); });
         require(!cache.peekThumbnail("document-content").isNull() && !cache.peekThumbnail("video-content").isNull(),"File/video demand did not use the finite serial content lane");
+        // Warming past the 256-entry RAM limit must protect visible tiles, avoid
+        // RAM eviction churn, populate disk for overflow items, and recover cleanly
+        // if RAM (or RAM+disk) is cleared externally.
+        queue.demand({}, {}, {}, false,false); cache.clear(true);
+        QImage tiny(32,32,QImage::Format_RGBA8888); tiny.fill(QColor(50,170,90));
+        const auto tinyPath=root.filePath("tiny.png"); require(tiny.save(tinyPath),"Cannot save tiny fixture");
+        QList<ThumbnailQueue::Item> many;
+        QStringList topVisible,bottomVisible;
+        identities.clear();
+        for(int i=0;i<300;++i) {
+            const auto id=QString("many-%1").arg(i);
+            const auto digest=QString::fromLatin1(preview::sha256(id.toUtf8()).toHex());
+            many.append({id,tinyPath,"image"});
+            identities[id]=digest;
+            if(i<20)topVisible.append(id);
+            if(i>=280)bottomVisible.append(id);
+        }
+        const auto evictionsBeforeMany=cache.metrics()["evictions"].toInteger();
+        queue.setItems(many);
+        queue.demand(topVisible,{},{},true,true);
+        until([&] { return !queue.metrics()["worker_active"].toBool(); },20000);
+        require(queue.metrics()["visible_ready"].toBool(),"Visible tiles were not ready after >256-item warming");
+        for(const auto& id:topVisible)
+            require(!cache.peekThumbnail(identities[id]).isNull(),"Background warming past 256 items evicted a visible thumbnail");
+        require(cache.metrics()["entries"].toInt()<=preview::PreviewCache::EntryLimit,"RAM entry limit exceeded during >256-item warming");
+        require(cache.metrics()["evictions"].toInteger()==evictionsBeforeMany,"Background warming past 256 items thrashed RAM evictions");
+        require(cache.hasDiskThumbnail(identities["many-299"]),"Overflow background item was not warmed to disk");
+        const auto decodedAfterWarm=queue.metrics()["decoded"].toInt();
+        queue.demand(bottomVisible,{},{},true,true);
+        until([&] { return !queue.metrics()["worker_active"].toBool(); },10000);
+        require(queue.metrics()["decoded"].toInt()==decodedAfterWarm,"Scrolling to disk-warmed overflow items re-decoded instead of hydrating from disk");
+        for(const auto& id:bottomVisible)
+            require(!cache.peekThumbnail(identities[id]).isNull(),"Scrolled overflow visible tiles did not hydrate into RAM");
+        // External RAM-only clear (e.g. transient memory pressure) must report
+        // visible_ready=false and rehydrate from disk on recoverVisible().
+        cache.clear(false);
+        require(!queue.metrics()["visible_ready"].toBool(),"Cleared visible tiles still reported visible_ready=true");
+        require(queue.needsRecovery("many-280",identities["many-280"]),"Cleared visible tile did not request recovery");
+        queue.recoverVisible();
+        until([&] { return !queue.metrics()["worker_active"].toBool(); },10000);
+        require(queue.metrics()["decoded"].toInt()==decodedAfterWarm,"RAM-only recovery re-decoded instead of using disk");
+        for(const auto& id:bottomVisible)
+            require(!cache.peekThumbnail(identities[id]).isNull(),"RAM-only recovery did not restore visible thumbnail");
+        require(queue.metrics()["visible_ready"].toBool(),"Visible readiness did not recover after RAM clear");
+        // External RAM+disk clear must still allow previously succeeded tiles to decode again.
+        cache.clear(true);
+        queue.recoverVisible();
+        until([&] { return !queue.metrics()["worker_active"].toBool(); },10000);
+        require(queue.metrics()["decoded"].toInt()>=decodedAfterWarm+bottomVisible.size(),"RAM+disk clear recovery did not re-decode evicted visible tiles");
+        for(const auto& id:bottomVisible)
+            require(!cache.peekThumbnail(identities[id]).isNull(),"RAM+disk recovery did not restore visible thumbnail");
         std::cout<<"Parallel image/model lanes, images first, deduplication, quiet warming, foreground preemption, hidden cancellation, freshness and clear/resume passed\n";
     } catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

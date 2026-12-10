@@ -87,7 +87,12 @@ struct PreviewCache::Impl {
     quint64 hits=0,misses=0,diskHits=0,evictions=0,rejected=0;
     QString root;
     QSet<QString> absent;
+    QHash<const void*,QSet<QString>> protectedByOwner;
     bool prepared=false,scanned=false;
+    bool isProtected(const QString& key) const {
+        for (const auto& keys:protectedByOwner) if (keys.contains(key)) return true;
+        return false;
+    }
     bool prepare() {
         if (prepared) return true;
         root=QDir::cleanPath(qEnvironmentVariable("ASSET_PREVIEW_SMALL_CACHE",QStandardPaths::writableLocation(QStandardPaths::CacheLocation)+"/small-previews-v1"));
@@ -185,19 +190,31 @@ struct PreviewCache::Impl {
         }
         auto old=find(key);
         if (old!=items.end()) { diagnostics.record("ram","replace",key,old->payload.bytes(),"same_key"); erase(old); }
+        const bool incomingProtected=thumb && isProtected(key);
         while (!items.empty() && (bytes+size>RamLimit || items.size()>=EntryLimit || (thumb && thumbnailBytes+size>ThumbnailRamLimit))) {
-            auto victim=items.begin();
-            if(thumb && (bytes+size>RamLimit || items.size()>=EntryLimit)) {
-                const auto payload=std::find_if(items.begin(),items.end(),[](const Item& i) { return !i.thumbnail; });
-                if(payload!=items.end())victim=payload;
+            auto victim=items.end();
+            const bool thumbQuota=thumb && thumbnailBytes+size>ThumbnailRamLimit;
+            if (thumbQuota) {
+                victim=std::find_if(items.begin(),items.end(),[this](const Item& i) { return i.thumbnail && !isProtected(i.key); });
+                if (victim==items.end() && incomingProtected)
+                    victim=std::find_if(items.begin(),items.end(),[](const Item& i) { return i.thumbnail; });
+            } else if (thumb) {
+                victim=std::find_if(items.begin(),items.end(),[](const Item& i) { return !i.thumbnail; });
+                if (victim==items.end())
+                    victim=std::find_if(items.begin(),items.end(),[this](const Item& i) { return !isProtected(i.key); });
+                if (victim==items.end() && incomingProtected)
+                    victim=items.begin();
+            } else {
+                victim=std::find_if(items.begin(),items.end(),[this](const Item& i) { return !i.thumbnail || !isProtected(i.key); });
             }
-            if (thumb && thumbnailBytes+size>ThumbnailRamLimit)
-                victim=std::find_if(items.begin(),items.end(),[](const Item& i) { return i.thumbnail; });
             if (victim==items.end()) break;
-            const auto reason=thumb && thumbnailBytes+size>ThumbnailRamLimit?QString("thumbnail_bytes"):bytes+size>RamLimit?QString("ram_bytes"):QString("ram_entries");
+            const auto reason=thumbQuota?QString("thumbnail_bytes"):bytes+size>RamLimit?QString("ram_bytes"):QString("ram_entries");
             const auto removedKey=victim->key; const auto removedBytes=victim->payload.bytes();
             QElapsedTimer freeTimer; freeTimer.start(); erase(victim); ++evictions;
             diagnostics.record("ram","evict",removedKey,removedBytes,reason,freeTimer.nsecsElapsed()/1000);
+        }
+        if (bytes+size>RamLimit || items.size()>=EntryLimit || (thumb && thumbnailBytes+size>ThumbnailRamLimit)) {
+            ++rejected; diagnostics.record("ram","reject",key,size,"protected_capacity"); return;
         }
         bytes+=size; if (thumb) thumbnailBytes+=size;
         items.push_back({std::move(key),std::move(payload),thumb});
@@ -213,6 +230,22 @@ bool PreviewCache::hasImage(const QString& key) const {
     return i!=d->items.end() && !i->thumbnail && !i->payload.image.isNull();
 }
 bool PreviewCache::allowsPreload() const { return !lowMemory(); }
+bool PreviewCache::hasThumbnailRoom(qint64 needed) const {
+    return needed>0 && needed<=ThumbnailLimit && int(d->items.size())<EntryLimit &&
+        d->bytes+needed<=RamLimit && d->thumbnailBytes+needed<=ThumbnailRamLimit;
+}
+bool PreviewCache::hasDiskThumbnail(const QString& key) {
+    const auto i=d->find(key);
+    if (i!=d->items.end() && i->thumbnail) return true;
+    const auto data=d->read(key);
+    if (data.size()<12 || !data.startsWith("IMG1")) return false;
+    QDataStream stream(data.mid(4,8)); qint32 w=0,h=0; stream>>w>>h;
+    return w>=1 && h>=1 && w<=SelectionThumbnailSize.width() && h<=SelectionThumbnailSize.height() && data.size()==12+w*h*4;
+}
+void PreviewCache::setProtectedThumbnails(const QSet<QString>& keys,const void* owner) {
+    if (keys.isEmpty()) d->protectedByOwner.remove(owner);
+    else d->protectedByOwner.insert(owner,keys);
+}
 CachedPayload PreviewCache::take(const QString& key,bool waveform) {
     trimForPressure();
     auto i=d->find(key);
@@ -271,7 +304,7 @@ QImage PreviewCache::peekThumbnail(const QString& key) const {
     const auto i=d->find(key);
     return i!=d->items.end() && i->thumbnail?i->payload.image:QImage{};
 }
-void PreviewCache::putThumbnail(const QString& key,QImage image,QSize bound) {
+void PreviewCache::putThumbnail(const QString& key,QImage image,QSize bound,bool retainInRam) {
     if (key.isEmpty() || image.isNull()) return;
     if (image.width()>bound.width() || image.height()>bound.height())
         image=image.scaled(bound,Qt::KeepAspectRatio,Qt::SmoothTransformation);
@@ -280,6 +313,7 @@ void PreviewCache::putThumbnail(const QString& key,QImage image,QSize bound) {
     QByteArray data="IMG1"; QDataStream stream(&data,QIODevice::Append); stream<<qint32(image.width())<<qint32(image.height());
     data.append(reinterpret_cast<const char*>(image.constBits()),image.sizeInBytes());
     d->write(key,data); trimForPressure();
+    if (!retainInRam) return;
     if (!lowMemory()) d->insert(key,{std::move(image),{},{}},true);
     else d->diagnostics.record("ram","reject",key,image.sizeInBytes(),"memory_pressure");
 }

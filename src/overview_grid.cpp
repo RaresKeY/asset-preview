@@ -32,7 +32,7 @@ OverviewGrid::OverviewGrid(preview::PreviewCache* store,const QString& jobDirect
             if(!isVisible())return;
             for(int i=0;i<items.size();++i)if(items[i].id==id) {
                 const auto r=tile(i);
-                if(r.intersects(viewport()->rect())) { keys[id]=key; updateTile(id); }
+                if(r.intersects(viewport()->rect())) { keys[id]=key; syncProtectedThumbnails(); updateTile(id); }
                 break;
             }
         };
@@ -53,6 +53,7 @@ OverviewGrid::OverviewGrid(preview::PreviewCache* store,const QString& jobDirect
 }
 OverviewGrid::~OverviewGrid() {
     if(queue) { queue->changed={}; queue->activityChanged={}; queue->sourcesChanged={}; delete queue; }
+    if(cache)cache->setProtectedThumbnails({},this);
 }
 int OverviewGrid::columns() const { return layoutColumns; }
 QRect OverviewGrid::tile(int i) const {
@@ -278,6 +279,16 @@ void OverviewGrid::pruneKeys() {
     for (auto it=keys.begin();it!=keys.end();) {
         if (!visible.contains(it.key())) it=keys.erase(it); else ++it;
     }
+    syncProtectedThumbnails();
+}
+void OverviewGrid::syncProtectedThumbnails() {
+    if(!cache)return;
+    QSet<QString> protectedKeys;
+    if(isVisible()) {
+        protectedKeys.reserve(keys.size());
+        for(const auto& key:keys)if(!key.isEmpty())protectedKeys.insert(key);
+    }
+    cache->setProtectedThumbnails(protectedKeys,this);
 }
 void OverviewGrid::paintEvent(QPaintEvent* event) {
     QPainter p(viewport()); p.setRenderHint(QPainter::Antialiasing);
@@ -299,6 +310,7 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
         p.setPen(pal.color(QPalette::Text)); p.drawText(r.adjusted(27,0,-reserve,0),Qt::AlignVCenter,p.fontMetrics().elidedText(heading.label,Qt::ElideRight,std::max(0,r.width()-30-reserve)));
         p.setPen(pal.color(QPalette::Mid)); p.drawLine(r.bottomLeft(),r.bottomRight());
     }
+    bool missingVisible=false;
     for (int i=0;i<items.size();++i) {
         const auto r=tile(i); if (!event->region().intersects(paintArea(i))) continue;
         const auto& item=items[i]; const bool active=item.id==current;
@@ -306,13 +318,15 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
         p.setPen(QPen(active?pal.color(QPalette::Highlight):pal.color(QPalette::Mid),active?2:1));
         p.drawRoundedRect(r.adjusted(1,1,-1,-1),5,5);
         const auto imageArea=r.adjusted(6,6,-6,-40);
-        const auto image=cache->peekThumbnail(keys.value(item.id));
+        const auto key=keys.value(item.id);
+        const auto image=cache->peekThumbnail(key);
         if (!image.isNull()) {
             const auto size=image.size().scaled(imageArea.size(),Qt::KeepAspectRatio);
             const bool enlargePixels=item.kind=="image" && size.width()>=image.width() && size.height()>=image.height();
             p.setRenderHint(QPainter::SmoothPixmapTransform,!enlargePixels);
             p.drawImage(QRect(imageArea.center()-QPoint(size.width()/2,size.height()/2),size),image);
         } else {
+            if(queue && queue->needsRecovery(item.id,key))missingVisible=true;
             p.setPen(pal.color(QPalette::PlaceholderText)); auto font=p.font(); font.setBold(true); p.setFont(font);
             p.drawText(imageArea,Qt::AlignCenter,item.kind=="image"?"Image":item.kind=="model"?"3D":item.kind=="material"?"Material":item.kind=="audio"?"Audio":item.kind=="video"?"Video":item.kind=="file"?"File":item.kind=="selection"?"Selection":"Graph");
             if(loading.contains(item.id)) {
@@ -349,6 +363,13 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
         option.state|=checked.contains(item.id)?QStyle::State_On:QStyle::State_Off;
         style()->drawPrimitive(QStyle::PE_IndicatorCheckBox,&option,&p,nullptr);
     }
+    if(missingVisible && !recoveryScheduled) {
+        recoveryScheduled=true;
+        QTimer::singleShot(0,this,[this] {
+            recoveryScheduled=false;
+            if(isVisible() && queue)queue->recoverVisible();
+        });
+    }
 }
 void OverviewGrid::warmItems(QList<Item> all,QStringList next,QSet<QString> shown,bool ready,bool enabled,QStringList models) {
     inlineModels=std::move(models);
@@ -366,7 +387,7 @@ void OverviewGrid::selectionDemand(QStringList ids,bool open) {
 }
 void OverviewGrid::syncDemand() {
     if(!queue) {
-        for(const auto& id:visibleIds())keys[id]=keyFor?keyFor(id):QString();
+        if(isVisible())for(const auto& id:visibleIds())keys[id]=keyFor?keyFor(id):QString();
         pruneKeys();return;
     }
     const bool enabled=window()->isVisible() && !window()->isMinimized();
@@ -386,7 +407,7 @@ void OverviewGrid::thumbnailState() {
     for(const auto& id:previous-loading)updateTile(id);
     for(const auto& id:loading-previous)updateTile(id);
 }
-void OverviewGrid::invalidate() { keys.clear(); if(queue)queue->refresh(true); viewport()->update(); syncDemand(); }
+void OverviewGrid::invalidate() { keys.clear(); syncProtectedThumbnails(); if(queue)queue->refresh(true); viewport()->update(); syncDemand(); }
 void OverviewGrid::refresh() {
     if(isVisible())for(const auto& id:visibleIds())keys[id]=keyFor?keyFor(id):QString();
     pruneKeys(); if(queue)queue->refresh(); viewport()->update(); syncDemand();
@@ -397,7 +418,7 @@ void OverviewGrid::resizeEvent(QResizeEvent* e) {
     reflow(scrollAnchor()); syncDemand(); if(viewportChanged)viewportChanged();
 }
 void OverviewGrid::showEvent(QShowEvent* e) { QAbstractScrollArea::showEvent(e); reflow(scrollAnchor()); syncDemand(); if(selectionOnly && viewportChanged)viewportChanged(); }
-void OverviewGrid::hideEvent(QHideEvent* e) { keys.clear(); hover=-1; hoverPosition={-1,-1}; spinner.stop(); QAbstractScrollArea::hideEvent(e); syncDemand(); }
+void OverviewGrid::hideEvent(QHideEvent* e) { keys.clear(); syncProtectedThumbnails(); hover=-1; hoverPosition={-1,-1}; spinner.stop(); QAbstractScrollArea::hideEvent(e); syncDemand(); }
 void OverviewGrid::scrollContentsBy(int,int) {
     // Repaint from the logical scroll origin instead of shifting rounded device
     // pixels, which can drift relative to later partial paints at fractional DPR.

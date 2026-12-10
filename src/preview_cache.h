@@ -4,6 +4,7 @@
 #include "sha256.h"
 #include <QImage>
 #include <QJsonObject>
+#include <QSet>
 #include <memory>
 
 namespace preview {
@@ -47,10 +48,13 @@ public:
     void put(const QString&,CachedPayload) override;
     bool hasImage(const QString&) const;
     bool allowsPreload() const;
+    bool hasThumbnailRoom(qint64 bytes=ThumbnailLimit) const;
+    bool hasDiskThumbnail(const QString& key);
+    void setProtectedThumbnails(const QSet<QString>& keys,const void* owner=nullptr);
     QImage thumbnail(const QString& key,QSize bound={ThumbnailWidth,ThumbnailHeight});
     // Painting never performs disk I/O, fingerprinting or diagnostic writes.
     QImage peekThumbnail(const QString& key) const;
-    void putThumbnail(const QString& key,QImage image,QSize bound={ThumbnailWidth,ThumbnailHeight});
+    void putThumbnail(const QString& key,QImage image,QSize bound={ThumbnailWidth,ThumbnailHeight},bool retainInRam=true);
     void clear(bool disk=false,const QString& reason="manual");
     void trimForPressure();
     void identify(const QString&,const QString&,const QString&) override;

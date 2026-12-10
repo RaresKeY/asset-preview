@@ -4,6 +4,7 @@
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QMouseEvent>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QThread>
@@ -89,10 +90,75 @@ static void stableThumbnails() {
     grid.hide();
     std::cout<<"Cached thumbnails survive slow jobs, refresh, scroll, resize and metadata changes; sources revalidate\n";
 }
+static void hoverAfterOverflowWarming() {
+    QTemporaryDir root; require(root.isValid(),"Cannot create overflow hover fixture");
+    qputenv("ASSET_PREVIEW_SMALL_CACHE",root.filePath("cache").toUtf8());
+    qputenv("ASSET_PREVIEW_TEXTURE_CACHE",root.filePath("textures").toUtf8());
+    const QColor thumbColor(35,175,95);
+    QImage source(64,64,QImage::Format_RGBA8888); source.fill(thumbColor);
+    const auto path=root.filePath("tile.png"); require(source.save(path),"Cannot write overflow hover image");
+    preview::PreviewCache cache;
+    QWidget window; window.resize(400,620);
+    OverviewGrid grid(&cache,root.path(),&window);
+    grid.setGeometry(window.rect());
+    grid.setCompact(true); // Gallery strip layout
+    QList<OverviewGrid::Item> items;
+    QMap<QString,QString> identities;
+    items.reserve(300);
+    for(int i=0;i<300;++i) {
+        const auto id=QString("img-%1").arg(i);
+        identities[id]=QString::fromLatin1(preview::sha256(id.toUtf8()).toHex());
+        items.append({id,"Image "+id,path,"image",QString("proj-%1").arg(i/20),QString("Project %1").arg(i/20)});
+    }
+    grid.keyFor=[&](const QString& id) { return identities.value(id); };
+    grid.setItems(items,"img-0",false);
+    grid.warmItems(items,{},{},true,true);
+    window.show();
+    QElapsedTimer clock; clock.start();
+    while((!grid.describe(&grid)["visible_ready"].toBool() || grid.describe(&grid)["worker_active"].toBool()) && clock.elapsed()<20000)
+        settle(5);
+    require(!grid.describe(&grid)["worker_active"].toBool(),"300-item warming did not settle");
+    require(grid.describe(&grid)["visible_ready"].toBool(),"Visible tiles were not ready after 300-item warming");
+    // Simulate full-image unloads in Gallery trying to evict RAM entries.
+    for(int i=0;i<5;++i) {
+        QImage payload(4096,2048,QImage::Format_RGBA8888); payload.fill(Qt::magenta);
+        cache.put(QString::fromLatin1(preview::sha256(QByteArray("full-")+QByteArray::number(i)).toHex()),{std::move(payload),{4096,2048},{}});
+    }
+    const auto visibleTiles=grid.describe(grid.viewport())["tiles"].toArray();
+    require(!visibleTiles.isEmpty(),"Expected visible Gallery tiles");
+    const auto hasThumbPixel=[&](const QJsonObject& tile) {
+        const auto capture=grid.viewport()->grab().toImage();
+        const auto pixel=capture.pixelColor(tile["x"].toInt()+tile["width"].toInt()/2,tile["y"].toInt()+36);
+        // Hover adds an 8% highlight tint, so the green channel stays well above gray placeholders.
+        return pixel.green()>130 && pixel.green()>pixel.red()+60 && pixel.green()>pixel.blue()+30;
+    };
+    for(const auto& value:visibleTiles) {
+        const auto tile=value.toObject();
+        require(tile["thumbnail_ready"].toBool(),"Visible tile lost RAM thumbnail before hover: "+tile["id"].toString());
+        const QPointF center(tile["x"].toInt()+tile["width"].toInt()/2,tile["y"].toInt()+36);
+        QMouseEvent move(QEvent::MouseMove,center,center,Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(grid.viewport(),&move);
+        settle(5);
+        require(hasThumbPixel(tile),"Mousing over visible tile removed its thumbnail: "+tile["id"].toString());
+    }
+    // Even if RAM is cleared externally (transient memory pressure), painting/hover
+    // triggers bounded async recovery from disk instead of permanently leaving a placeholder.
+    cache.clear(false);
+    const auto first=visibleTiles.first().toObject();
+    const QPointF firstCenter(first["x"].toInt()+first["width"].toInt()/2,first["y"].toInt()+36);
+    QMouseEvent recoverMove(QEvent::MouseMove,firstCenter,firstCenter,Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+    QApplication::sendEvent(grid.viewport(),&recoverMove);
+    clock.restart();
+    while((!grid.describe(&grid)["visible_ready"].toBool() || grid.describe(&grid)["worker_active"].toBool()) && clock.elapsed()<5000)
+        settle(5);
+    require(hasThumbPixel(first),"Visible tile did not recover its thumbnail after external RAM clear");
+    grid.hide();
+    std::cout<<"Hover over visible thumbnails survives >256-item warming, payload unloads and external RAM clear recovery\n";
+}
 int main(int argc,char** argv) {
     // Finite child fixture exercises a busy import without an engine or GPU.
     if(argc>1 && QString::fromLocal8Bit(argv[1])=="--thumbnail-job") { QThread::msleep(500); return 1; }
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
-    try { suspensionAndDebounce(); stableThumbnails(); }
+    try { suspensionAndDebounce(); stableThumbnails(); hoverAfterOverflowWarming(); }
     catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

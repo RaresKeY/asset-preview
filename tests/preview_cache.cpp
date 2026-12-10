@@ -78,6 +78,51 @@ int main(int argc,char** argv) {
     expect(cache.metrics()["thumbnail_bytes"].toInteger()<=PreviewCache::ThumbnailRamLimit,"thumbnail RAM subquota");
     qint64 bytes=0; for (const auto& f:QDir(temp.path()+"/cache").entryInfoList({"v1-*.bin"},QDir::Files)) bytes+=f.size();
     expect(bytes<=PreviewCache::DiskLimit,"disk quota");
+    // Protected visible thumbnails must survive overflow thumbnail admissions
+    // and full-image payload unloads without exceeding RAM quotas.
+    cache.clear(true);
+    QSet<QString> pinned;
+    for (int i=1000;i<1020;++i) {
+        const auto k=key(i); pinned.insert(k);
+        cache.putThumbnail(k,thumb);
+    }
+    const int ownerA=0;
+    cache.setProtectedThumbnails(pinned,&ownerA);
+    for (int i=1020;i<1340;++i) cache.putThumbnail(key(i),thumb);
+    for (int i=0;i<5;++i) {
+        QImage payload(4096,2048,QImage::Format_RGBA8888); payload.fill(Qt::green);
+        cache.put(key(2000+i),{std::move(payload),{4096,2048},{}});
+    }
+    for (const auto& k:pinned) expect(!cache.peekThumbnail(k).isNull(),"protected thumbnails survived overflow and payload eviction");
+    expect(cache.metrics()["entries"].toInt()<=PreviewCache::EntryLimit,"entry limit preserved with protected thumbnails");
+    expect(cache.metrics()["bytes"].toInteger()<=PreviewCache::RamLimit,"RAM limit preserved with protected thumbnails");
+    expect(cache.metrics()["thumbnail_bytes"].toInteger()<=PreviewCache::ThumbnailRamLimit,"thumbnail subquota preserved with protected thumbnails");
+    // Disk-only thumbnail writes populate disk without evicting RAM entries.
+    const auto evictionsBeforeDiskOnly=cache.metrics()["evictions"].toInteger();
+    const auto diskOnlyKey=key(3000);
+    cache.putThumbnail(diskOnlyKey,thumb,{PreviewCache::ThumbnailWidth,PreviewCache::ThumbnailHeight},false);
+    expect(cache.peekThumbnail(diskOnlyKey).isNull(),"disk-only thumbnail skipped RAM admission");
+    expect(cache.hasDiskThumbnail(diskOnlyKey),"disk-only thumbnail persisted on disk");
+    expect(cache.metrics()["evictions"].toInteger()==evictionsBeforeDiskOnly,"disk-only thumbnail caused no RAM eviction");
+    // When every RAM slot is protected, unprotected admissions must refuse instead of evicting protected thumbnails.
+    cache.clear();
+    QSet<QString> fullPinned;
+    for (int i=4000;i<4000+PreviewCache::EntryLimit;++i) {
+        const auto k=key(i); fullPinned.insert(k);
+        cache.putThumbnail(k,thumb);
+    }
+    cache.setProtectedThumbnails(fullPinned,&ownerA);
+    cache.putThumbnail(key(5000),thumb);
+    {
+        QImage payload(2048,2048,QImage::Format_RGBA8888); payload.fill(Qt::yellow);
+        cache.put(key(5001),{std::move(payload),{2048,2048},{}});
+    }
+    expect(cache.peekThumbnail(key(5000)).isNull() && !cache.hasImage(key(5001)),"unprotected admissions refused when all slots are protected");
+    expect(cache.metrics()["entries"].toInt()==PreviewCache::EntryLimit,"entry cap held when all slots are protected");
+    for (const auto& k:fullPinned) expect(!cache.peekThumbnail(k).isNull(),"all protected thumbnails stayed resident");
+    cache.setProtectedThumbnails({},&ownerA);
+    cache.putThumbnail(key(5002),thumb);
+    expect(!cache.peekThumbnail(key(5002)).isNull(),"unprotecting restored normal LRU admission");
     cache.clear(true); expect(QFile::exists(foreign),"cleanup preserves unrelated files");
     expect(QDir(temp.path()+"/cache").entryList({"v1-*.bin"},QDir::Files).isEmpty(),"clear removes only owned data");
     const auto textures=temp.path()+"/textures"; expect(QDir().mkdir(textures),"old texture cache fixture");
