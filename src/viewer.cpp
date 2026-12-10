@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QLibrary>
 #include <QMouseEvent>
 #include <QPainter>

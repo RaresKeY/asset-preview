@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QtTypes>
+#include <QtGlobal>
 
 namespace preview {
 inline constexpr qsizetype MaxPreviewRegistrations = 5120;
