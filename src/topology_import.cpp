@@ -1,4 +1,5 @@
 #include "topology_import.h"
+#include "model_textures.h"
 #ifdef ASSET_PREVIEW_GLTF_PIXELS
 #include <vtkOBJImporter.h>
 #include <vtkPLYReader.h>
@@ -45,6 +46,7 @@ public:
 protected:
     void ReadData() override {
         this->Superclass::ReadData();
+        preview::ModelTextureBindings::reportRenderer(this->GetRenderer());
         auto* actors=this->GetImportedActors(); actors->InitTraversal();
         while(auto* actor=actors->GetNextActor()) {
             auto* mapper=vtkPolyDataMapper::SafeDownCast(actor->GetMapper());

@@ -1,4 +1,5 @@
 #include "../service.h"
+#include "../platform_compat.h"
 #include "document.h"
 #include "panel.h"
 #include "paths.h"
@@ -16,7 +17,9 @@
 #include <cerrno>
 #include <cmath>
 #include <stdexcept>
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 
 namespace {
 QJsonObject okay(QJsonObject data={}) { data["ok"]=true; return data; }
@@ -24,6 +27,17 @@ QJsonObject failed(const QString& message) { return {{"ok",false},{"error",messa
 bool enabled(const Entry& entry) { return entry.config.value("inspection").toObject()["enabled"].toBool(); }
 QString reviewPath(const Entry& entry) { return entry.config.value("inspection").toObject()["review"].toString(); }
 QString fingerprint(const QString& path) {
+#ifdef _WIN32
+    const DWORD attrs = ::GetFileAttributesW(path.toStdWString().c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return "missing";
+        throw std::runtime_error("Cannot inspect the review file; last valid review retained");
+    }
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+        throw std::runtime_error("Review file symlinks are not supported; last valid review retained");
+    return preview::fileStamp(path);
+#else
     struct stat value{};
     if (::lstat(QFile::encodeName(path).constData(),&value)) {
         if (errno==ENOENT || errno==ENOTDIR) return "missing";
@@ -33,6 +47,7 @@ QString fingerprint(const QString& path) {
     return QString("%1:%2:%3:%4:%5:%6:%7:%8").arg(value.st_dev).arg(value.st_ino).arg(value.st_size)
         .arg(value.st_mtim.tv_sec).arg(value.st_mtim.tv_nsec)
         .arg(value.st_ctim.tv_sec).arg(value.st_ctim.tv_nsec).arg(value.st_mode);
+#endif
 }
 void checkReviewIdentity(const Entry& entry,const QJsonObject& document) {
     const auto asset=document["asset"].toObject(), options=entry.config.value("inspection").toObject();
@@ -42,7 +57,7 @@ void checkReviewIdentity(const Entry& entry,const QJsonObject& document) {
 }
 QJsonObject viewState(PreviewView* view,const QJsonObject& state) {
     QJsonObject result;
-    for (const auto& key:{"cuts","hidden","selected","selection","revision","dependency_revision","orthographic","display"}) if (state.contains(key)) result[key]=state[key];
+    for (const auto& key:{"cuts","hidden","selected","selection","revision","dependency_revision","orthographic","display","animation_pose"}) if (state.contains(key)) result[key]=state[key];
     if (view) result["camera"]=view->cameraState();
     return result;
 }
@@ -118,6 +133,11 @@ void Service::replaceInspectionView(const QString& id) {
     if (entry->view) {
         const auto camera=entry->view->cameraState();
         if (!camera.isEmpty()) { entry->config["camera"]=camera; entry->inspectionView["camera"]=camera; }
+        const auto playback=entry->view->metrics();
+        if(!playback["animations"].toArray().isEmpty()) {
+            entry->inspectionView["animation_pose"]=QJsonObject{{"clip",playback["animation"]},{"seconds",playback["position"]}};
+            if(!enabled(*entry)) entry->previewResumeTime=playback["position"];
+        }
     }
     ++entry->token;
     window->removeCard(*entry);
@@ -128,7 +148,7 @@ void Service::replaceInspectionView(const QString& id) {
     reload(id);
 }
 
-QJsonObject Service::inspectionRequest(const QJsonObject& request) {
+QJsonObject Service::inspectionRequest(const QJsonObject& request,bool deferOpen) {
     const auto id=request["id"].toString(), action=request["action"].toString();
     const auto entry=entries.value(id);
     if (!entry || entry->config["kind"]!="model") return failed("Inspection requires a registered model");
@@ -136,9 +156,8 @@ QJsonObject Service::inspectionRequest(const QJsonObject& request) {
     if (action=="open") {
         const auto suffix=QFileInfo(entry->config["path"].toString()).suffix().toLower();
         if (suffix!="glb" && suffix!="gltf") return failed("Component inspection currently supports GLB and glTF models");
-        if (!ASSET_PREVIEW_HAS_INSPECTION || !QFileInfo::exists(QCoreApplication::applicationDirPath()+"/asset-preview-inspection.so"))
+        if (!ASSET_PREVIEW_HAS_INSPECTION || !QFileInfo::exists(preview::backendModulePath("inspection")))
             return failed("The optional inspection backend is unavailable; build with VTK inspection support");
-        if (window && !window->commitInspectionControls()) return failed("Could not apply the pending cut adjustment");
         auto options=entry->config.value("inspection").toObject();
         for (const auto& key:{"review","asset_id","variant"}) {
             if (request.contains(key)) {
@@ -169,6 +188,12 @@ QJsonObject Service::inspectionRequest(const QJsonObject& request) {
         }
         if (options["asset_id"].toString().isEmpty()) options["asset_id"]=id;
         if (options["variant"].toString().isEmpty()) options["variant"]="default";
+        if(deferOpen) {
+            QJsonObject target{{"method","inspect"},{"action","open"},{"id",id}};
+            for(const auto* field:{"review","asset_id","variant"})if(request.contains(field))target[field]=options[field];
+            return notifyIncoming(target);
+        }
+        if (window && !window->commitInspectionControls()) return failed("Could not apply the pending cut adjustment");
         options["enabled"]=true;
         const auto oldConfig=entry->config;
         const auto oldComparison=comparison;
@@ -220,8 +245,10 @@ QJsonObject Service::inspectionRequest(const QJsonObject& request) {
     if (action=="parts") return okay(result);
     if (action=="apply") {
         const auto view=request["view"].toObject();
-        if (view.contains("orthographic")) {
-            auto settings=entry->config["settings"].toObject(); settings["orthographic"]=view["orthographic"];
+        if (view.contains("orthographic") || view.contains("animation_pose")) {
+            auto settings=entry->config["settings"].toObject();
+            if (view.contains("orthographic")) settings["orthographic"]=view["orthographic"];
+            if (view.contains("animation_pose")) settings["animation"]=view["animation_pose"].toObject()["clip"];
             entry->config["settings"]=settings;
         }
         entry->config["camera"]=entry->view->cameraState();
@@ -460,7 +487,9 @@ void PreviewWindow::refreshInspection() {
         inspectionDock->setMinimumWidth(280);
         resizeDocks({inspectionDock},{310},Qt::Horizontal);
     }
-    inspectionPanel->setState(id,service->inspectionState(id));
+    const auto state=service->inspectionState(id);
+    inspectionPanel->setState(id,state);
+    refreshPartPreviews(id,state);
     inspectionPanel->setToolMode(service->entries[id]->inspectionTool);
     if(!service->restartDraft.isEmpty()) { inspectionPanel->restoreRestartState(service->restartDraft); service->restartDraft={}; }
     inspectionDock->setWindowTitle(service->entries[id]->inspectionTool=="cuts"?"Cut mode":"Part mode");

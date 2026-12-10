@@ -1,12 +1,12 @@
 # Linux installation
 
-Downloads: [release 0.0.2](https://github.com/RaresKeY/asset-preview/releases/tag/0.0.2).
+Downloads: [release v0.1.0](https://github.com/RaresKeY/asset-preview/releases/tag/v0.1.0).
 The GitHub release downloads are public. The GHCR image requires package access.
 For the AppImage and its checksums, run
 
 ```sh
-gh release download 0.0.2 -R RaresKeY/asset-preview \
-  -p asset-preview-0.0.2-linux-x86_64.AppImage -p SHA256SUMS
+gh release download v0.1.0 -R RaresKeY/asset-preview \
+  -p asset-preview-0.1.0-linux-x86_64.AppImage -p SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
@@ -24,9 +24,9 @@ to PNG because the GPL JBIG-linked Qt TIFF plugin is excluded.
 ## AppImage
 
 ```sh
-chmod +x asset-preview-0.0.2-linux-x86_64.AppImage
-./asset-preview-0.0.2-linux-x86_64.AppImage
-./asset-preview-0.0.2-linux-x86_64.AppImage add /absolute/project/chair.glb --id chair
+chmod +x asset-preview-0.1.0-linux-x86_64.AppImage
+./asset-preview-0.1.0-linux-x86_64.AppImage
+./asset-preview-0.1.0-linux-x86_64.AppImage add /absolute/project/chair.glb --id chair
 ```
 
 If FUSE mounting is unavailable, use `--appimage-extract-and-run` before the
@@ -41,7 +41,7 @@ this release's corresponding-source archive.
 ## Portable archive
 
 ```sh
-tar -xzf asset-preview-0.0.2-linux-x86_64.tar.gz
+tar -xzf asset-preview-0.1.0-linux-x86_64.tar.gz
 ./asset-preview/asset-preview
 ./asset-preview/asset-preview add /absolute/project/chair.glb --id chair
 ./asset-preview/asset-preview --python ./asset-preview/tools/install.py
@@ -59,9 +59,9 @@ Run `asset-preview` afterward. Project generators execute on the host.
 
 | Distribution | Install | Remove |
 | --- | --- | --- |
-| Ubuntu 24.04+ / Debian 13+ | `sudo apt install ./asset-preview_0.0.2_amd64.deb` | `sudo apt remove asset-preview` |
-| Fedora 42+ | `sudo dnf install ./asset-preview-0.0.2-1.x86_64.rpm` | `sudo dnf remove asset-preview` |
-| Current Arch / CachyOS | `sudo pacman -U ./asset-preview-0.0.2-1-x86_64.pkg.tar.zst` | `sudo pacman -R asset-preview` |
+| Ubuntu 24.04+ / Debian 13+ | `sudo apt install ./asset-preview_0.1.0_amd64.deb` | `sudo apt remove asset-preview` |
+| Fedora 42+ | `sudo dnf install ./asset-preview-0.1.0-1.x86_64.rpm` | `sudo dnf remove asset-preview` |
+| Arch Linux | `sudo pacman -U ./asset-preview-0.1.0-1-x86_64.pkg.tar.zst` | `sudo pacman -R asset-preview` |
 
 Packages are unsigned local download packages, verified through release
 checksums. No apt/dnf repository or public AUR listing is configured. Updates
@@ -72,7 +72,7 @@ portable archive SHA256 filled in for `makepkg` rebuilds.
 ## Flatpak
 
 ```sh
-flatpak install --user ./asset-preview-0.0.2-linux-x86_64.flatpak
+flatpak install --user ./asset-preview-0.1.0-linux-x86_64.flatpak
 flatpak run io.github.RaresKeY.AssetPreview
 ```
 
@@ -83,7 +83,7 @@ or an automatic-update remote. Install the next release's bundle to update.
 Install the host command bridge for agents:
 
 ```sh
-tar -xzf asset-preview-0.0.2-flatpak-client.tar.gz
+tar -xzf asset-preview-0.1.0-flatpak-client.tar.gz
 python3 asset-preview-flatpak/tools/install-client.py
 ~/.local/bin/asset-preview-flatpak add /absolute/project/chair.glb --id chair
 ~/.local/bin/asset-preview-flatpak status --json
@@ -109,7 +109,7 @@ and `--exec` syntax works through `asset-preview-flatpak`.
 
 ## Container
 
-`ghcr.io/rareskey/asset-preview:0.0.2`; private pulls require `read:packages`.
+`ghcr.io/rareskey/asset-preview:0.1.0`; private pulls require `read:packages`.
 See [container requirements](../packaging/release-notes.md). GUI display/GPU
 access, user mapping and project mounts are supplied at launch. The container
 is an environment channel; release artifacts above are the desktop installers.

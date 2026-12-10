@@ -1,5 +1,260 @@
 # Verification
 
+## Show Textures · December 3, 2026
+
+On the RTX 2080 Ti under headless Gamescope, an 8 MiB textured GLB took a
+median of 1,067 ms to hide textures and 1,193 ms to restore them in the prior
+workstation build. The updated build took 11.6 ms and 11.4 ms, respectively.
+Each build switched six times in each direction. Timing starts at the settings
+request and ends at the next reported native frame. Both texture modes matched
+pixel for pixel between builds, and the updated scene stayed at one load.
+
+The native Wayland compositor showed both modes and restored the original
+pixels and camera. Focused GPU checks passed for the Options menu, rapid
+toggles on a paused skin, the Fast GLB quality, a textured OBJ, 4 View, material
+shading and last-good replacement. The texture-preview component check and the
+F3D4 build with the optional native adapter disabled also passed. Packaged
+F3D 3.5 was outside this run.
+
+The normal build activation restored the running Wayland viewer with its
+selection, Overview layout and all 135 registrations. Raw measurements are
+under `.local/texture-toggle/`.
+
+## Automatic image pairing · December 3, 2026
+
+`files-gpu` passed the file component checks and all 10 service tests on the
+RTX 2080 Ti. The service tests cover image header detection with an unexpected
+suffix, text comparisons, invalid image input, atomic save failure, reconnect,
+restart recovery, Overview thumbnails and the T shortcut. `projects-gpu` passed
+all 13 service tests, including registration and registry rollback.
+
+A private copy of the saved registry recovered all six linked image pairs.
+Headless Overview generated all 12 before/after thumbnails from the actual
+sources. The saved registry lists those six pairs as linked image previews
+under their original project group.
+
+## Undo Close · December 3, 2026
+
+The headless native Gallery check clicked the Overview section X and restored
+all 37 previews with one Ctrl+Shift+T. The native multiselect check restored a
+checked batch in one action. Functional checks covered single-preview settings,
+registry save failure and retry, re-registration, project hierarchy and order.
+The capacity check restored all 512 registrations in one undo. All 13 project
+checks passed in headless Gamescope.
+
+The running viewer loaded 138 recovered project registrations from
+the saved preview list and recent registrations. All recovery source files
+existed and the viewer retained every registration open at the restart.
+
+## Agent sidebar · December 3, 2026
+
+A disposable agy 1.5.22 terminal published a text file through the normal
+Preview CLI. The sidebar selected its exact conversation, displayed the native
+transcript and delivered a typed message to that session. The matching receipt
+cleared the draft and the same conversation produced the requested model reply.
+The original terminal process remained alive after Preview exited.
+
+On the activated build, the headless Gamescope agy check passed on the RTX
+2080 Ti. It covers late and replaced transcripts, switching between two
+publishers, pinned selection, draft retention, explicit Send and a stale port.
+The Codex Konsole PTY regression passed, including remote resume arguments and
+active and parked client reconnects. All three CLI origin checks, the focused
+native origin-replacement check and all seven agent notification checks passed.
+Activation restored the visible workstation viewer with all 386 registrations.
+
+## Viewed status and the Overview filter — December 2, 2026
+
+The functional check covered legacy entries, Overview thumbnail warming,
+visible grid and Gallery loads, hidden Single selection, a late output,
+registry-save rollback, reopen, restart and re-registering an ID. The
+Overview functional suite passed 18 checks and skipped its 14 GPU cases.
+The Gallery functional suite passed four checks and skipped five GPU cases.
+The close-many fixture now tests the documented 512-ID request limit.
+
+Headless Gamescope checks covered the checkbox, diamond, filtered count
+and empty state. Mouse and keyboard both opened previews in Single and
+returning to Overview removed those items from the filtered list. Search
+and project filters combined with the setting. Gallery showed every tile
+while the setting was active. Captures covered dark at 1000 px and light
+at 520 px. The native search and Escape checks also passed. Escape verified
+model and video status using the RTX 2080 Ti. Its parallel run timed out
+waiting for thumbnails to settle, and the isolated rerun passed.
+
+Release backend preflight and managed activation passed. The workstation's
+Wayland viewer restored the same visible Single selection and all 418
+registrations. The open preview reported viewed after loading.
+
+The follow-up uses **New** and **Seen** in tile tooltips. The native Overview
+check passed again and the capture showed **New only**, “0 new” and
+“No new previews.” Managed activation restored the session and saved status.
+
+## Compact exploded layout — December 3, 2026
+
+Matched 100% captures of an instrument assembly reproduced 1,134 overlapping
+silhouette samples with the previous layout. The updated view separated the
+three overlapping indicators with fewer than eight overlapping samples under
+the same camera. Reassemble reproduced the original pixels.
+
+Four focused inspection GPU checks passed on the NVIDIA GeForce RTX 2080 Ti.
+They covered the compact layout, pickable source identities, overlapping cut
+faces and restart state. Native Wayland passed compositor checks for Explode,
+Reassemble and Cuts. The inspection panel and eight functional checks passed.
+The functional lane skipped 23 GPU or optional cases, and the remaining
+inspection GPU cases outside the focused set were skipped.
+
+Release build and backend preflight passed. Activation restored the visible
+Wayland viewer with the same selection, layout and 239 registrations. The
+running executable and installed inspection adapter match the activated build.
+
+## Part colors and picture sizing — December 3, 2026
+
+Matched captures of the reported model show muted surfaces and an olive slide
+stop against the slate-blue lower frame. A synthetic fixture separately checks
+swatch and rendered contrast for a small detail laid over a larger surface.
+
+Seven focused inspection GPU checks passed in headless Gamescope on the NVIDIA
+GeForce RTX 2080 Ti. The final resize rerun verified drag in both directions,
+anchoring, independent pages, fitting to a narrower window, restoring the
+chosen size, and removing and reopening the last picture. Native Wayland
+also passed the pointer resize and compositor pixel checks above the animated
+model. Eight functional inspection checks passed. The functional lane skipped
+22 GPU or optional cases, and the remaining inspection GPU cases outside the
+focused set were skipped.
+
+The Release build and backend preflight passed. Activation restored a visible
+Wayland viewer, retained all 232 registrations sampled before the restart and
+reported 238 afterward. The running executable matches the activated build.
+
+## Animated cuts, part pictures and slow playback — December 2, 2026
+
+On the RTX 2080 Ti, a textured GLB with a two-joint skin and omitted inverse
+bind matrices rendered both with and without its maps. A fractional seek moved
+its section fill and pick target with the skin. The selected part reported 12
+triangles, one UV set and four map channels. Native input opened two pictures
+and changed one without changing the other. The same test restored a saved
+surface anchor and clip time, verified slow playback and paused settling, and
+switched to ordinary Preview and back at the same time. The GLB hash stayed exact.
+
+Three ordinary animation checks passed, covering schema and persisted settings,
+interpolation across glTF STEP keys, 0.001× elapsed playback, and rendered skin,
+node and morph poses. Static closed sections, overlapping fills and inspection
+restart also passed. The functional inspection lane passed eight checks and
+skipped its 21 GPU or optional real-model cases. All 17 review-document checks,
+the inspection-panel check and the transport layout check passed.
+
+At 820 × 700, the actual Wayland compositor showed both the UV picture and
+the animation transport. The initial native overlay hid the transport behind
+the render surface. Reserving a raster strip below the viewport passed the
+compositor pixel check and the existing Parts/Cuts compositor test.
+The Release build passed backend preflight and activation restored the running
+Wayland viewer's open inspection session, including its camera and cuts.
+
+## Overlapping cut fills — December 2, 2026
+
+Matched synthetic GLB captures reproduced competing cut fills in headless
+Gamescope on the NVIDIA GeForce RTX 2080 Ti. The later cap owned 14,505 of
+60,554 shared perspective pixels before the change and all 60,554 afterward.
+It also owned all 55,065 shared pixels in the orthographic view with explosion
+enabled. Clicks selected the visible cap, hiding it exposed the other part,
+and a nearer original surface still occluded the fill and accepted a source
+anchor. The fixture GLB retained its exact hash.
+
+Seven focused GPU inspection checks passed, covering overlapping caps, multiple
+cuts, cavities, mirrored parts, open meshes, display controls and restart.
+The functional lane passed eight checks and skipped its 20 GPU or optional
+real-model cases. Release build and backend preflight passed. Activation
+restored the active Wayland session, including its camera, cuts, display and
+selection. The native Wayland Parts/Cuts compositor check passed on retry. Its
+first run completed the pixel assertions and hit a temporary state-directory
+cleanup race. Visual verification used the synthetic fixture.
+
+## Agent preview notifications — November 28, 2026
+
+All seven `tools/test.sh notifications-gpu` cases passed on the installed viewer in
+headless Gamescope. The OpenGL renderer was the NVIDIA GeForce RTX 2080 Ti.
+The checks covered CLI and direct-socket agent identification, hidden delivery,
+batch validation, the 64-target limit, repeats, inspection and comparison requests,
+and preserving named and Ungrouped project panes. Real mouse and keyboard input
+confirmed that a mid-menu arrival kept the clicked destination stable and an
+Overview search kept its keyboard focus. Dismissal retained the registered files.
+Turning protection off restored direct opening after restart. A managed restart
+kept the visible gallery, filter, selection, pending notification and preference.
+
+The build passed backend preflight and activated on the workstation. The running
+executable and enabled preference were checked directly. Native KDE Wayland
+original-file clipboard, Dolphin reveal, Codex origin metadata, live-view
+reconnect and native Konsole terminal regression checks passed. All 12 native
+project integration checks passed, including project-pane keyboard navigation.
+
+## Original file actions — November 28, 2026
+
+`WaylandIntegration.test_copy_original_file` passed on the native KDE Wayland
+test desktop. A separate clipboard client received each original PNG, MP4 and GLB
+file URL from the File menu while Overview had zero active previews.
+`FilesIntegration.test_original_file_dolphin_target` passed with a recording
+Dolphin launcher. Right-clicking each thumbnail preserved the selection and
+passed the clicked file as a single encoded URL to `dolphin --select`.
+The File menu targeted the selected preview.
+
+In an isolated KDE session, Dolphin highlighted the requested PNG among two
+files. Pasting into a second folder preserved its filename and exact bytes.
+The KDE URI list was necessary for this check with the document portal
+unavailable. The headless Gamescope X server replaced URL clipboard data with
+plain text, including in a standalone Qt control. The clipboard check runs
+inside KWin.
+
+## Overview search — November 27, 2026
+
+The native Overview search check exercised case-insensitive multiword matching,
+label and ID ranking, nested project names, grouping and project filters. A
+background registration appeared in the active query while typing retained
+focus. Enter, Tab, arrow keys, Ctrl+F, Escape, empty results and Shift-selection
+all followed the displayed matches.
+
+Headless Gamescope checks on the NVIDIA GeForce RTX 2080 Ti covered the existing
+Overview keyboard, multiselect and Escape paths, including wide and narrow
+captures. The Gallery and Projects GPU suites, the file-view Ctrl+F focus check
+and the thumbnail dispatch fixture also passed.
+
+The December 3 regression reproduced a lost project filter on Escape in the
+previous build. Four native checks passed on the RTX 2080 Ti after the fix.
+They covered mouse and keyboard openings, query and focus restoration,
+scrolling, the project and New only filters, and fullscreen Escape. Overview
+and Gallery functional suites passed 18 and four cases, with 15 and five GPU
+cases skipped in those runs. All five activation checks passed. Managed
+activation restored the workstation session with all 184 registrations.
+
+## Large selection images — December 3, 2026
+
+The Release build, backend checks, native selection fixture and both service
+integration cases passed. Gamescope used the NVIDIA GeForce RTX 2080 Ti.
+The fixture exercised compact and large cards, horizontal navigation in a
+narrow view, separate interactive model access and choice preservation when
+changing the image size.
+
+The 47-option Freight cargo checklist was checked at 1760 × 980 and 620 × 900.
+The installed hinge comparison was inspected at desktop size. A private viewer
+saved an accept and a deny from those cards and recovered both after reload.
+Managed activation restored the running Wayland viewer and its registrations,
+including the Freight cargo checklist notification. The actual checklist was
+registered with all 47 choices undecided.
+
+## Selection model thumbnails — November 27, 2026
+
+- The Release build and `git diff --check` passed. `tools/test.sh selection-gpu`
+  passed in headless Gamescope on NVIDIA GeForce RTX 2080 Ti. It covered lone
+  variant width and preview height, compact siblings, inline image and model
+  coexistence, real thumbnail rendering, model arrival and replacement, and
+  hidden/reopened views. Model thumbnails left the ordinary registry untouched.
+- `tools/test.sh preview-cache` and `tools/test.sh thumbnail-queue` passed. The
+  queue fixture now keeps the model child pending until the foreground images
+  finish. A fixed 500 ms delay failed the concurrency assertion under load.
+- The initial cold offscreen capture of the full review timed out at 85 seconds.
+  The live Wayland viewer then rendered all nine current GLBs on the NVIDIA GPU
+  and reported all nine ready and undecided. Headless captures used isolated
+  copies of those derivatives to verify the nine-model batch and a search result
+  expanded from 254 to 704 pixels wide at a 1900×1040 viewport.
+
 ## November source update
 
 - A fresh Release build from a Git archive passed on the NVIDIA GeForce RTX

@@ -67,7 +67,7 @@ inline QString fileHash(const QString& path, QString& error) {
 }
 inline bool loadSource(const QString& path, Source& out, QString& error) {
     const QString suffix=QFileInfo(path).suffix().toLower();
-    if(suffix!="glb" && suffix!="gltf") { error="Inspection supports static GLB and glTF models"; return false; }
+    if(suffix!="glb" && suffix!="gltf") { error="Inspection supports GLB and glTF models"; return false; }
     out.revision=fileHash(path,error);
     if(out.revision.isEmpty()) return false;
     QFile file(path);
@@ -95,16 +95,11 @@ inline bool loadSource(const QString& path, Source& out, QString& error) {
     if(!root["asset"].toObject()["version"].toString().startsWith("2.") || nodes.size()>65536 || scenes.isEmpty()) {
         error="Unsupported glTF version or node inventory"; return false;
     }
-    if(!root["skins"].toArray().isEmpty() || !root["animations"].toArray().isEmpty()) {
-        error="Inspection currently supports static glTF scenes without skins or animations"; return false;
-    }
     const QSet<QString> supportedExtensions{"KHR_lights_punctual","KHR_materials_unlit","KHR_texture_transform"};
     for(const auto& extension:root["extensionsRequired"].toArray()) if(!supportedExtensions.contains(extension.toString())) {
         error="A required glTF extension is unsupported for inspection"; return false;
     }
     out.triangles=preview::gltfTriangles(root);
-    for(const auto& mesh:meshes) for(const auto& primitive:mesh.toObject()["primitives"].toArray())
-        if(!primitive.toObject()["targets"].toArray().isEmpty()) { error="Morph targets are unsupported for inspection"; return false; }
     for(const auto& field:{"buffers","images"}) for(const auto& resource:root[field].toArray()) {
         const auto uri=resource.toObject()["uri"].toString();
         if(uri.isEmpty() || uri.startsWith("data:")) continue;

@@ -1,8 +1,11 @@
 #include "gltf_import.h"
+#include "model_textures.h"
 #include "topology_import.h"
 
 #ifdef ASSET_PREVIEW_GLTF_PIXELS
 #include "gltf_pixels.h"
+#include "gltf_skin_binds.h"
+#include "platform_compat.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QElapsedTimer>
@@ -41,6 +44,7 @@ bool available=false;
 thread_local vtkIdType arrayViews=0, componentFills=0, filledTexels=0;
 thread_local vtkIdType sourceActors=0, renderActors=0;
 thread_local QJsonObject imageDecode;
+thread_local bool interpolateImportedHolds=false;
 
 // A finite import-local decode pass. Keep the native decoder and independent
 // pixel storage: material setup can overwrite channels of an image afterwards.
@@ -181,6 +185,17 @@ protected:
 #if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 7, 0)
     void InitializeLoader() override { this->Loader=vtkSmartPointer<GltfLoader>::New(); }
 #endif
+    int ImportBegin() override {
+        return this->Superclass::ImportBegin() && preview::prepareGltfSkinBinds(this->Loader);
+    }
+    void ImportEnd() override {
+        this->Superclass::ImportEnd();
+        if (!interpolateImportedHolds || !this->Loader) return;
+        using Mode=vtkGLTFDocumentLoader::Animation::Sampler::InterpolationMode;
+        for (auto& animation:this->Loader->GetInternalModel()->Animations)
+            for (auto& sampler:animation.Samplers)
+                if (sampler.Interpolation==Mode::STEP) sampler.Interpolation=Mode::LINEAR;
+    }
     void ImportActors(vtkRenderer* renderer) override {
         const auto model=this->Loader?this->Loader->GetInternalModel():nullptr;
         if(model) for(auto& image:model->Images) {
@@ -194,6 +209,7 @@ protected:
             pixels->ShallowCopy(bytes); data->SetScalars(pixels); ++arrayViews;
         }
         this->Superclass::ImportActors(renderer);
+        preview::ModelTextureBindings::reportRenderer(renderer);
         sourceActors=this->ActorCollection->GetNumberOfItems();
         // Batch only static, opaque triangle geometry already in world space.
         // Animated/skinned/morphed/transformed data stays on the native path.
@@ -258,9 +274,9 @@ public:
 };
 }
 
-// The existing backend .so is also an F3D reader plugin. No second module,
+// The existing backend module is also an F3D reader plugin. No second module,
 // global VTK object-factory override, private F3D access or copied importer.
-extern "C" __attribute__((visibility("default"))) f3d::plugin* init_plugin() {
+extern "C" Q_DECL_EXPORT f3d::plugin* init_plugin() {
     static f3d::plugin plugin("asset_preview_gltf","Native glTF and source polygon inspection","1",[] {
         auto readers=preview::topologyReaders(); readers.push_back(std::make_shared<GltfReader>()); return readers;
     }());
@@ -270,12 +286,13 @@ extern "C" __attribute__((visibility("default"))) f3d::plugin* init_plugin() {
 namespace preview {
 void loadGltfImportPlugin() {
     try {
-        f3d::engine::loadPlugin((QCoreApplication::applicationDirPath()+"/asset-preview-f3d.so").toStdString());
+        f3d::engine::loadPlugin(preview::backendModulePath("f3d").toStdString());
         available=true;
     } catch(const std::exception& error) {
         qWarning("Native glTF/topology adapters unavailable: %s",error.what());
     }
 }
+void prepareGltfAnimation(bool interpolateHolds) { interpolateImportedHolds=interpolateHolds; }
 void resetGltfImportMetrics() { arrayViews=0; componentFills=0; filledTexels=0; sourceActors=0; renderActors=0; imageDecode={}; }
 QJsonObject gltfImportMetrics() {
     return {{"available",available},{"array_views",arrayViews},{"byte_component_fills",componentFills},{"filled_texels",filledTexels},
@@ -285,6 +302,7 @@ QJsonObject gltfImportMetrics() {
 #else
 namespace preview {
 void loadGltfImportPlugin() {}
+void prepareGltfAnimation(bool) {}
 void resetGltfImportMetrics() {}
 QJsonObject gltfImportMetrics() { return {{"available",false}}; }
 }

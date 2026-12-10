@@ -1,4 +1,5 @@
 #include "cache_diagnostics.h"
+#include "platform_compat.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -10,19 +11,30 @@
 #include <QTimer>
 #include <algorithm>
 #include <deque>
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace preview {
 namespace {
 const QByteArray Header="{\"format\":\"asset-preview-cache-events\",\"version\":1}\n";
+#ifndef _WIN32
 bool ownedLog(int fd) {
     struct stat s{}; char header[128]{};
     return fd>=0 && ::fstat(fd,&s)==0 && S_ISREG(s.st_mode) && s.st_uid==::geteuid() &&
         s.st_nlink==1 && !(s.st_mode&0077) && s.st_size<=CacheDiagnostics::LogLimit &&
         ::pread(fd,header,Header.size(),0)==Header.size() && QByteArray(header,Header.size())==Header;
 }
+#else
+bool ownedLogFile(const QString& filePath) {
+    if (!isPrivateRegularFile(filePath)) return false;
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly) || f.size()>CacheDiagnostics::LogLimit) return false;
+    return f.read(Header.size())==Header;
+}
+#endif
 }
 struct CacheDiagnostics::Impl : QObject {
     struct Item {
@@ -59,6 +71,25 @@ struct CacheDiagnostics::Impl : QObject {
     void flush() {
         if (pending.isEmpty() || path.isEmpty()) return;
         auto data=std::move(pending); pending.clear();
+#ifdef _WIN32
+        if (!isPrivateDirectory(directory)) { ++logErrors; return; }
+        const bool exists=QFileInfo::exists(path);
+        if (exists && !ownedLogFile(path)) { ++logErrors; return; }
+        if (exists && QFileInfo(path).size()+data.size()>LogLimit) {
+            const auto backup=path+".1";
+            if (QFileInfo::exists(backup)) {
+                if (!ownedLogFile(backup)) { ++logErrors; return; }
+                QFile::remove(backup);
+            }
+            if (!QFile::rename(path,backup)) { ++logErrors; return; }
+        }
+        const bool creating=!QFileInfo::exists(path);
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly|QIODevice::Append)) { ++logErrors; return; }
+        if (creating) data.prepend(Header);
+        if (file.write(data)!=data.size()) ++logErrors;
+        else ++logWrites;
+#else
         struct stat dir{};
         if (::lstat(QFile::encodeName(directory).constData(),&dir) || !S_ISDIR(dir.st_mode) || dir.st_uid!=::geteuid() || (dir.st_mode&0077)) { ++logErrors; return; }
         const auto name=QFile::encodeName(path);
@@ -84,6 +115,7 @@ struct CacheDiagnostics::Impl : QObject {
         if (written!=data.size()) ++logErrors;
         else ++logWrites;
         ::close(fd);
+#endif
     }
 };
 CacheDiagnostics::CacheDiagnostics():d(std::make_unique<Impl>()) {}

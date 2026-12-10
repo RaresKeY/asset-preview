@@ -13,8 +13,9 @@ View > Inspect 3D and the model options menu enter an optional single-model
 workspace. Return to Preview restores ordinary layout and the F3D backend.
 The main toolbar also offers Preview, Part mode and Cut mode for a selected
 model, including ordinary file opens and drops. Parts shows display and component
-tools first, followed by the shared X/Y/Z cut sliders. Cuts hides the component
-and part-display tools to focus on sections. Both use the same inspection scene and
+tools first, followed by the shared X/Y/Z cut sliders. Cuts keeps the shared part-color switch beside the section controls so
+a textured cut can show its original materials. The remaining part tools stay
+in Parts. Both use the same inspection scene and
 retain selection, hidden parts and cuts while switching, without a backend swap,
 reimport or new generator. A pending cut gesture flushes before changing tools,
 returning to Preview or selecting another asset. A failed flush reports the error
@@ -43,7 +44,9 @@ registry transaction. Views change only after that save succeeds. Registration
 may retain an already active inspection configuration; entering the mode uses
 `inspect open`, rather than setting `inspection.enabled` on an ordinary entry.
 
-No inspection render/picking/polling timer runs while idle. Native input,
+No inspection render/picking/polling timer runs while idle. Visible playing clips
+use one deadline-driven timer with elapsed-time sampling. Pausing, hiding or
+leaving inspection stops it. Native input,
 exposure, resize, explicit state changes and successful watched publication
 request paints. Cut gestures coalesce through a 16 ms single-shot UI timer;
 state/parts/comment reads do not render. Captures explicitly read back a frame.
@@ -57,9 +60,14 @@ using existing matching VTK headers/shared libraries, with
 `-DASSET_PREVIEW_INSPECTION=OFF` to disable it. Disabling or missing prerequisites
 leaves ordinary preview available. No package installation is performed.
 
-Initial supported assets are static GLB/glTF 2.x scenes. Skins, animations,
-morph targets and unsupported required extensions are rejected. Ordinary F3D playback supports
-animated, skinned and morphing exports through [Animations](animations.md).
+GLB/glTF 2.x scenes support authored node animation, skins and morph targets.
+The inspector uses VTK’s loader for animation and materials, and evaluates skin
+and morph geometry on the CPU so the render, picker and cuts agree. It supports
+the importer’s four joint influences per vertex and existing material and
+required extension coverage. The transport follows [Animations](animations.md).
+Active cuts use the current pose and rebuild their section inputs only on pose
+changes. Expensive sections can lower presentation cadence. Camera and cut
+coordinates continue to use the exported scene’s axes.
 Inspection resources must be embedded or local paths. The source GLB/glTF and declared external resources
 are hashed and checked again after import. A rejected or changing candidate
 preserves the last displayed scene and revision.
@@ -94,15 +102,34 @@ Materials/textures, edges, background, projection and camera controls remain.
 ## Interaction, cuts and peeling
 
 A short left click selects the frontmost geometry and shows its exact source
-name in the native panel. Selection uses an opaque amber fill and darker edge
+name, triangle count, map count and UV sets in the native panel. The viewport
+shows a small picture for the selected part. Add up to three pictures and use
+arrows on each one to browse the part’s UV layouts or maps independently.
+Drag the top-left grip to resize the pictures together. The inset stays anchored
+at the lower right above the transport. Its
+chosen size fits the available space and returns as space opens up. Resizing
+preserves each picture's page and image aspect ratio.
+Pictures use the imported map’s name, resolution, material and UV set when
+available. Metallic and roughness show the packed blue and green channels
+individually. Pictures retain at most three rasters, each bounded to 512 pixels
+per side. UV thumbnails sample dense geometry to bound GUI work. The view
+generates images on demand from the loaded asset and releases them on unload.
+Selection uses an opaque amber fill and darker edge
 lines, replacing textures/vertex colors only on the selected actors. Deselection
-restores the current material or part-color presentation exactly. Part display
-offers consistent solid colors and matching list swatches, plus a 0–200% Explode
-slider and Reassemble. Explosion translates each source component radially,
-including all its material actors; near-concentric centers get deterministic
-separation directions. Source geometry/identity stays unchanged, picks remain
-component-local, and pins follow their owning component. Partial identity
-mapping disables explosion. Fit includes the exploded bounds; moving the slider
+restores the current material or part-color presentation exactly. Fresh inspection views use
+muted matte colors per mapped source component and matching list swatches. The
+deterministic palette assigns larger bounds first and favors hue and value
+contrast for nearby components using a bounded spatial grid. Filled sections
+use the same palette. Saved views retain their explicit color setting. Part display
+also offers a 0–200% Explode slider and Reassemble. Explosion starts from the
+component centers and separates overlapping bounds along the model's two
+broadest axes. Smaller components take more of the separation, and the bounded
+solve keeps the layout compact with up to 16 sweeps and 250,000 pair checks at
+load. Dense groups or other camera angles can still show overlap. The slider
+scales the same per-part offsets, including every
+material actor. Picks stay component-local, and pins follow their owning
+component. Partial identity mapping disables explosion. Fit includes the exploded
+bounds; moving the slider
 preserves the camera. Drag orbit, pan, zoom, fit and cardinal views retain
 their established input conventions. Picking observes hidden actors and cut
 planes. Transparent surfaces are picked by their frontmost geometry. A mapped
@@ -137,8 +164,21 @@ winding corrected before sectioning. Triangulation
 errors suppress the affected generated faces. Cap actors preserve source-part
 selection but cannot create original-surface pins. Hidden parts hide their caps;
 explosion offsets are accounted for in both clipping and cap placement. No cap
-pipeline is prepared with all cuts disabled. Only changed planes/explosion rebuild
-cap geometry; color, selection and visibility changes reuse it.
+pipeline is prepared with all cuts disabled. Changed planes, explosion or a new pose rebuild cap geometry. Color, selection
+and visibility changes reuse it.
+The renderer computes one depth per pixel from the shared cut plane, so
+overlapping caps on that plane write identical depths even with different
+triangulations or explosion offsets. Caps draw in stable source-target order and
+the last covering cap wins an equal-depth overlap. Nearer geometry still occludes
+it. Cap picks apply the same order to coincident ray hits. Hiding the winning
+part reveals the next visible cap, and selection changes color without changing
+ownership.
+Each solid's bounds exclude nonintersecting planes before allocating section
+filters. A half-space that excludes the whole solid also suppresses its other
+caps. Plane contact at a bound still goes through the cutter. Explosion updates
+reuse private actor transforms. Material overrides and list swatches update on
+color changes independently of slider motion. Part and pin target lookups use
+a revision-local source ID index.
 Cut actions validate only their bounded plane state. Three retained axis planes
 share one clipping collection, bound once per mapper and modified in place.
 Moving a cut preserves camera, selection and hidden targets without reapplying
@@ -246,7 +286,9 @@ native click versus orbit, captures, idle paints, camera-preserving backend
 switches, last-good reload, stale notes, generators and hidden unloading.
 The [integration checks](../tests/inspection_integration.py) record the actual
 renderer and enforce these limits. Raw captures and runtime logs remain local.
-Latency percentiles and a comparative memory benchmark are not claimed.
+The [inspection profile](../tools/profile_inspection.py) measures warmed request
+latency, server CPU and cap builds. Matched workstation results and reproduction
+commands are in the [performance record](../docs/performance.md#part-and-cut-interaction).
 
 Automatic shell discovery, arbitrary plane gizmos, animated mechanism
 control, freehand marks and multi-model annotation are deferred. The durable

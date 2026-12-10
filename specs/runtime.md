@@ -9,7 +9,15 @@ the interactive Projects grid and Overview grouping/filtering.
 `--group`/`--group-label` register a separate gallery beneath the owning
 `--project`; project creation accepts `--parent` to organize existing groups.
 
-Optional originating Codex conversation metadata, the attached terminal lifecycle
+By default, agent publications and navigation requests leave the current selection,
+project panes, layout and window visibility in the user's hands. Valid incoming files
+and requested views go into a persistent top-right notification menu. Repeat sends
+move the same target to the front. The menu retains the latest 64 distinct targets,
+prunes removed assets, and restores pending notices with the local preference from
+`window.ini`. Turning off **Keep my view when agents send previews** restores
+immediate agent navigation. Desktop and in-window user actions remain immediate.
+
+Optional originating Codex or agy conversation metadata, the attached terminal lifecycle
 and image-reference flow are owned by [Visual references](references.md).
 
 Material Maker `.ptex` / `.materialgraph.json` files auto-detect as `graph`;
@@ -17,10 +25,11 @@ Material Maker `.ptex` / `.materialgraph.json` files auto-detect as `graph`;
 saved-map presentation and shared Atlas widget are defined in
 [Material graphs](material-graphs.md).
 
-Common text/code/Markdown and patch extensions auto-detect as `file`.
-`diff BEFORE AFTER` or `add AFTER --before BEFORE` watches both inputs without
-opening the window. Read-only rendering, comparison bounds and controls are
-defined in [Files and diffs](files.md).
+Omitting `kind` selects the normal renderer by filename and, for raster images
+with an unexpected suffix, a bounded header check. The renderer validates the
+content during its normal load. `diff BEFORE AFTER` and `add AFTER --before BEFORE`
+register a live [text diff](files.md) or a pair of linked [images](images.md)
+without opening the window.
 
 The optional `inspect` and `annotations` requests, persistent review references,
 offline review reads and visible-only inspection ownership are defined in
@@ -131,7 +140,7 @@ unavailable/malformed session data and no-query paths. Matched hardware Qt probe
 and identical AI/desktop window captures are recorded in
 `evidence/theme/2026-10-18/desktop-launch/verification.json`.
 
-`remove_many` atomically closes 1..256 known preview IDs, collapsing duplicates.
+`remove_many` atomically closes 1..5120 known preview IDs, collapsing duplicates.
 It validates the complete batch and persists the surviving order/active target
 before unloading any content or stopping generators. Failure leaves live state
 and undo history intact; success reconciles once without activating intermediate
@@ -140,8 +149,9 @@ from the persisted active preview; see [Preview lifecycle](preview.md).
 
 Registration is independent of window focus and selected preview. IDs are stable,
 replacement is explicit, files may not exist yet. Window creation is deliberate
-through `gui` / `show` or explicit file opening. `open [FILE ...]` and bare file
-paths open the window and select the last file. The read-only path lookup reuses
+through a user `gui` / `show` or explicit file opening. User `open [FILE ...]` and
+bare file paths open the window and select the last file. Protected agent opens
+register the same batch and offer each file in the notification menu. The read-only path lookup reuses
 the first matching registration in display order, preserving generators, watches,
 settings, inspection and camera. New paths use ordinary automatic-kind registrations;
 missing outputs remain allowed. Paths are normalized without resolving symlinks.
@@ -225,11 +235,13 @@ reject restoration. The `close_behavior` request reads it or validates/saves
 Removing another preview preserves selection. History has one entry per surviving ID,
 is cleared by Close all, and is not persisted. Failed removal saves preserve
 the registry, selection, history and live views.
-The session also retains at most 32 closed configurations for `reopen`, including
-Close all removals. Reopening restores the original list position and selects
-the preview only after a successful save; failure retains the closed record.
-Records whose ID was registered again are skipped to preserve current work.
-History is configuration only and does not survive service restarts.
+The session retains up to 32 close actions and up to 5120 closed preview
+configurations. It evicts whole actions to stay within those limits. `reopen`
+undoes the latest action, including a section close, Close Selected or Close All.
+It restores original list positions, recreates missing groups with their saved
+metadata and selects the formerly selected member when available. It saves and
+reconciles once. Failure retains the action for retry, and IDs registered again
+are skipped. History is configuration only and lasts for the service session.
 Grid size (2/3/4) is an optional version-1 field with a default of 2; partial
 layout requests merge and validate before saving. The additional `overview` layout persists compact all-open thumbnail
 navigation with zero active views; [cache/overview](cache-overview.md) owns it.

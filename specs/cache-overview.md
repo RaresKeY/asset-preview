@@ -47,9 +47,11 @@ reuse. Explicit Reload bypasses payload reuse. Failed/raced replacements cannot
 cache previous pixels under a new identity. Existing scalar metadata caches keep
 their own bounds.
 
-Thumbnails share the RAM pool with a 16 MiB subquota and 256 KiB item cap; actual
-stored pixels are at most 160×100 RGBA8 (64 KiB), fitting all 256 possible
-tiles inside the 16 MiB thumbnail budget. Smaller sources keep their native
+Thumbnails share the RAM pool with a 16 MiB subquota and 256 KiB item cap; Overview derivatives store up to 160×100 RGBA8 (64 KiB), fitting all 256
+possible tiles inside the 16 MiB thumbnail budget. Visible selection models
+use a separate source identity and up to 320×200 RGBA8 (250 KiB) per derivative
+inside the same quota. They share the content worker with Overview and have no
+background demand once they leave the checklist viewport. Smaller sources keep their native
 dimensions through decode, active-image contribution and disk/RAM admission,
 so Overview, Gallery and the image picker can enlarge their exact pixels.
 Image thumbnails use nearest-neighbor sampling when enlarged in both grouped
@@ -185,10 +187,50 @@ previews and stops their players/generators. Click, Enter or Space opens a tile
 in single view through atomic `zoom`. Arrows/Home/End and scrolling navigate;
 failed saves preserve selection/layout. Palette styling, elided labels and full
 path tooltips follow the application.
+
+The Overview search field takes focus on entry. It filters within the active
+project as you type. Every whitespace-separated word must occur in the label,
+preview ID, path, type, or project/group names and IDs. Matching ignores case
+and word order. Each group ranks exact labels and IDs first, followed by label
+prefixes, ID prefixes, other label/ID matches and metadata matches. Ties keep
+their original order. Flat Overview ranks across the whole result set.
+Ctrl+F focuses the field and selects its text. Enter in a nonblank field opens
+the first result. Tab moves into the results for arrow navigation and Enter.
+Opening a search result keeps the query while the preview is open. Esc returns
+to the same project filter, grouping and scroll position, and restores focus to
+the search field or results, depending on how the preview opened. Results
+reflect any registration or viewed-state changes made during the visit. In
+Overview, Esc or the clear button clears the query. Switching to Gallery,
+Projects or a grid ends the search. An unmatched query shows “No matching
+previews.” Edits update the local grid without changing the saved selection or
+registry.
+
+**New only** beside the project filter shows previews that have yet to
+load in visible Single view. It combines with the project filter and search.
+The toggle persists and applies only to Overview. Returning from Single keeps
+it active so newly viewed items disappear from the results. Escape inside
+Overview clears search first, then restores the all-project, all-preview view.
+An empty list with the filter active reads “No new previews.” Overview and
+Gallery place a small diamond beside the titles of New items and show
+**New** or **Seen** in the tile tooltip.
+
+**Incoming only** sits beside **New only** and is mutually exclusive with it:
+enabling one clears the other atomically in UI, RPC (`overview_incoming_only` vs
+`overview_unviewed_only`) and persisted state. Unlike **New only**, **Incoming only**
+applies across Overview, Gallery and Single Left/Right arrow navigation, ordering
+pending incoming entries in arrival order (deduplicated across file, inspection and
+comparison notices) and honoring project filtering, grouping and search. While
+**Incoming only** is active in Overview or Gallery, a compact **Dismiss all**
+action clears pending notifications without closing registered files; empty states
+read “No incoming previews.” Escape from Incoming Gallery returns to all-project
+grouped Overview with **Incoming only** cleared; Escape inside filtered Overview
+behaves identically to **New only**.
+
 Top-right checkboxes and Ctrl/Shift selection share the live cards' session-only
 close selection described in [Preview lifecycle](preview.md). Modifier clicks
 and checkbox clicks keep the overview open without activating any ordinary view.
-Ctrl+Space toggles the keyboard target. Checked state survives scrolling and
+Ctrl+Space toggles the keyboard target. Shift ranges follow the displayed result
+order, including offscreen matches. Checked state survives filtering, scrolling and
 layout changes; thumbnail refreshes do not reset it.
 
 Loaded thumbnails keep their memoized identities through overlapping scrolls,

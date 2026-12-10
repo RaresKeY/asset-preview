@@ -196,6 +196,17 @@ up/front conventions use the shared camera contract. Shading supports authored
 materials/textures or clay/textures-off inspection. Triangle counts describe
 source primitive metadata, not GPU work or geometry correctness. Camera state is
 per registration and survives same-kind reconnection and unloading.
+
+Show Textures switches the existing scene in place for GLB/glTF, OBJ and
+material samples loaded by the F3D4 native adapters. Before F3D clears the map
+bindings, the worker takes references to the imported textures it will need to
+reattach. Camera, animation and geometry are preserved across the redraw.
+References belong to the current visible engine and are released on replacement
+or unload. Formats and builds without the adapter, clay changes and changes
+that require a different texture-quality import use the candidate reload path.
+A Fast GLB preview first opened with textures off prepares the selected
+texture quality on first enable. Later toggles reuse that import.
+
 Successful publication records the actual fitted/restored camera from the first
 displayed frame into the ordinary registration, even before the first manual
 camera operation. Reopening an untouched view therefore restores its displayed
@@ -240,7 +251,7 @@ A static file has no playback bar and no recurring rendering timer. Discovered
 clips enable [Animation](animations.md) controls without requiring a new kind.
 Complete scene exports follow [Scenes](scenes.md); kit/host proof workflows follow
 [Modular assets](modular.md). The optional component [Inspector](inspection.md)
-remains limited to supported static GLB/glTF scenes.
+supports GLB/glTF scenes with optional skin and animation data.
 
 Verification: model import, camera, material restoration, last-good publication,
 hover/navigation and idle tests in `tools/test.sh gpu`. `texture-preview` checks

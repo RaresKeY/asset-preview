@@ -117,6 +117,7 @@ def main():
             origin={'thread_id':thread,'cwd':str(ROOT),'socket':str(socket)}
             image=fixture/'transparent.png';h.png(image,(30,170,220,100),128)
             h.client.start();h.client.rpc({'method':'add','entry':{'id':'image-ref','path':str(image),'codex':origin}})
+            h.client.rpc({'method':'zoom','id':'image-ref'})
             h.client.rpc({'method':'show'});h.eventually(lambda:h.row('image-ref').get('metrics',{}).get('loads'))
             input=h.XInput()
             # Clipboard copies image pixels even after pan/zoom.
@@ -150,7 +151,7 @@ def main():
             click('Pen',True);input.drag(box['x']+box['width']//3,box['y']+box['height']//3,65,50)
             click('Undo',True);snap('03-window-annotations',True)
             before=set((Path.home()/'Pictures/Asset Preview').glob('Preview-window-*.png'))
-            click('Attach to Codex',True);h.eventually(lambda:'editor' not in presentation()['reference_controls'])
+            click('Attach to Agent',True);h.eventually(lambda:'editor' not in presentation()['reference_controls'])
             saved=list(set((Path.home()/'Pictures/Asset Preview').glob('Preview-window-*.png'))-before)
             check('annotated reference saved under Pictures/Asset Preview',len(saved)==1)
             report['captures'].append(str(saved[0]));snap('04-annotated-image-draft')
@@ -162,7 +163,7 @@ def main():
             input.press('Return');h.eventually(lambda:len(users())>=3,timeout=20)
             h.eventually(lambda:c.rpc('thread/read',{'threadId':thread,'includeTurns':False})['thread']['status']['type']=='active',timeout=20)
             paste('Reply QUEUED_ONE only.');input.press('Tab');time.sleep(.5)
-            click('referenceWindow');h.eventually(lambda:'editor' in presentation()['reference_controls']);click('Attach to Codex',True)
+            click('referenceWindow');h.eventually(lambda:'editor' in presentation()['reference_controls']);click('Attach to Agent',True)
             h.eventually(lambda:'editor' not in presentation()['reference_controls'])
             paste('Reply QUEUED_TWO only.');input.press('Tab');time.sleep(.5)
             snap('05-queued-prompts')

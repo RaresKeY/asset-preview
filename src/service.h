@@ -1,5 +1,6 @@
 #pragma once
 #include "viewer.h"
+#include "agy_conversation.h"
 #include "dependency_metadata.h"
 #include "preview_cache.h"
 #include "preview_preload.h"
@@ -14,6 +15,7 @@
 #include <QSet>
 #include <QTimer>
 #include <memory>
+#include <optional>
 #include <utility>
 
 class QMenu;
@@ -63,6 +65,7 @@ struct Entry {
     int builds = 0, revisions = 0, retries = 0;
     quint64 token = 0;
     QJsonObject inspectionView, reviewDocument;
+    QJsonValue previewResumeTime;
     QString inspectionTool = "parts";
     QString reviewDigest, reviewStamp, markerRevision, markerDigest;
     qint64 reviewRevision = 0;
@@ -85,6 +88,7 @@ public:
     void removeCard(Entry& entry);
     void reportError(const QString& error);
     void refreshInspection();
+    void refreshPartPreviews(const QString&,const QJsonObject&);
     bool commitInspectionControls();
     QJsonObject inspectionDraft() const;
     void restoreInspectionDraft(const QJsonObject&);
@@ -103,7 +107,7 @@ public:
     void refreshOverview(bool reset=false);
     void prepareThumbnails();
     void scheduleThumbnailPreparation();
-    QStringList thumbnailWorkingIds() const;
+    QStringList thumbnailWatchIds() const;
     QStringList prepareProjects();
 protected:
     void closeEvent(QCloseEvent*) override;
@@ -114,9 +118,13 @@ protected:
     void hideEvent(QHideEvent*) override;
     bool eventFilter(QObject*, QEvent*) override;
 private:
+    friend class Service;
+    std::shared_ptr<Entry> thumbnailEntry(const QString&) const;
     void options(const QString& id);
     void switchInspectionMode(int index);
     void populatePreviewMenu(QMenu*, const QString& id, bool context);
+    void addOriginalFileActions(QMenu*, const QString& id={});
+    void showOriginalFileMenu(const QString& id, const QPoint& position);
     void cameraViews(QMenu*,const QString& id);
     void saveScreenshot(const QString& id, bool clipboard=false, bool wholeWindow=false);
     void selectCard(const QString& id);
@@ -125,8 +133,14 @@ private:
     void closeMarked();
     void hoverCard(const QString& id, const QPoint& position, bool explicitInput=false);
     void setupMenus(QToolButton* openButton);
+    void setupIncomingButton();
+    void refreshIncomingButton();
+    void openAllIncoming();
+    void dismissAllIncoming();
+    QToolButton* incomingButton=nullptr;
     void compareWith();
     void refreshComparisonPicker();
+    void updateOverviewCount();
     void toggleFullscreen(bool focusPreview=false);
     void leaveFullscreen();
     void fullscreenChanged();
@@ -160,6 +174,19 @@ private:
     QComboBox* density;
     QToolButton* closeAllButton;
     OverviewGrid* overview=nullptr;
+    QLineEdit* overviewSearch=nullptr;
+    QShortcut* findOverview=nullptr;
+    struct OverviewSearchReturn {
+        QString resultId;
+        QString projectFilter;
+        bool grouped;
+        bool unviewedOnly;
+        bool incomingOnly;
+        bool focusSearch;
+    };
+    std::optional<OverviewSearchReturn> overviewSearchReturn;
+    struct InlineModel { std::shared_ptr<Entry> entry; QString key; };
+    QHash<QString,InlineModel> inlineModels;
     QPointer<QDialog> comparisonPicker;
     OverviewGrid* comparisonGrid=nullptr;
     QLineEdit* comparisonSearch=nullptr;
@@ -172,6 +199,9 @@ private:
     QComboBox* projectFilter=nullptr;
     QComboBox* projectDensity=nullptr;
     QCheckBox* groupProjects=nullptr;
+    QCheckBox* unviewedOnly=nullptr;
+    QCheckBox* incomingOnly=nullptr;
+    QToolButton* dismissIncoming=nullptr;
     QSet<QString> marked;
     QString markAnchor;
     QPoint hoverPosition;
@@ -195,16 +225,16 @@ private:
 class Service final : public QObject {
     Q_OBJECT
 public:
-    Service(QString socketPath, QString statePath);
+    Service(QString socketPath, QString statePath, QString runtimePath={});
     ~Service() override;
     bool start(QString& error);
-    QJsonObject request(const QJsonObject&);
+    QJsonObject request(const QJsonObject&, bool agent=false);
     void reconcile();
     QJsonObject navigate(int delta);
     void save();
     void inspectionChanged(const QString& id,const QJsonObject& state,bool persist);
     void syncCamera(const QString& id);
-    QJsonObject inspectionRequest(const QJsonObject&);
+    QJsonObject inspectionRequest(const QJsonObject&, bool deferOpen=false);
     QJsonObject restartRequest(const QJsonObject&);
     QJsonObject annotationRequest(const QJsonObject&);
     QJsonObject inspectionState(const QString& id);
@@ -216,20 +246,25 @@ public:
     bool syncingCamera=false;
     int projectDirection=1;
     QMap<QString, std::shared_ptr<Entry>> entries;
-    QString selected, layout = "overview", socketPath, statePath;
+    QString selected, layout = "overview", socketPath, statePath, runtimePath;
     QString thumbnailDirectory;
     QString inspectionId;
     QJsonObject restartDraft;
-    QJsonObject codexOrigin;
+    QJsonObject fallbackAgentOrigin;
+    AgyChannels agyChannels;
     int gridSize = 2;
     QJsonObject projects;
     QStringList projectOrder;
     QString projectFilterId;
+    QString ungroupedCurrent, newestUngrouped;
     bool groupByProject = true;
+    bool overviewUnviewedOnly = false;
+    bool overviewIncomingOnly = false;
     int projectGridSize = 0;
     QJsonArray projectRows() const;
     QString projectCurrent(const QString& id) const;
     QStringList overviewOrder() const;
+    QStringList incomingEntryIds() const;
     QStringList orderedProjects() const;
     bool matchesProject(const QString& project,const QString& filter) const;
     QString validateProjectParent(const QString& id,const QJsonValue& parent) const;
@@ -237,10 +272,22 @@ public:
     std::unique_ptr<PreviewWindow> window;
 private:
     friend class PreviewWindow;
+    bool protectView=true;
+    bool backgroundPublication=false;
+    bool reconciling=false;
+    QJsonArray incoming;
+    void loadIncoming();
+    bool writeIncoming(const QJsonArray&, bool refresh=true);
+    QJsonObject notifyIncoming(QJsonObject target);
+    QJsonObject notifyFiles(const QJsonArray& ids);
+    void pruneIncoming();
+    QString noticeLabel(const QJsonObject&) const;
+    bool protectsEntry(const QString& id) const;
     bool activationScheduled=false;
     quint64 thumbnailEpoch=0;
     bool eventFilter(QObject*, QEvent*) override;
-    QJsonObject add(QJsonObject config, bool restore = false, bool makeCurrent = true, const QString& projectLabel = {},bool projectMetadataChanged=false);
+    QJsonObject add(QJsonObject config, bool restore = false, bool makeCurrent = true, const QString& projectLabel = {},
+                    bool projectMetadataChanged=false,bool recoverPair=false);
     QJsonObject select(const QString& id,bool updateViews=true,bool single=false,bool makeCurrent=false);
     QString closeTarget(const QString& id) const;
     void preloadReturnTarget(bool settled=false);
@@ -251,6 +298,7 @@ private:
     PublicationSnapshot outputStamps(const Entry&) const;
     bool currentPublication(const Entry&) const;
     void recordPublication(Entry&);
+    void markViewedIfReady(Entry&);
     void watchers();
     void changed();
     void reload(const QString& id);
@@ -270,8 +318,18 @@ private:
     QString pendingProjectPreload;
     QJsonObject preferences;
     QStringList selectionHistory;
-    struct ClosedEntry { QJsonObject config; int index; QJsonObject project={}; int projectIndex=-1; QJsonObject parent={}; int parentIndex=-1; };
-    QList<ClosedEntry> closedEntries;
+    struct ClosedEntry { QJsonObject config; qsizetype index; };
+    struct CloseAction {
+        QList<ClosedEntry> entries;
+        QString selected;
+        QJsonObject projects;
+        QStringList projectOrder;
+    };
+    QList<CloseAction> closeHistory;
+    void rememberClose(const QStringList& oldOrder, const QString& oldSelected,
+                       const QJsonObject& oldProjects, const QStringList& oldProjectOrder);
+    qsizetype closedPreviewCount() const;
+    QJsonObject reopenClosed();
     QLocalServer server;
     QFileSystemWatcher watcher;
     QTimer debounce;

@@ -99,6 +99,143 @@ class OverviewIntegration(unittest.TestCase):
                 self.assertEqual(state['layout'],layout)
                 self.assertFalse(state['group_projects']); self.assertEqual(state['project_filter'],'alpha')
 
+    def test_viewed_requires_ready_single_and_persists(self):
+        first = self.image("first", project="alpha", viewed=True)
+        self.image("second", project="beta")
+        waiting = self.root / "waiting.png"
+        self.rpc({"method": "add", "entry": {"id": "waiting", "path": str(waiting)}})
+        self.assertFalse(self.row("first")["viewed"], "Registration data cannot mark a preview viewed")
+        self.overview()
+        harness.eventually(lambda: self.rpc({"method": "list"})["presentation"]["overview"]["visible_ready"])
+        self.assertFalse(self.row("first")["viewed"])
+        self.rpc({"method": "layout", "layout": "grid"})
+        self.loaded("first")
+        self.assertFalse(self.row("first")["viewed"])
+        self.rpc({"method": "layout", "layout": "gallery"})
+        self.loaded("first")
+        self.assertFalse(self.row("first")["viewed"])
+        self.rpc({"method": "hide"})
+        self.rpc({"method": "zoom", "id": "first"})
+        self.assertFalse(self.row("first")["viewed"])
+        self.rpc({"method": "show"})
+        harness.eventually(lambda: self.row("first")["viewed"])
+        self.rpc({"method": "zoom", "id": "waiting"})
+        self.assertFalse(self.row("waiting")["viewed"])
+
+        # A late output can load while the registry is temporarily unwritable.
+        registry = self.fixture.state_dir / "previews.json"
+        backup = registry.with_suffix(".before")
+        registry.rename(backup)
+        registry.mkdir()
+        try:
+            png(waiting, (100, 140, 180, 255), 128)
+            self.loaded("waiting")
+            self.assertFalse(self.row("waiting")["viewed"])
+        finally:
+            registry.rmdir()
+            backup.rename(registry)
+        self.rpc({"method": "reload", "id": "waiting"})
+        harness.eventually(lambda: self.row("waiting")["viewed"])
+        self.overview()
+        self.rpc({"method": "layout", "overview_unviewed_only": True})
+        self.rpc({"method": "remove", "id": "waiting"})
+        self.rpc({"method": "reopen"})
+        self.assertTrue(self.row("waiting")["viewed"])
+        self.restart()
+        self.assertTrue(self.row("first")["viewed"])
+        self.assertTrue(self.row("waiting")["viewed"])
+        self.assertFalse(self.row("second")["viewed"])
+        state = self.overview()
+        self.assertTrue(state["overview_unviewed_only"])
+        self.assertEqual([t["id"] for t in state["presentation"]["overview"]["tiles"]], ["second"])
+        self.rpc({"method": "add", "entry": {"id": "first", "path": str(first), "label": "Renamed"}})
+        self.assertTrue(self.row("first")["viewed"])
+        replacement = self.root / "second.png"
+        self.rpc({"method": "add", "entry": {"id": "first", "path": str(replacement)}})
+        self.assertFalse(self.row("first")["viewed"])
+
+    @unittest.skipUnless(harness.GPU, harness.GPU_REASON)
+    def test_native_unviewed_control_marks_and_filters(self):
+        for key, project in (("opened", "alpha"), ("deck", "alpha"), ("other", "beta")):
+            self.image(key, project=project)
+        self.rpc({"method": "theme", "mode": "dark"})
+        self.overview()
+        controls = XInput()
+        self.addCleanup(controls.close)
+
+        def state():
+            return self.rpc({"method": "list"})
+
+        def tiles():
+            return {t["id"]: t for t in state()["presentation"]["overview"]["tiles"]}
+
+        def click(box):
+            controls.click(box["x"]+box["width"]//2, box["y"]+box["height"]//2)
+
+        def capture(name):
+            path = self.root / (name+".png")
+            self.rpc({"method": "capture", "path": str(path)})
+            return path
+
+        click(tiles()["opened"])
+        harness.eventually(lambda: self.row("opened")["viewed"])
+        controls.press("Escape")
+        harness.eventually(lambda: state()["layout"]=="overview")
+        self.settled()
+        all_tiles = tiles()
+        self.assertTrue(all_tiles["opened"]["viewed"])
+        self.assertFalse(all_tiles["deck"]["viewed"])
+        dark = capture("viewed-wide")
+        def marker_pixel(tile):
+            return png_pixel(dark,tile["x"]+tile["width"]-15,tile["y"]+tile["height"]-27)
+        self.assertNotEqual(marker_pixel(all_tiles["opened"]),marker_pixel(all_tiles["deck"]))
+
+        self.rpc({"method": "layout", "project_filter": "alpha"})
+        toggle = state()["presentation"]["unviewed_filter"]
+        self.assertTrue(toggle["visible"])
+        click(toggle)
+        harness.eventually(lambda: list(tiles())==["deck"])
+        controls.chord("Control_L","f")
+        for key in "opened":
+            controls.press(key)
+        harness.eventually(lambda: not tiles(),description="search intersects unviewed and project filters")
+        controls.press("Escape")
+        harness.eventually(lambda: list(tiles())==["deck"])
+        click(tiles()["deck"])
+        harness.eventually(lambda: self.row("deck")["viewed"])
+        controls.press("Escape")
+        harness.eventually(lambda: state()["layout"]=="overview" and list(tiles())==["other"])
+        self.assertTrue(state()["overview_unviewed_only"])
+
+        controls.press("Home")
+        controls.press("Return")
+        harness.eventually(lambda: self.row("other")["viewed"])
+        controls.press("Escape")
+        empty = harness.eventually(lambda: state() if state()["layout"]=="overview" and not tiles() else None)
+        self.assertEqual(empty["active"],0)
+        capture("unviewed-empty")
+        click(empty["presentation"]["unviewed_filter"])
+        harness.eventually(lambda: len(tiles())==3)
+        controls.x.XResizeWindow.argtypes = [ctypes.c_void_p,ctypes.c_ulong,ctypes.c_uint,ctypes.c_uint]
+        controls.x.XResizeWindow(controls.display,controls.window,520,600)
+        controls.x.XFlush(controls.display)
+        narrow = harness.eventually(lambda: state()["presentation"] if state()["presentation"]["width"]==520 else None)
+        toggle = narrow["unviewed_filter"]
+        self.assertLessEqual(toggle["x"]+toggle["width"],narrow["width"])
+        self.rpc({"method": "theme", "mode": "light"})
+        self.image("new", project="alpha")
+        harness.eventually(lambda: "new" in tiles())
+        capture("viewed-narrow")
+        self.rpc({"method": "layout", "overview_unviewed_only": True})
+        self.rpc({"method": "layout", "layout": "gallery"})
+        self.assertFalse(state()["presentation"]["unviewed_filter"]["visible"])
+        self.assertEqual(state()["presentation"]["overview"]["items"],4)
+        self.rpc({"method": "select", "id": "opened"})
+        self.assertTrue(tiles()["opened"]["viewed"])
+        self.rpc({"method": "select", "id": "new"})
+        self.loaded("new")
+        self.assertFalse(self.row("new")["viewed"])
+
     @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
     def test_native_escape_returns_to_all_projects_grouped_overview(self):
         self.image('first',project='alpha'); self.image('second',project='beta')
@@ -132,6 +269,7 @@ class OverviewIntegration(unittest.TestCase):
             with self.subTest(native=key):
                 self.rpc({'method':'layout','layout':'single'})
                 self.rpc({'method':'select','id':key}); row=self.loaded(key); focus(key)
+                self.assertTrue(row['viewed'], f"{key} should become viewed when its native preview loads")
                 renderer=row['metrics']['renderer']
                 self.assertFalse(any(s in renderer.lower() for s in ('llvmpipe','softpipe','software','unknown')),renderer)
                 (self.root/(key+'-renderer.json')).write_text(json.dumps({'renderer':renderer}))
@@ -164,6 +302,137 @@ class OverviewIntegration(unittest.TestCase):
         harness.eventually(lambda:state()['presentation']['width']==520)
         self.settled(); self.rpc({'method':'capture','path':str(self.root/'overview-home-narrow.png')})
 
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_native_overview_search(self):
+        self.rpc({'method':'project','id':'harbor','label':'Shipyard'})
+        self.rpc({'method':'project','id':'fixtures','label':'Deck fittings','parent':'harbor'})
+        spare=self.root/'capstan.png'; png(spare,(80,140,200,255),256)
+        self.rpc({'method':'add','entry':{'id':'spare','label':'Backup winch','project':'fixtures','path':str(spare)}})
+        self.image('hidden',label='Ladder',project='fixtures')
+        self.image('prefix',label='Winch drum',project='fixtures')
+        self.image('winch',label='Cable assembly',project='fixtures')
+        self.image('other',label='Winch',project='workshop')
+        self.rpc({'method':'select','id':'hidden'})
+        self.overview()
+        controls=XInput(self.rpc); self.addCleanup(controls.close)
+        def state(): return self.rpc({'method':'list'})
+        def grid(): return state()['presentation']['overview']
+        def type_text(text):
+            for char in text:
+                if char.isupper(): controls.chord('Shift_L',char.lower())
+                else: controls.press('space' if char==' ' else char)
+        def results(ids):
+            def matched():
+                result=grid()
+                return result if result['items']==len(ids) and [t['id'] for t in result['tiles']]==ids else None
+            return harness.eventually(matched,description=f'filtered tiles {ids}')
+        def replace(text):
+            controls.chord('Control_L','f')
+            type_text(text)
+
+        type_text('wINch')
+        grouped=['winch','prefix','spare','other']
+        results(grouped)
+        self.assertEqual(state()['active'],0)
+        self.assertEqual(state()['selected'],'hidden')
+        # Editing arrows move the caret, and Ctrl+F selects the whole query for replacement.
+        controls.press('Left'); controls.press('BackSpace')
+        results([])
+        controls.press('Return'); self.assertEqual(state()['layout'],'overview')
+        replace('deck capstan'); results(['spare'])
+        replace('  fitTings   IMAGE  yard ')
+        matches=results(['spare','hidden','prefix','winch'])
+        self.assertEqual([g['id'] for g in matches['groups']],['harbor','fixtures'])
+        replace('winch')
+        self.image('fresh',label='Winch motor',project='fixtures')
+        results(['winch','prefix','fresh','spare','other'])
+        type_text(' drum'); results(['prefix'])
+        controls.press('Escape')
+        results(['spare','hidden','prefix','winch','fresh','other'])
+        controls.press('Return'); self.assertEqual(state()['layout'],'overview')
+        type_text('winch')
+        controls.press('Tab'); controls.press('Right')
+        harness.eventually(lambda:state()['selected']=='prefix')
+        controls.press('Return')
+        harness.eventually(lambda:state()['layout']=='single' and state()['selected']=='prefix')
+        controls.press('Escape')
+        results(['winch','prefix','fresh','spare','other'])
+        controls.press('Return')
+        harness.eventually(lambda:state()['layout']=='single' and state()['selected']=='prefix')
+        controls.press('Escape')
+        results(['winch','prefix','fresh','spare','other'])
+        controls.press('Escape')
+        results(['spare','hidden','prefix','winch','fresh','other'])
+        replace('winch')
+        self.rpc({'method':'layout','group_projects':False})
+        results(['other','winch','prefix','fresh','spare'])
+        self.rpc({'method':'layout','project_filter':'harbor'})
+        results(['winch','prefix','fresh','spare'])
+        # A shifted range follows the displayed, ranked order, skipping hidden entries.
+        def mark(key,modifier=None):
+            tile=next(t for t in grid()['tiles'] if t['id']==key)['checkbox']
+            if modifier: controls.key(modifier,1)
+            controls.click(tile['x']+tile['width']//2,tile['y']+tile['height']//2)
+            if modifier: controls.key(modifier,0); controls.x.XFlush(controls.display)
+        mark('prefix'); mark('spare','Shift_L')
+        harness.eventually(lambda:set(state()['presentation']['marked'])=={'prefix','fresh','spare'})
+        replace('winch')
+        self.settled()
+        self.rpc({'method':'capture','path':str(self.root/'overview-search.png')})
+        controls.press('Return')
+        harness.eventually(lambda:state()['layout']=='single' and state()['selected']=='winch')
+        controls.press('Escape')
+        results(['winch','prefix','fresh','spare'])
+        type_text(' drum'); results(['prefix'])
+        controls.press('Return')
+        harness.eventually(lambda:state()['layout']=='single' and state()['selected']=='prefix')
+        self.rpc({'method':'layout','layout':'gallery'})
+        self.assertEqual(grid()['items'],5)
+
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_native_overview_search_click_restores_scroll_and_filters(self):
+        count=48
+        for i in range(count):
+            self.image(f'asset-{i:02}',size=48,label=f'Crate {i:02}',project='alpha')
+        self.image('ladder',size=48,project='alpha')
+        self.image('elsewhere',size=48,label='Crate elsewhere',project='beta')
+        self.rpc({'method':'layout','layout':'overview','project_filter':'alpha',
+                  'group_projects':False,'overview_unviewed_only':True})
+        self.rpc({'method':'show'})
+        controls=XInput(self.rpc); self.addCleanup(controls.close)
+
+        def state(): return self.rpc({'method':'list'})
+        def grid(): return state()['presentation']['overview']
+
+        controls.chord('Control_L','f')
+        for char in 'crate': controls.press(char)
+        harness.eventually(lambda:grid()['items']==count)
+        viewport=grid()['viewport']
+        for _ in range(3): controls.scroll(viewport['x']+40,viewport['y']+50,up=False)
+        before=harness.eventually(lambda:g if 0<(g:=grid())['scroll']<g['scroll_max'] else None)
+        bottom=before['viewport']['y']+before['viewport']['height']
+        target=next(t for t in reversed(before['tiles']) if t['y']+t['height']<=bottom)
+        controls.click(target['x']+target['width']//2,target['y']+target['height']//2)
+        harness.eventually(lambda:state()['layout']=='single' and self.row(target['id'])['viewed'])
+        controls.press('F11')
+        harness.eventually(lambda:state()['presentation']['fullscreen'])
+        controls.press('Escape')
+        harness.eventually(lambda:not state()['presentation']['fullscreen'])
+        self.assertEqual(state()['layout'],'single')
+        controls.press('Escape')
+        restored=harness.eventually(lambda:s if (s:=state())['layout']=='overview' else None)
+        self.assertEqual(restored['project_filter'],'alpha')
+        self.assertFalse(restored['group_projects'])
+        self.assertTrue(restored['overview_unviewed_only'])
+        after=restored['presentation']['overview']
+        self.assertEqual(after['items'],count-1)
+        self.assertEqual(after['scroll'],before['scroll'])
+        self.assertNotIn(target['id'],[t['id'] for t in after['tiles']])
+        controls.press('Escape')
+        harness.eventually(lambda:grid()['items']==count)
+        self.assertEqual(state()['project_filter'],'alpha')
+        self.assertTrue(state()['overview_unviewed_only'])
+
     def test_close_default_left_boundaries_and_nonselected(self):
         for key in ("one","two","three","four"): self.image(key)
         self.assertEqual(self.rpc({"method":"list"})["close_behavior"],"left")
@@ -186,7 +455,7 @@ class OverviewIntegration(unittest.TestCase):
         self.rpc({"method":"add","entry":{"id":"three","path":str(self.root/"three.png"),"cwd":str(self.root),
             "command":[sys.executable,"-c",f"from pathlib import Path; Path({str(marker)!r}).touch()"]}})
         def ids():return [r["id"] for r in self.rpc({"method":"list"})["entries"]]
-        for values in ([],None,"two",["two","unknown"],["two",True],["two"]*257):
+        for values in ([],None,"two",["two","unknown"],["two",True],["two"]*5121):
             with self.assertRaises(RuntimeError):self.rpc({"method":"remove_many","ids":values})
             self.assertEqual(ids(),original)
         registry=self.fixture.state_dir/"previews.json"; backup=registry.with_suffix(".before")
@@ -201,8 +470,9 @@ class OverviewIntegration(unittest.TestCase):
         self.assertEqual(ids(),["one","two","five"])
         self.assertEqual(self.rpc({"method":"list"})["selected"],"two")
         self.assertFalse(marker.exists(),"batch close must not activate an intermediate closed neighbor")
-        self.rpc({"method":"reopen"}); self.rpc({"method":"reopen"})
+        self.assertEqual(self.rpc({"method":"reopen"})["ids"],["three","four"])
         self.assertEqual(ids(),original)
+        self.assertEqual(self.rpc({"method":"list"})["selected"],"four")
         self.rpc({"method":"select","id":"five"}); self.rpc({"method":"select","id":"two"})
         self.rpc({"method":"close_behavior","mode":"last"})
         self.rpc({"method":"remove_many","ids":["one","two","three","four"]})
@@ -278,7 +548,7 @@ class OverviewIntegration(unittest.TestCase):
         state=marked([])
         self.assertEqual([r["id"] for r in state["entries"]],["model","image-0"])
         self.assertEqual(state["active"],0)
-        for _ in keys[1:]:self.rpc({"method":"reopen"})
+        self.assertEqual(self.rpc({"method":"reopen"})["ids"],keys[1:])
         self.assertEqual([r["id"] for r in self.rpc({"method":"list"})["entries"]],["model",*keys])
         self.assertEqual(self.rpc({"method":"list"})["presentation"]["marked"],[])
         controls.press("Home"); time.sleep(.1)

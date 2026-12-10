@@ -24,6 +24,38 @@ class ProjectsIntegration(OverviewIntegration):
         self.rpc({'method':'add','entry':{'id':key,'path':str(path),'project':project},'make_current':current})
         return path
 
+    def test_project_capacity_survives_restart(self):
+        limit = 512
+        registry = self.fixture.state_dir / 'previews.json'
+        entries = [{'id': f'p-{i}', 'path': str(self.root / f'p-{i}.png'), 'project': f'project-{i}'} for i in range(limit - 1)]
+        projects = [{'id': f'project-{i}', 'label': f'Project {i}', 'current': f'p-{i}'} for i in range(limit - 1)]
+        self.rpc({'method': 'quit'}); self.fixture.process.wait(timeout=5)
+        registry.write_text(json.dumps({'version': 1, 'layout': 'overview', 'entries': entries, 'projects': projects}))
+        self.restart_stopped()
+
+        full = rf'Project limit reached \({limit}\)'
+        with self.assertRaisesRegex(RuntimeError, full):
+            self.rpc({'method': 'add', 'entry': {'id': 'pair-child', 'path': str(self.root / 'pair-child.png'), 'project': 'new-group'},
+                      'parent_project': 'new-parent'})
+        self.rpc({'method': 'add', 'entry': {'id': f'p-{limit - 1}', 'path': str(self.root / f'p-{limit - 1}.png'), 'project': f'project-{limit - 1}'}})
+        with self.assertRaisesRegex(RuntimeError, full):
+            self.rpc({'method': 'project', 'id': f'project-{limit}', 'label': 'Overflow'})
+        with self.assertRaisesRegex(RuntimeError, full):
+            self.rpc({'method': 'add', 'entry': {'id': f'p-{limit}', 'path': str(self.root / f'p-{limit}.png'), 'project': f'project-{limit}'}})
+        self.restart()
+        self.assertEqual(len(self.projects()), limit)
+
+        self.rpc({'method': 'remove', 'id': f'p-{limit - 1}'})
+        self.assertEqual(len(self.projects()), limit - 1)
+        self.rpc({'method': 'project', 'id': 'waiting-project', 'label': 'Waiting'})
+        with self.assertRaisesRegex(RuntimeError, full):
+            self.rpc({'method': 'reopen'})
+        self.rpc({'method': 'project', 'action': 'remove', 'id': 'waiting-project'})
+        self.rpc({'method': 'reopen'})
+        self.assertEqual(len(self.projects()), limit)
+        self.rpc({'method': 'close_all'})
+        self.assertEqual(self.projects(), {})
+
     def test_project_hierarchy_order_filters_restart_and_undo(self):
         self.send('character','characters'); self.send('sound','sounds'); self.send('prop','props')
         self.rpc({'method':'project','id':'game','label':'My Game'})
@@ -53,7 +85,7 @@ class ProjectsIntegration(OverviewIntegration):
         self.assertEqual(self.projects()['props']['parent'],'game')
         self.assertEqual(self.projects()['game']['label'],'My Game')
         self.restart()
-        self.assertEqual(list(self.projects()),['game','props'])
+        self.assertEqual(list(self.projects()),['sounds','game','characters','props'])
 
     def test_project_parent_validation_and_transaction_rollback(self):
         path=self.send('character','characters')
@@ -232,10 +264,45 @@ class ProjectsIntegration(OverviewIntegration):
         self.rpc({'method':'project','id':'beta','label':'Beta named'})
         self.rpc({'method':'project','id':'waiting'})
         self.rpc({'method':'close_all'}); self.assertEqual(self.projects(),{})
-        self.rpc({'method':'reopen'}); self.rpc({'method':'reopen'})
+        self.assertEqual(self.rpc({'method':'reopen'})['ids'],['a','b'])
         self.assertEqual(list(self.projects()),['alpha','beta'])
         self.assertEqual(self.projects()['alpha']['label'],'Alpha named')
         self.assertEqual(self.projects()['beta']['label'],'Beta named')
+
+    def test_batch_undo_is_atomic_and_preserves_a_reregistered_preview(self):
+        self.send('earlier','survivors')
+        self.send('a','group',current=True)
+        self.send('survivor','survivors')
+        self.send('b','group',current=False)
+        self.rpc({'method':'project','id':'parent','label':'Parent'})
+        self.rpc({'method':'project','id':'group','parent':'parent','label':'Named gallery'})
+        self.rpc({'method':'select','id':'a'})
+        self.rpc({'method':'remove','id':'earlier'})
+        self.rpc({'method':'remove_many','ids':['b','a']})
+        before = self.state()
+        registry = self.fixture.state_dir/'previews.json'
+        backup = registry.with_suffix('.before')
+        registry.rename(backup); registry.mkdir()
+        try:
+            with self.assertRaises(RuntimeError): self.rpc({'method':'reopen'})
+            after = self.state()
+            for key in ('entries','projects','selected','closed_count'):
+                self.assertEqual(after[key],before[key])
+        finally:
+            registry.rmdir(); backup.rename(registry)
+
+        replacement = self.send('b','survivors')
+        result = self.rpc({'method':'reopen'})
+        self.assertEqual(result['ids'],['a'])
+        rows = self.state()['entries']
+        self.assertEqual([r['id'] for r in rows],['a','survivor','b'])
+        self.assertEqual(rows[-1]['project'],'survivors')
+        self.assertEqual(rows[-1]['path'],str(replacement))
+        self.assertEqual(self.projects()['group']['parent'],'parent')
+        self.assertEqual(self.projects()['group']['label'],'Named gallery')
+        self.assertEqual(self.projects()['group']['current'],'a')
+        self.assertEqual(self.rpc({'method':'reopen'})['ids'],['earlier'])
+        self.assertEqual(self.state()['closed_count'],0)
 
     def test_project_grid_visibility_switching_and_overview(self):
         self.send('alpha-a'); self.send('beta-a','beta'); self.send('alpha-b'); self.send('legacy','')

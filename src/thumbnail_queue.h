@@ -18,7 +18,15 @@ class QTemporaryDir;
 // requests and content jobs retain their independent hard-cancellation boundary.
 class ThumbnailQueue final : public QObject {
 public:
-    struct Item { QString id,path,kind; bool operator==(const Item&) const = default; };
+    struct Item {
+        QString id,path,kind;
+        bool selectionThumbnail=false;
+        bool operator==(const Item&) const = default;
+        QSize bound() const {
+            return selectionThumbnail?preview::PreviewCache::SelectionThumbnailSize:
+                QSize(preview::PreviewCache::ThumbnailWidth,preview::PreviewCache::ThumbnailHeight);
+        }
+    };
     ThumbnailQueue(preview::PreviewCache*,QString directory,QObject* parent=nullptr);
     ~ThumbnailQueue() override;
     void setItems(const QList<Item>&);
@@ -40,7 +48,7 @@ private:
     void decode(const Item&,const QString&,bool);
     void render(const Item&,const QString&,bool);
     void cancelRender();
-    void publish(const QString&,const QImage&);
+    void publish(const Item&,const QString&,const QImage&);
     void notify();
     bool eligible(const QString&) const;
     bool inFlight(const QString&) const;

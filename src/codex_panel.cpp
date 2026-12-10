@@ -1,23 +1,37 @@
 #include "codex_panel.h"
+#include "agy_conversation.h"
 #include <QApplication>
 #include <QFileInfo>
 #include <QLabel>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QVBoxLayout>
+#if ASSET_PREVIEW_HAS_TERMINAL
 #include <sys/stat.h>
 #include <unistd.h>
-#if ASSET_PREVIEW_HAS_TERMINAL
 #include <KParts/ReadOnlyPart>
 #include <KPluginFactory>
 #include <KPluginMetaData>
 #include <kde_terminal_interface.h>
 #endif
 
-QString validateCodexOrigin(const QJsonValue& value) {
+QJsonObject agentOrigin(const QJsonObject& registration) {
+    return registration.value(registration.contains("agy")?"agy":"codex").toObject();
+}
+
+QString validateAgentOrigin(const QJsonObject& registration) {
+    static const QRegularExpression uuid(R"(\A[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z)");
+    if (registration.contains("agy")) {
+        if (registration.contains("codex")) return "Specify only one originating conversation";
+        const auto origin=registration["agy"].toObject();
+        if (origin.size()!=1 || !uuid.match(origin["conversation_id"].toString()).hasMatch())
+            return "Expected an agy conversation UUID";
+        return {};
+    }
+    if (!registration.contains("codex")) return {};
+    const auto value=registration["codex"];
     if (!value.isObject()) return "codex must be an object";
     const auto c=value.toObject();
-    static const QRegularExpression uuid("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
     if (!c["thread_id"].isString() || !uuid.match(c["thread_id"].toString()).hasMatch()) return "Invalid Codex thread ID";
     for (const auto& key:{"cwd","socket"}) {
         const auto path=c[key].toString();
@@ -28,35 +42,27 @@ QString validateCodexOrigin(const QJsonValue& value) {
         if (it.key()!="thread_id" && it.key()!="cwd" && it.key()!="socket") return "Unknown Codex origin field";
     return {};
 }
-CodexPanel::CodexPanel(QWidget* parent):QWidget(parent),layout(new QVBoxLayout(this)) {
+CodexPanel::CodexPanel(AgyChannels& channels,QWidget* parent):QWidget(parent),channels(channels),layout(new QVBoxLayout(this)) {
     setObjectName("codexPanel"); setMinimumWidth(300);
     layout->setContentsMargins(0,0,0,0);
-    status=new QLabel("Connect an asset from Codex to open its conversation here.");
+    status=new QLabel("Connect an asset from Codex or agy to open its conversation here.");
     status->setTextFormat(Qt::PlainText); status->setWordWrap(true); status->setMargin(12);
     layout->addWidget(status);
 }
 CodexPanel::~CodexPanel() { detach(); }
 bool CodexPanel::attach(const QJsonObject& next) {
-#if ASSET_PREVIEW_HAS_TERMINAL
     const auto running=[](QObject* object) {
+        if (dynamic_cast<AgyConversation*>(object)) return true;
+#if ASSET_PREVIEW_HAS_TERMINAL
         auto* terminal=object?qobject_cast<TerminalInterface*>(object):nullptr;
         return terminal && terminal->terminalProcessId()>0;
-    };
-    if (part && terminalWidget && !exited && origin==next && running(part)) { terminalWidget->setFocus(); return true; }
+#else
+        return false;
 #endif
-    const auto invalid=validateCodexOrigin(next);
-    if (!invalid.isEmpty()) { status->setText(next.isEmpty()?"This asset has no originating Codex conversation. Reconnect it from that conversation first.":invalid); status->show(); return false; }
-    struct stat info{};
-    const auto socket=next["socket"].toString();
-    if (::stat(socket.toLocal8Bit().constData(),&info)!=0 || !S_ISSOCK(info.st_mode) || info.st_uid!=getuid() || (info.st_mode & 0077)) {
-        status->setText("The originating Codex server is unavailable or its socket is not private to this user."); status->show(); return false;
+    };
+    if (part && terminalWidget && !exited && origin==next && running(part)) {
+        status->hide(); terminalWidget->setFocus(); return true;
     }
-    const auto executable=QStandardPaths::findExecutable("codex");
-    if (executable.isEmpty()) { status->setText("Codex is not installed in PATH."); return false; }
-    const auto environment=QStandardPaths::findExecutable("env");
-    if (environment.isEmpty()) { status->setText("The terminal environment launcher (env) is unavailable."); return false; }
-    if (!QFileInfo(next["cwd"].toString()).isDir()) { status->setText("The conversation's working folder is unavailable."); return false; }
-#if ASSET_PREVIEW_HAS_TERMINAL
     // Tab queues and unsent drafts belong to this installed TUI, not the
     // server. Park clients when switching instead of discarding their inputs.
     if (part) {
@@ -73,7 +79,33 @@ bool CodexPanel::attach(const QJsonObject& next) {
     for (qsizetype i=retained.size();i>0;--i) if (!retained[i-1].part || retained[i-1].exited || !running(retained[i-1].part)) {
         auto session=retained.takeAt(i-1); if(session.part) session.part->disconnect(this); delete session.part.data();
     }
-    if (retained.size()>=8) { status->setText("Eight conversation terminals are retained. Reopen one of those conversations to preserve their pending inputs."); status->show(); return false; }
+    if (retained.size()>=8) {
+        for (qsizetype i=0;i<retained.size();++i) {
+            auto* view=dynamic_cast<AgyConversation*>(retained[i].part.data());
+            if (view && view->canRelease()) { retained.removeAt(i); delete view; break; }
+        }
+    }
+    if (!next.isEmpty() && retained.size()>=8) { status->setText("Eight conversation views are retained. Reopen one of those conversations to preserve their pending inputs."); status->show(); return false; }
+    if (next.isEmpty()) {
+        status->setText("Reconnect this asset from its originating conversation to open it here."); status->show(); return false;
+    }
+    if (next.contains("conversation_id")) {
+        auto* view=new AgyConversation(next["conversation_id"].toString(),channels,this);
+        part=view; partIdentity=view; terminalWidget=view; origin=next; exited=false;
+        layout->addWidget(view,1); status->hide(); view->show(); return true;
+    }
+    status->show();
+#if ASSET_PREVIEW_HAS_TERMINAL
+    struct stat info{};
+    const auto socket=next["socket"].toString();
+    if (::stat(socket.toLocal8Bit().constData(),&info)!=0 || !S_ISSOCK(info.st_mode) || info.st_uid!=getuid() || (info.st_mode & 0077)) {
+        status->setText("The originating Codex server is unavailable or its socket is not private to this user."); return false;
+    }
+    const auto executable=QStandardPaths::findExecutable("codex");
+    if (executable.isEmpty()) { status->setText("Codex is not installed in PATH."); return false; }
+    const auto environment=QStandardPaths::findExecutable("env");
+    if (environment.isEmpty()) { status->setText("The terminal environment launcher (env) is unavailable."); return false; }
+    if (!QFileInfo(next["cwd"].toString()).isDir()) { status->setText("The conversation's working folder is unavailable."); return false; }
     const auto loaded=KPluginFactory::instantiatePlugin<KParts::ReadOnlyPart>(KPluginMetaData("kf6/parts/konsolepart"),this);
     auto* terminal=loaded.plugin?qobject_cast<TerminalInterface*>(loaded.plugin):nullptr;
     if (!terminal) { delete loaded.plugin; status->setText("Konsole component unavailable: "+loaded.errorString); status->show(); return false; }
@@ -115,6 +147,9 @@ void CodexPanel::terminalExited(QObject* terminal) {
     status->show();
 }
 bool CodexPanel::pasteImage(const QString& path,const QString& context) {
+    if (auto* view=dynamic_cast<AgyConversation*>(part.data())) {
+        view->pasteReference(path,context); return true;
+    }
 #if ASSET_PREVIEW_HAS_TERMINAL
     auto* terminal=part?qobject_cast<TerminalInterface*>(part.data()):nullptr;
     if (!terminal || exited || terminal->terminalProcessId()<=0) return false;
@@ -139,7 +174,8 @@ QJsonObject CodexPanel::describe(QWidget* relative) const {
 #if ASSET_PREVIEW_HAS_TERMINAL
     if (auto* terminal=part && !exited?qobject_cast<TerminalInterface*>(part.data()):nullptr) pid=terminal->terminalProcessId();
 #endif
+    const auto* agy=dynamic_cast<AgyConversation*>(part.data());
     const auto at=mapTo(relative,QPoint());
-    return {{"visible",isVisible()},{"connected",pid>0},{"client_pid",pid},{"retained_clients",retained.size()},{"thread_id",origin["thread_id"]},
+    return {{"visible",isVisible()},{"connected",pid>0 || agy},{"provider",agy?"agy":pid>0?"codex":""},{"transcript_steps",agy?agy->visibleSteps():0},{"client_pid",pid},{"retained_clients",retained.size()},{"thread_id",origin[agy?"conversation_id":"thread_id"]},
         {"x",at.x()},{"y",at.y()},{"width",width()},{"height",height()}};
 }

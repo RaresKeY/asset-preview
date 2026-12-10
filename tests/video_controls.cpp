@@ -64,6 +64,17 @@ int main(int argc,char** argv) {
     require(preview::animationSample(1000000004.0/11,2e8,true,11)==1000000004.0/11,"Long-clip sampling fell behind a rounded boundary");
     QApplication app(argc,argv);
     {
+        const double duration=double(1.2f);
+        preview::AnimationTimeline timeline(nullptr);
+        timeline.setClip(duration,30);
+        require(timeline.maximum()==36,"Float32 glTF duration produced a duplicate endpoint frame");
+        require(preview::animationStep(duration,duration,30,-1)==35./30,"Previous from endpoint returned the same displayed pose");
+        require(preview::animationStep(35./30,duration,30,1)==duration,"Next did not reach the exact authored endpoint");
+        timeline.setClip(duration,12);
+        require(timeline.maximum()==15,"A genuinely partial last interval was lost");
+        require(preview::animationStep(duration,duration,12,-1)==14./12,"Lost the last distinct partial-interval pose");
+    }
+    {
         preview::AnimationTimeline timeline(nullptr);
         timeline.resize(610,64); timeline.setClip(7.235,12);
         int commits=0;

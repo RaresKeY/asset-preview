@@ -19,7 +19,7 @@ preview="${ASSET_PREVIEW_PROJECT:-$HOME/workspace/asset-preview}/bin/asset-previ
 
 Clip indices are zero-based. Read the loaded model's `metrics.animations` before
 choosing one. `metrics.animation` is the effective index; position and duration
-are seconds relative to the selected clip. Speed accepts 0.1..4. Native controls
+are seconds relative to the selected clip. Speed accepts 0.001..16. Native controls
 provide clip selection, pause/play, looping, speed and a seek timeline.
 Stepped playback holds poses at `animation_fps` (integer 1..120, default 12);
 set `animation_stepped:true` to enable it. Previous/Next frame and comma/period
@@ -46,6 +46,6 @@ a changing time counter as proof of a valid rig or motion.
 
 Full scene exports and modular host motion use this same path. Keep modules and
 moving parts under their owning exporter; the viewer does not assemble or repair
-rigs. The optional component inspector remains static-only and rejects animated,
-skinned or morphing sources. Use ordinary Preview mode for animation playback.
+rigs. GLB/glTF Part and Cut modes share the animation transport with Preview.
+Cuts, section fills and surface pins follow the evaluated pose.
 The implementation contract is in `specs/animations.md` in the owning checkout.

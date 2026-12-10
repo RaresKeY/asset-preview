@@ -11,14 +11,24 @@
 #include <QThread>
 #include <algorithm>
 #include <csignal>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 namespace {
 constexpr int ImageWorkers=2,BackgroundDelay=250;
-QImage smallImage(const QString& path) {
+QImage smallImage(const QString& path,QSize bound) {
     const QFileInfo file(path);
     if (!file.isFile() || file.size()>16*1024*1024) return {};
     QImageReader reader(path); reader.setAutoTransform(true);
@@ -27,8 +37,8 @@ QImage smallImage(const QString& path) {
     const auto size=reader.size(); const auto format=reader.imageFormat();
     const int bytes=format==QImage::Format_Invalid?16:std::max(4,int(QImage::toPixelFormat(format).bitsPerPixel()+7)/8);
     if (!size.isValid() || qint64(size.width())*size.height()*bytes>32*1024*1024) return {};
-    if(size.width()>preview::PreviewCache::ThumbnailWidth || size.height()>preview::PreviewCache::ThumbnailHeight)
-        reader.setScaledSize(size.scaled(preview::PreviewCache::ThumbnailWidth,preview::PreviewCache::ThumbnailHeight,Qt::KeepAspectRatio));
+    if(size.width()>bound.width() || size.height()>bound.height())
+        reader.setScaledSize(size.scaled(bound,Qt::KeepAspectRatio));
     return reader.read().convertToFormat(QImage::Format_RGBA8888);
 }
 }
@@ -151,7 +161,7 @@ void ThumbnailQueue::work() {
             }
             // Hydrate before checking attempts: the RAM pool can have evicted a
             // successful output while a full image was retained elsewhere.
-            if(!key.isEmpty() && (front || cache->peekThumbnail(key).isNull()))cache->thumbnail(key);
+            if(!key.isEmpty() && (front || cache->peekThumbnail(key).isNull()))cache->thumbnail(key,item.bound());
             if(changed)changed(id,key);
             if(front && (item.kind=="model" || item.kind=="material") && sourcesChanged)sourcesChanged();
         }
@@ -178,8 +188,8 @@ void ThumbnailQueue::work() {
     }
 }
 void ThumbnailQueue::notify() { if(activityChanged)activityChanged(); }
-void ThumbnailQueue::publish(const QString& key,const QImage& image) {
-    cache->putThumbnail(key,image);
+void ThumbnailQueue::publish(const Item& item,const QString& key,const QImage& image) {
+    cache->putThumbnail(key,image,item.bound());
     for(auto it=keys.cbegin();it!=keys.cend();++it)if(it.value()==key && changed)changed(it.key(),key);
 }
 void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
@@ -188,14 +198,19 @@ void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
     const auto source=preview::sourceCacheKey("thumbnail-source-v1",item.path);
     QPointer<ThumbnailQueue> guard(this);
     pool.start(QRunnable::create([guard,item,key,source,token,front] {
+#ifdef _WIN32
+        ::SetThreadPriority(::GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+        const int nice=10;
+#else
         ::setpriority(PRIO_PROCESS,0,19);
 #ifdef SYS_ioprio_set
         ::syscall(SYS_ioprio_set,1,0,3<<13);
 #endif
         const int nice=::getpriority(PRIO_PROCESS,0);
+#endif
         QElapsedTimer timer; timer.start();
         QImage image;
-        if(!*token)image=smallImage(item.path);
+        if(!*token)image=smallImage(item.path,item.bound());
         if(*token || source!=preview::sourceCacheKey("thumbnail-source-v1",item.path))image={};
         const auto elapsed=timer.nsecsElapsed()/1000;
         if(!guard)return;
@@ -207,7 +222,7 @@ void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
             if(*token || (!valid && !image.isNull()))guard->attempted.remove(key);
             guard->cache->observe("thumbnail",valid?"generated":image.isNull()?"skipped":"discarded",key,image.sizeInBytes(),
                 valid?(front?"visible":"background_image"):*token?"cancelled":"bounded_or_replaced",elapsed,{{"nice",nice}});
-            if(valid) { guard->publish(key,image); ++guard->decoded; }
+            if(valid) { guard->publish(item,key,image); ++guard->decoded; }
             guard->notify(); guard->schedule(valid?1:25,!valid);
         },Qt::QueuedConnection);
     }));
@@ -224,10 +239,17 @@ void ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
     input.close();
     cancelled=timedOut=false; renderId=item.id; renderKey=key; renderForeground=front;
     auto* child=new QProcess(this); process=child;
+#ifndef _WIN32
     child->setChildProcessModifier([owner=::getpid()] {
         if(::setsid()<0 || ::prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || ::getppid()!=owner)_exit(126);
     });
-    auto environment=QProcessEnvironment::systemEnvironment(); environment.insert("TMPDIR",directory->path());
+#endif
+    auto environment=QProcessEnvironment::systemEnvironment();
+    environment.insert("TMPDIR",directory->path());
+#ifdef _WIN32
+    environment.insert("TEMP",directory->path());
+    environment.insert("TMP",directory->path());
+#endif
     child->setProcessEnvironment(environment); child->setStandardOutputFile(QProcess::nullDevice()); child->setStandardErrorFile(QProcess::nullDevice());
     auto elapsed=std::make_shared<QElapsedTimer>(); elapsed->start();
     auto finish=[this,child,item,key,front,elapsed](bool success) {
@@ -235,7 +257,7 @@ void ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
         deadline.stop(); QFile receipt(directory->filePath("result.json")); QJsonObject details;
         if(receipt.open(QIODevice::ReadOnly) && receipt.size()<=4096)details=QJsonDocument::fromJson(receipt.readAll()).object();
         QImage image; const auto path=directory->filePath("thumbnail.png");
-        if(success && QFileInfo(path).size()<=256*1024)image=smallImage(path);
+        if(success && QFileInfo(path).size()<=preview::PreviewCache::DiskItemLimit)image=smallImage(path,item.bound());
         const bool valid=!cancelled && eligible(item.id) && (visible.contains(item.id) || warm) && keyFor && keyFor(item.id)==key && !image.isNull();
         if((cancelled && !timedOut) || (!valid && !image.isNull()))attempted.remove(key);
         if(!details["renderer"].toString().isEmpty())lastRenderer=details["renderer"].toString();
@@ -245,7 +267,7 @@ void ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
         const auto category=item.kind=="file" || item.kind=="video"?item.kind:QStringLiteral("model");
         cache->observe("thumbnail",valid?"generated":image.isNull()?"skipped":"discarded",key,image.sizeInBytes(),
             valid?(front?"visible_":"background_")+category:timedOut?"timeout":cancelled?"cancelled":"bounded_or_failed",elapsed->nsecsElapsed()/1000,details);
-        if(valid) { publish(key,image); ++rendered; }
+        if(valid) { publish(item,key,image); ++rendered; }
         process.clear(); directory.reset(); renderId.clear(); renderKey.clear(); child->deleteLater();
         notify(); if(sourcesChanged)sourcesChanged(); schedule(valid?1:25,!valid);
     };
@@ -256,7 +278,9 @@ void ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
 void ThumbnailQueue::cancelRender() {
     if(!process)return;
     cancelled=true; deadline.stop();
+#ifndef _WIN32
     const auto pid=process->processId(); if(pid>0)::kill(-pid,SIGKILL);
+#endif
     process->kill();
 }
 QSet<QString> ThumbnailQueue::loadingIds() const {

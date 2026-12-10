@@ -16,6 +16,17 @@
 #include <cmath>
 
 namespace {
+class SpeedSpinBox final : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+protected:
+    QString textFromValue(double value) const override {
+        QByteArray decimal=QByteArray::number(value,'f',decimals());
+        while(decimal.endsWith('0') && decimal.contains('.')) decimal.chop(1);
+        const auto point=decimal.indexOf('.');
+        return locale().toString(value,'f',point<0?0:int(decimal.size()-point-1));
+    }
+};
 QString seconds(double value) { return QString::number(value,'f',2)+" s"; }
 QIcon icon(QWidget* widget,QStyle::StandardPixmap glyph) {
     QIcon result;
@@ -45,14 +56,14 @@ AnimationControls::AnimationControls(QWidget* parent) : QFrame(parent) {
     next=button(QStyle::SP_MediaSeekForward,"Next frame (.)");
     stepped=new QToolButton(this); stepped->setText("Stepped"); stepped->setCheckable(true);
     stepped->setFocusPolicy(Qt::StrongFocus); stepped->setAccessibleName("Stepped playback");
-    stepped->setToolTip("Hold each pose at the chosen frame rate");
+    stepped->setToolTip("Hold each sampled pose. Turn off to interpolate during playback.");
     fps=new QSpinBox(this); fps->setRange(1,120); fps->setValue(12); fps->setSuffix(" fps");
     fps->setKeyboardTracking(false); fps->setAccessibleName("Animation frame rate");
     fps->setToolTip("Pose sampling and frame step rate");
     clips=new QComboBox(this); clips->setMinimumWidth(24); clips->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     clips->setMinimumHeight(28);
     clips->setAccessibleName("Animation clip"); clips->setToolTip("Animation clip");
-    speed=new QDoubleSpinBox(this); speed->setRange(.1,4); speed->setSingleStep(.25); speed->setDecimals(2); speed->setSuffix("×");
+    speed=new SpeedSpinBox(this); speed->setDecimals(3); speed->setRange(preview::MinAnimationSpeed,preview::MaxAnimationSpeed); speed->setSingleStep(.05); speed->setSuffix("×");
     speed->setMinimumWidth(78); speed->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
     speed->setKeyboardTracking(false); speed->setAccessibleName("Animation speed");
     speed->setToolTip("Animation speed");
@@ -160,7 +171,8 @@ void AnimationControls::step(int direction) {
 }
 void AnimationControls::updateTime() {
     const double shown=timeline->shownPosition();
-    const auto text=QString("Frame %1 / %2").arg(shown>=duration?std::ceil(duration*configuredFps):std::floor(preview::animationFrame(shown,configuredFps)),0,'f',0).arg(std::ceil(duration*configuredFps),0,'f',0);
+    const double lastFrame=std::ceil(preview::animationEndFrame(duration,configuredFps));
+    const auto text=QString("Frame %1 / %2").arg(shown>=duration?lastFrame:std::floor(preview::animationFrame(shown,configuredFps)),0,'f',0).arg(lastFrame,0,'f',0);
     time->setText(text); time->setToolTip(seconds(shown)+" / "+seconds(duration));
     timeline->setAccessibleDescription(text+"; "+time->toolTip());
     place();
@@ -182,11 +194,11 @@ void AnimationControls::place() {
     const bool showSteps=!condensed && remaining>=steps;
     previous->setVisible(showSteps); next->setVisible(showSteps);
     if (showSteps) remaining-=steps;
+    reveal(time);
     const int sampling=stepped->sizeHint().width()+fps->sizeHint().width()+2*row->spacing();
     const bool showSampling=!condensed && remaining>=sampling;
     stepped->setVisible(showSampling); fps->setVisible(showSampling);
-    if (showSampling) remaining-=sampling;
-    reveal(time);
+
     row->activate();
 }
 void AnimationControls::setCondensed(bool value) {

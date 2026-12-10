@@ -10,6 +10,10 @@ Automatic AA keeps raster sources up to 256 × 256 crisp; larger images and SVGs
 stay smooth. Anti-aliasing checked means smoothing is on. Use Automatic
 anti-aliasing to restore resolution-based selection after a manual choice.
 
+Use `add AFTER --before BEFORE` for two raster images. Both appear as normal
+image previews with thumbnails. Open either in Single view and press **T** to
+switch. Both registrations can also be selected for side-by-side comparison.
+
 For a shaded material sample, use `material ALBEDO --normal NORMAL --orm ORM`
 with sphere/cube/plane as needed. Albedo is sRGB; tangent normal and packed ORM
 are linear. ORM stores occlusion, roughness and metallic in R/G/B. The sample

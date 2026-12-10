@@ -29,7 +29,7 @@ COPY . /src
 ARG SOURCE_COMMIT=unknown
 RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
  -DCMAKE_PREFIX_PATH=/opt/dependencies -DCMAKE_BUILD_RPATH=/opt/dependencies/lib \
- && cmake --build /src/build --parallel 2
+ && cmake --build /src/build --parallel 4
 RUN python3 /src/packaging/prepare-appimage.py \
  && python3 /src/packaging/bundle.py /out/asset-preview \
  && python3 /src/packaging/sources.py /out/asset-preview /out/sources \
@@ -41,7 +41,7 @@ FROM runtime-base AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libopengl0 fontconfig-config \
  && rm -rf /var/lib/apt/lists/*
 ARG SOURCE_COMMIT=unknown
-ARG ASSET_PREVIEW_VERSION=0.0.2
+ARG ASSET_PREVIEW_VERSION=0.1.0
 ARG DEBIAN_FRONTEND=noninteractive
 LABEL org.opencontainers.image.source="https://github.com/RaresKeY/asset-preview" \
  org.opencontainers.image.version="${ASSET_PREVIEW_VERSION}" \

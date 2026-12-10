@@ -9,7 +9,7 @@ trap 'rm -rf -- "$preview_arch_dir"' EXIT
 useradd --create-home --uid 1000 assetpreviewbuilder
 cp "$preview_release_dir/$preview_archive" "$preview_arch_dir/"
 preview_sha=$(sha256sum "$preview_release_dir/$preview_archive" | cut -d ' ' -f 1)
-sed "s/@ARCHIVE_SHA256@/$preview_sha/" "$preview_root/packaging/native/PKGBUILD" > "$preview_arch_dir/PKGBUILD"
+sed -e "s/^pkgver=.*/pkgver=$preview_version/" -e "s/@ARCHIVE_SHA256@/$preview_sha/" "$preview_root/packaging/native/PKGBUILD" > "$preview_arch_dir/PKGBUILD"
 
 chown -R assetpreviewbuilder:assetpreviewbuilder "$preview_arch_dir"
 runuser -u assetpreviewbuilder -- env PACKAGER=RaresKeY bash -c 'cd "$1"; makepkg --nodeps --noconfirm' asset-preview-build "$preview_arch_dir"

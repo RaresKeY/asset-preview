@@ -58,6 +58,7 @@ time.sleep(120)
                 h.png(asset)
                 origin = {"thread_id": "00000000-0000-4000-8000-000000000001", "cwd": str(root), "socket": str(root / "codex.sock")}
                 h.client.rpc({"method": "add", "entry": {"id": "image", "path": str(asset), "codex": origin}})
+                h.client.rpc({"method": "zoom", "id": "image"})
                 h.client.rpc({"method": "show"})
                 input = h.XInput()
                 control = h.client.rpc({"method": "list"})["presentation"]["reference_controls"]["codexToggle"]

@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 from datetime import datetime
-import fcntl
 import html
 import hashlib
 import json
@@ -19,8 +18,18 @@ import sys
 import time
 import uuid
 
+IS_WINDOWS = sys.platform == "win32"
+if IS_WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+else:
+    import fcntl
+
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 1024 * 1024
+REQUEST_LIMIT = 10 * LIMIT
+RESPONSE_LIMIT = 80 * LIMIT
 REVIEW_FILE_LIMIT = 16 * LIMIT
 REVIEW_NOTE_LIMIT = 4096
 REVIEW_TEXT_LIMIT = 8 * 1024
@@ -55,17 +64,151 @@ def json_value(value: str) -> object:
         raise ValueError("JSON nesting is too deep") from exc
 
 def locations() -> tuple[Path, Path]:
+    if IS_WINDOWS:
+        local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        runtime = Path(os.environ.get("ASSET_PREVIEW_RUNTIME_DIR", local_app / "AssetPreview/runtime"))
+        state = Path(os.environ.get("ASSET_PREVIEW_STATE_DIR", local_app / "AssetPreview/state"))
+        return runtime.absolute(), state.absolute()
     runtime_base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/asset-preview-{os.getuid()}"))
     runtime = Path(os.environ.get("ASSET_PREVIEW_RUNTIME_DIR", runtime_base / "asset-preview"))
     state_base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
     state = Path(os.environ.get("ASSET_PREVIEW_STATE_DIR", state_base / "asset-preview"))
     return runtime.absolute(), state.absolute()
 
+def socket_endpoint(runtime: Path) -> str:
+    if IS_WINDOWS:
+        digest = hashlib.sha256(str(runtime).lower().encode("utf-8")).hexdigest()[:16]
+        return f"\\\\.\\pipe\\asset-preview-{digest}"
+    return str(runtime / "preview.sock")
+
 def private_directory(path: Path) -> None:
+    if IS_WINDOWS:
+        path.mkdir(parents=True, exist_ok=True)
+        if not path.is_dir() or path.is_symlink():
+            raise RuntimeError(f"A private directory owned by this user is required: {path}")
+        return
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise RuntimeError(f"A private directory owned by this user is required: {path}")
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path, timeout: float | None = None):
+    if IS_WINDOWS:
+        with lock_path.open("a+b") as lock:
+            lock.seek(0)
+            if lock_path.stat().st_size == 0:
+                lock.write(b"\0")
+                lock.flush()
+            expires = None if timeout is None else time.monotonic() + timeout
+            while True:
+                try:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if expires is not None and time.monotonic() >= expires:
+                        raise RuntimeError("Timed out waiting for concurrent server startup")
+                    time.sleep(0.05)
+            try:
+                yield lock
+            finally:
+                with contextlib.suppress(OSError):
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        if timeout is None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            expires = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= expires:
+                        raise RuntimeError("Timed out waiting for concurrent server startup")
+                    time.sleep(0.05)
+        yield lock
+
+def _win_pipe_rpc(pipe_name: str, data: bytes, timeout: float) -> bytes:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    GENERIC_READ = 0x80000000
+    GENERIC_WRITE = 0x40000000
+    OPEN_EXISTING = 3
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    ERROR_PIPE_BUSY = 231
+    ERROR_BROKEN_PIPE = 109
+
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    kernel32.WaitNamedPipeW.restype = wintypes.BOOL
+    kernel32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    kernel32.WriteFile.restype = wintypes.BOOL
+    kernel32.PeekNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD)]
+    kernel32.PeekNamedPipe.restype = wintypes.BOOL
+    kernel32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    kernel32.ReadFile.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    deadline = time.monotonic() + timeout
+    handle = INVALID_HANDLE_VALUE
+    while True:
+        handle = kernel32.CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, 0, None)
+        if handle != INVALID_HANDLE_VALUE:
+            break
+        err = ctypes.get_last_error()
+        remaining = deadline - time.monotonic()
+        if err == ERROR_PIPE_BUSY and remaining > 0:
+            kernel32.WaitNamedPipeW(pipe_name, max(1, min(200, int(remaining * 1000))))
+            continue
+        raise ctypes.WinError(err)
+    try:
+        view = memoryview(data)
+        sent = 0
+        while sent < len(data):
+            chunk = bytes(view[sent:sent + 65536])
+            written = wintypes.DWORD(0)
+            if not kernel32.WriteFile(handle, chunk, len(chunk), ctypes.byref(written), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if written.value == 0:
+                raise RuntimeError("Server closed the pipe while receiving request")
+            sent += written.value
+        response = bytearray()
+        buf = ctypes.create_string_buffer(65536)
+        while b"\n" not in response:
+            avail = wintypes.DWORD(0)
+            if not kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+                err = ctypes.get_last_error()
+                if err == ERROR_BROKEN_PIPE:
+                    break
+                raise ctypes.WinError(err)
+            if avail.value == 0:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Timed out waiting for server response")
+                time.sleep(0.005)
+                continue
+            read_len = min(avail.value, 65536)
+            got = wintypes.DWORD(0)
+            if not kernel32.ReadFile(handle, buf, read_len, ctypes.byref(got), None):
+                err = ctypes.get_last_error()
+                if err == ERROR_BROKEN_PIPE:
+                    break
+                raise ctypes.WinError(err)
+            if got.value == 0:
+                break
+            response.extend(buf.raw[:got.value])
+            if len(response) > RESPONSE_LIMIT:
+                raise RuntimeError("Server response too large")
+        if b"\n" not in response:
+            raise RuntimeError("Server closed the connection without a response")
+        return bytes(response)
+    finally:
+        kernel32.CloseHandle(handle)
 
 def codex_origin() -> dict:
     thread = os.environ.get("CODEX_THREAD_ID", os.environ.get("CODEX_SESSION_ID", ""))
@@ -79,29 +222,48 @@ def codex_origin() -> dict:
 
 def rpc(request: dict, timeout: float = 15) -> dict:
     request = dict(request)
-    origin = codex_origin()
-    if origin:
-        if request.get("method") == "add":
-            request["entry"] = dict(request["entry"])
-            request["entry"].setdefault("codex", origin)
-        elif request.get("method") in {"show", "open"}:
-            request.setdefault("codex", origin)
+    agy_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    try:
+        agy_id = str(uuid.UUID(agy_id)) if agy_id else ""
+    except ValueError:
+        agy_id = ""
+    codex = {} if agy_id else codex_origin()
+    if agy_id or codex or os.environ.get("ASSET_PREVIEW_AGENT") == "1" or os.environ.get("CLAUDECODE") == "1":
+        request["agent"] = True
+    method = request.get("method")
+    if (agy_id or codex) and method in {"add", "show", "open"}:
+        target = request
+        if method == "add":
+            target = request["entry"] = dict(request["entry"])
+        if "codex" not in target and "agy" not in target:
+            if agy_id:
+                target["agy"] = {"conversation_id": agy_id}
+            else:
+                target["codex"] = codex
+        if agy_id and target.get("agy") == {"conversation_id": agy_id}:
+            address = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+            token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+            if address and token:
+                request["agy_channel"] = {"address": address, "token": token}
     runtime, _ = locations()
     data = (json.dumps(request, ensure_ascii=False, allow_nan=False) + "\n").encode()
-    if len(data) > LIMIT:
-        raise RuntimeError("Request exceeds 1 MiB")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(timeout)
-        client.connect(str(runtime / "preview.sock"))
-        client.sendall(data)
-        response = bytearray()
-        while b"\n" not in response:
-            chunk = client.recv(65536)
-            if not chunk:
-                raise RuntimeError("Server closed the connection without a response")
-            response.extend(chunk)
-            if len(response) > 8 * LIMIT:
-                raise RuntimeError("Server response too large")
+    if len(data) > REQUEST_LIMIT:
+        raise RuntimeError(f"Request exceeds {REQUEST_LIMIT // LIMIT} MiB")
+    if IS_WINDOWS:
+        response = _win_pipe_rpc(socket_endpoint(runtime), data, timeout)
+    else:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(socket_endpoint(runtime))
+            client.sendall(data)
+            response = bytearray()
+            while b"\n" not in response:
+                chunk = client.recv(65536)
+                if not chunk:
+                    raise RuntimeError("Server closed the connection without a response")
+                response.extend(chunk)
+                if len(response) > RESPONSE_LIMIT:
+                    raise RuntimeError("Server response too large")
     result = json_value(response.split(b"\n", 1)[0].decode("utf-8"))
     if not isinstance(result, dict):
         raise RuntimeError("Server response must be a JSON object")
@@ -119,6 +281,8 @@ def running(timeout: float = 0.3) -> bool:
 
 def viewer_environment() -> dict[str, str]:
     environment = os.environ.copy()
+    if IS_WINDOWS:
+        return environment
     # Use the caller's native Wayland session; retain X11 and explicit test/platform choices.
     environment.setdefault("QT_QPA_PLATFORM", "wayland" if environment.get("WAYLAND_DISPLAY") else "xcb")
     if ("XDG_CURRENT_DESKTOP" in environment or "QT_QPA_PLATFORMTHEME" in environment or
@@ -158,36 +322,34 @@ def start() -> bool:
     private_directory(runtime)
     private_directory(state)
     # Serialize concurrent first clients without relying on a race-prone PID file.
-    lock_path = runtime / "start.lock"
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        expires = time.monotonic() + 15
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= expires:
-                    raise RuntimeError("Timed out waiting for concurrent server startup")
-                time.sleep(0.05)
+    with file_lock(runtime / "start.lock", timeout=15):
         if running(timeout=15):
             return False
-        binary = ROOT / "build/asset-preview-server"
+        binary = ROOT / ("build/asset-preview-server.exe" if IS_WINDOWS else "build/asset-preview-server")
         if not binary.is_file():
-            raise RuntimeError("Build first: tools/build.sh")
+            raise RuntimeError("Build first: tools/build.sh" if not IS_WINDOWS else f"Missing server binary: {binary}")
         log_path = state / "crash.log"
         preview_env = viewer_environment()
-        # Reuse the account's installed F3D CUDA-SONAME repair for this child.
-        # Keep the caller's search paths; no shell/system environment is changed.
-        f3d_runtime = Path.home() / ".local/share/f3d-runtime/lib"
-        if (f3d_runtime / "libcudart.so.13").is_file():
-            paths = preview_env.get("LD_LIBRARY_PATH", "").split(":")
-            preview_env["LD_LIBRARY_PATH"] = ":".join([str(f3d_runtime), *(p for p in paths if p and p != str(f3d_runtime))])
-        process = subprocess.Popen(
-            [str(binary), "--socket", str(runtime / "preview.sock"), "--state", str(state)],
-            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, env=preview_env,
-        )
+        # Tool credentials belong only to the publishing conversation.
+        for key in list(preview_env):
+            if key.startswith("ANTIGRAVITY_"):
+                del preview_env[key]
+        if not IS_WINDOWS:
+            # Reuse the account's installed F3D CUDA-SONAME repair for this child.
+            # Keep the caller's search paths; no shell/system environment is changed.
+            f3d_runtime = Path.home() / ".local/share/f3d-runtime/lib"
+            if (f3d_runtime / "libcudart.so.13").is_file():
+                paths = preview_env.get("LD_LIBRARY_PATH", "").split(":")
+                preview_env["LD_LIBRARY_PATH"] = ":".join([str(f3d_runtime), *(p for p in paths if p and p != str(f3d_runtime))])
+        cmd = [str(binary), "--socket", socket_endpoint(runtime), "--state", str(state)]
+        popen_kwargs: dict = dict(cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, env=preview_env)
+        if IS_WINDOWS:
+            cmd.extend(["--runtime", str(runtime)])
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        else:
+            popen_kwargs["start_new_session"] = True
+        process = subprocess.Popen(cmd, **popen_kwargs)
         _SPAWNED.append(process)
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -199,18 +361,19 @@ def start() -> bool:
                     # releasing GPU work. Keep the startup lease and retry only
                     # this exact duplicate-lock exit, within the same deadline.
                     time.sleep(0.1)
-                    process = subprocess.Popen(
-                        [str(binary), "--socket", str(runtime / "preview.sock"), "--state", str(state)],
-                        cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        start_new_session=True, env=preview_env,
-                    )
+                    process = subprocess.Popen(cmd, **popen_kwargs)
                     _SPAWNED.append(process)
                     continue
                 raise RuntimeError(f"Server exited {process.returncode}; see {log_path}")
             time.sleep(0.05)
         # Terminate only this startup's exact child group.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, 15)
+        if IS_WINDOWS:
+            with contextlib.suppress(OSError):
+                process.terminate()
+                process.kill()
+        else:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, 15)
         raise RuntimeError(f"Server did not become ready; see {log_path}")
 
 def restart_session() -> dict:
@@ -259,13 +422,11 @@ def restart(*, if_running: bool = False, before_start=None) -> bool:
             before_start()
         return False
     private_directory(runtime)
-    fd = os.open(runtime / "restart.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock(runtime / "restart.lock"):
         was_running = running(timeout=15)
         session = restart_session() if was_running else None
         if was_running:
-            rpc({"method": "quit"})
+            rpc({"method": "quit", "restarting": True})
             deadline = time.monotonic() + 15
             while running():
                 if time.monotonic() >= deadline:
@@ -575,14 +736,27 @@ def validate_review(document: object) -> dict:
     return document
 
 def read_review(filename: str) -> dict:
-    descriptor = os.open(path(filename), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as source:
-        info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode):
+    resolved = path(filename)
+    if IS_WINDOWS:
+        candidate = Path(resolved)
+        if candidate.is_symlink():
             raise ValueError("Review path must name a regular file")
-        if info.st_size > REVIEW_FILE_LIMIT:
-            raise ValueError("Review file exceeds 16 MiB")
-        data = source.read(REVIEW_FILE_LIMIT + 1)
+        with candidate.open("rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Review path must name a regular file")
+            if info.st_size > REVIEW_FILE_LIMIT:
+                raise ValueError("Review file exceeds 16 MiB")
+            data = source.read(REVIEW_FILE_LIMIT + 1)
+    else:
+        descriptor = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Review path must name a regular file")
+            if info.st_size > REVIEW_FILE_LIMIT:
+                raise ValueError("Review file exceeds 16 MiB")
+            data = source.read(REVIEW_FILE_LIMIT + 1)
     if len(data) > REVIEW_FILE_LIMIT:
         raise ValueError("Review file exceeds 16 MiB")
     source = data.decode("utf-8")
@@ -680,7 +854,7 @@ def project_identity(directory: str | Path | None = None) -> tuple[str, str]:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="One live window for images, media, 3D assets, Markdown, code and diffs.")
-    p.add_argument("--version", action="version", version="Asset Preview " + (ROOT / "VERSION").read_text().strip())
+    p.add_argument("--version", action="version", version="Asset Preview " + (ROOT / "VERSION").read_text(encoding="utf-8").strip())
     sub = p.add_subparsers(dest="action")
     for action, text in [("gui", "Open the preview window"), ("start", "Start the background server"),
                          ("stop", "Stop the server and its generators"), ("hide", "Suspend all previews"),
@@ -698,7 +872,7 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--label")
     add.add_argument("--kind", choices=["auto", "image", "model", "video", "audio", "graph", "file", "selection"], default="auto")
     add.add_argument("--decisions", metavar="FILE", help="Separate output JSON for a selection's user decisions")
-    add.add_argument("--before", metavar="FILE", help="Compare an earlier file with this output, watching both paths")
+    add.add_argument("--before", metavar="FILE", help="Pair an earlier image or compare an earlier text file")
     add.add_argument("--toggle-with", metavar="IMAGE_ID", help="Press T in Single view to switch between two reciprocally linked image previews")
     add.add_argument("--settings", help="Explicit JSON display/playback options; preserve remembered defaults")
     add.add_argument("--watch", action="append", default=[], metavar="SOURCE", help="Additional input/dependency file (repeatable)")
@@ -715,7 +889,7 @@ def parser() -> argparse.ArgumentParser:
     for action in ["remove", "select", "reload"]:
         sub.add_parser(action).add_argument("id")
     sub.add_parser("close-all", help="Close every preview; keep files and remembered settings")
-    diff = sub.add_parser("diff", help="Watch a live before/after file comparison without opening the window")
+    diff = sub.add_parser("diff", help="Register a live text diff or a verified before/after image pair")
     diff.add_argument("before"); diff.add_argument("file", metavar="AFTER")
     diff.add_argument("--id"); diff.add_argument("--label")
     diff.add_argument("--mode", choices=["inline", "split"], default="inline")
@@ -746,6 +920,8 @@ def parser() -> argparse.ArgumentParser:
     layout.add_argument("--size", choices=["auto", "2", "3", "4"], help="Grid size; auto is available for Projects")
     layout.add_argument("--group-projects", action=argparse.BooleanOptionalAction, default=None, help="Group Overview by project")
     layout.add_argument("--project", help="Filter Overview/Projects/Gallery by ID; all or ungrouped")
+    layout.add_argument("--new-only", action=argparse.BooleanOptionalAction, default=None, help="Filter Overview to New (unviewed) previews")
+    layout.add_argument("--incoming-only", action=argparse.BooleanOptionalAction, default=None, help="Filter Overview/Gallery/Single navigation to incoming previews")
     cache = sub.add_parser("cache", help="Read bounded cache churn, eviction and reclamation diagnostics without opening a window")
     cache.add_argument("mode", choices=["stats", "events"], nargs="?", default="stats")
     cache.add_argument("--limit", type=int, default=64, help="Maximum recent events (1 to 128)")
@@ -877,6 +1053,8 @@ def annotation_request(args: argparse.Namespace) -> dict:
 def print_inspection(args: argparse.Namespace, result: dict) -> None:
     if args.json:
         print_json(result)
+    elif result.get("deferred"):
+        print("Inspection offered in Asset Preview notifications")
     elif args.inspect_action == "parts":
         for item in result.get("items", []):
             print(f'{item.get("id", "")}\t{item.get("name", item.get("exported_name", ""))}\t{item.get("path", "")}')
@@ -926,7 +1104,7 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
         first = arguments[0]
         # Keep command names authoritative even when a file has the same name.
         if first == "--" or (first not in argument_parser.get_default("_command_names") and not first.startswith("-") and
-                ("/" in first or Path(first).suffix or Path(first).expanduser().exists())):
+                ("/" in first or "\\" in first or Path(first).suffix or Path(first).expanduser().exists())):
             arguments = ["open", *arguments]
     return argument_parser.parse_args(arguments)
 
@@ -949,11 +1127,11 @@ def main() -> int:
     args = parse_arguments(sys.argv[1:])
     action = args.action or "gui"
     if action == "licenses":
-        print((ROOT / "THIRD_PARTY_NOTICES.md").read_text())
+        print((ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"))
         return 0
     if action == "paths":
         runtime, state = locations()
-        print(json.dumps({"socket": str(runtime / "preview.sock"), "state": str(state)}, indent=2))
+        print(json.dumps({"socket": socket_endpoint(runtime), "state": str(state)}, indent=2))
         return 0
     if action == "annotations" and args.annotation_action in {"list", "export"}:
         return offline_annotations(args)
@@ -996,7 +1174,8 @@ def main() -> int:
             request = {"method": "project", "id": args.id}
             if args.project_action == "current": request["current"] = args.preview
             else: request["action"] = "remove"
-            rpc(request)
+            if rpc(request).get("notified"):
+                print("Project preview offered in Asset Preview notifications")
         return 0
     if action in {"gui", "open", "add", "material", "diff"}: start()
     request = {"method": {"gui": "show", "stop": "quit", "status": "list", "close-all": "close_all"}.get(action, action)}
@@ -1015,7 +1194,6 @@ def main() -> int:
             if args.shape is not None: entry["settings"] = {"shape": args.shape}
         if action in {"add", "diff"} and args.before is not None:
             entry["before"] = path(args.before)
-            entry["kind"] = "file"
         if action == "diff": entry["settings"] = {"file_mode": args.mode}
         if action == "add" and args.toggle_with is not None:
             entry["toggle_with"] = args.toggle_with
@@ -1055,8 +1233,12 @@ def main() -> int:
             else: request["grid_size"] = int(args.size)
         if args.group_projects is not None: request["group_projects"] = args.group_projects
         if args.project is not None: request["project_filter"] = {"all": "", "ungrouped": "@ungrouped"}.get(args.project, args.project)
+        if args.new_only is not None: request["overview_unviewed_only"] = args.new_only
+        if args.incoming_only is not None: request["overview_incoming_only"] = args.incoming_only
     if action == "capture": request["path"] = path(args.file)
     result = rpc(request)
+    if result.get("deferred") and action not in {"add","material","diff"}:
+        print("Current view preserved" + (" · see Preview notifications" if result.get("notified") else ""))
     if action == "cache":
         if "diagnostics" not in result.get("cache", {}):
             raise RuntimeError("Restart Asset Preview to enable cache churn diagnostics in the running service")

@@ -12,18 +12,28 @@ class QToolButton;
 
 class OverviewGrid final : public QAbstractScrollArea {
 public:
-    struct Item { QString id,label,path,kind,project,projectLabel,parent={},parentLabel={}; };
+    struct Item {
+        QString id,label,path,kind,project,projectLabel,parent={},parentLabel={};
+        bool viewed=false;
+        bool operator==(const Item&) const = default;
+    };
     OverviewGrid(preview::PreviewCache*,const QString& jobDirectory,QWidget* parent=nullptr,bool selectionOnly=false);
     ~OverviewGrid() override;
-    void setItems(QList<Item>,const QString& selected,bool grouped=false);
+    void setItems(QList<Item>,const QString& selected,bool grouped=false,bool onlyUnviewed=false,bool onlyIncoming=false);
+    void setSearchText(const QString&,const QString& selected);
+    QStringList itemIds() const;
+    bool searching() const { return !searchPhrase.isEmpty(); }
+    int itemCount() const { return items.size(); }
+    QString firstId() const { return items.isEmpty()?QString():items.first().id; }
     void select(const QString&,bool reveal=false);
+    void moveSelection(int delta);
     void setMarked(const QSet<QString>& ids);
     void setCompact(bool);
     QStringList visibleIds() const;
     QJsonObject describe(QWidget* window) const;
     void invalidate();
     void refresh();
-    void warmItems(QList<Item>,QStringList nearby,QSet<QString> active,bool ready,bool enabled);
+    void warmItems(QList<Item>,QStringList nearby,QSet<QString> active,bool ready,bool enabled,QStringList inlineModels={});
     QStringList workingIds() const;
     bool backgroundAllowed() const;
     QString selectedId() const { return current; }
@@ -33,6 +43,7 @@ public:
     std::function<void(const QString&)> activated,selected;
     std::function<void(const QString&)> galleryRequested,closeGroupRequested;
     std::function<void(const QString&,const QPoint&)> organizeRequested;
+    std::function<void(const QString&,const QPoint&)> fileMenuRequested;
     std::function<void(const QString&,Qt::KeyboardModifiers)> marked;
     std::function<void()> viewportChanged;
     std::function<void(const QString&)> thumbnailChanged;
@@ -62,10 +73,12 @@ private:
     void updateHover(QPoint);
     void syncDemand();
     void thumbnailState();
+    void applyItems(const QString& selected,bool groups);
     preview::PreviewCache* cache;
-    QList<Item> items;
+    QList<Item> allItems,items;
+    QString searchPhrase;
     QString current;
-    bool grouped=false,compact=false;
+    bool grouped=false,compact=false,unviewedOnly=false,incomingOnly=false;
     bool selectionOnly=false,selectionOpen=false;
     QStringList selectionIds;
     QList<QRect> tiles;
@@ -84,6 +97,6 @@ private:
     QSet<QString> loading;
     ThumbnailQueue* queue;
     bool hasWarmItems=false,warmReady=false,warmEnabled=false;
-    QStringList nearby;
+    QStringList nearby,inlineModels;
     QSet<QString> active;
 };

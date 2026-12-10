@@ -40,16 +40,17 @@ public:
     static constexpr qint64 ThumbnailLimit=256*1024, ThumbnailRamLimit=16*MiB;
     static constexpr qint64 DiskItemLimit=MiB, DiskLimit=32*MiB;
     static constexpr int EntryLimit=256, DiskEntries=1024, ThumbnailWidth=160, ThumbnailHeight=100;
+    static constexpr QSize SelectionThumbnailSize{320,200};
     PreviewCache();
     ~PreviewCache() override;
     CachedPayload take(const QString&,bool waveform=false) override;
     void put(const QString&,CachedPayload) override;
     bool hasImage(const QString&) const;
     bool allowsPreload() const;
-    QImage thumbnail(const QString& key);
+    QImage thumbnail(const QString& key,QSize bound={ThumbnailWidth,ThumbnailHeight});
     // Painting never performs disk I/O, fingerprinting or diagnostic writes.
     QImage peekThumbnail(const QString& key) const;
-    void putThumbnail(const QString& key,QImage image);
+    void putThumbnail(const QString& key,QImage image,QSize bound={ThumbnailWidth,ThumbnailHeight});
     void clear(bool disk=false,const QString& reason="manual");
     void trimForPressure();
     void identify(const QString&,const QString&,const QString&) override;

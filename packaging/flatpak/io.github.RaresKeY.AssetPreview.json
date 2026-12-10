@@ -30,7 +30,7 @@
       "sources": [
         {
           "type": "archive",
-          "path": "../../release/asset-preview-0.0.2-linux-x86_64.tar.gz"
+          "path": "../../release/asset-preview-0.1.0-linux-x86_64.tar.gz"
         }
       ]
     }

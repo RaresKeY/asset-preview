@@ -1,5 +1,19 @@
 # Local protocol, version 1
 
+Agent connectors set `"agent":true` on their requests. The CLI marks Codex, agy and
+Claude Code sessions and accepts `ASSET_PREVIEW_AGENT=1` for other agent tools.
+The service also recognizes Codex and agy origin metadata and local Linux socket peers
+started with an agent environment. Ordinary desktop opens and in-window actions
+navigate immediately.
+
+With view protection enabled (the default), successful agent `add` and `open`
+publish files and return their normal IDs. Navigation requests such as `select`,
+`zoom`, project current, `layout`, `compare` and inspection open offer a menu
+target. A deferred response carries `deferred:true` and `notified:true` when
+a target is available. A bare `show` preserves visibility. Disruptive commands
+against the user's active view return an error. `list` includes `protect_agent_view`
+and `incoming` (newest first). The user controls the preference in Settings.
+
 The optional model inspection route uses `method:"inspect"`, an existing model
 `id` and `action`. `open` accepts `review` (absolute JSON path), `asset_id` and
 `variant`; it selects that model for inspection without raising the window.
@@ -49,10 +63,16 @@ Offline reads/export validate bounded JSON and do not start the service or GPU.
 
 Unix stream socket, printed by `bin/asset-preview paths`. Socket and its parent
 directory are private to the current user. One UTF-8 JSON request and one JSON
-response, each followed by newline. Maximum request 1 MiB; incomplete connections
+response, each followed by newline. Maximum request 10 MiB; incomplete connections
 expire after 5 seconds. Responses contain `ok`; failures contain `error`.
-CLI client timeout is 15 seconds. There are at most 64 connected clients, 512
+CLI client timeout is 15 seconds. There are at most 64 connected clients, 5120
 registrations, 8 KiB per configuration, 128 extra input paths and 128 command args.
+
+Each list entry reports a boolean `viewed`. The service sets it when a loaded
+ordinary preview becomes visible in Single. The `layout` request accepts the
+optional boolean `overview_unviewed_only`, which is persisted and also returned
+by `list`. Visible Overview and Gallery tiles report `viewed` in presentation
+data, and `presentation.unviewed_filter` describes the Overview checkbox.
 
 `open` validates every path and the registration limit before adding previews.
 It preserves an existing registration rather than replacing its configuration.
@@ -70,9 +90,9 @@ accepts bare file paths and expands relative filenames before sending this reque
 | `close_behavior` | optional `mode`: `left` / `last` | Read or atomically persist the close destination preference; returns `close_behavior` and `close_target`. Default `left`; `last` means last viewed survivor, with neighbor fallback |
 | `add` | `entry` object; optional boolean `make_current` (default true), `project_label`, `parent_project`, `parent_project_label` | Add/replace and atomically choose the group current preview, creating its parent project if supplied; no global focus/selection change |
 | `project` | `action`: `upsert` (default), `list`, `remove`; `id`, optional `label` / `current` / `parent` | Create/name project or group, assign a group's parent, choose existing member, list groups or remove an empty group |
-| `open` | `paths`: array of 0 to 512 absolute file paths | Reuse the first registration for each normalized path or add a new auto-kind preview, select the last, and show the window; empty array only shows |
+| `open` | `paths`: array of 0 to 5120 absolute file paths | Reuse the first registration for each normalized path or add a new auto-kind preview, select the last, and show the window; empty array only shows |
 | `remove` | `id` | Stop/unload and unregister; selected removal shows the configured left/last-viewed survivor; preserve files |
-| `remove_many` | `ids` | Atomically close 1..512 registered IDs (duplicates collapse); validate/save before unloading, preserve files, skip closed entries for the close destination |
+| `remove_many` | `ids` | Atomically close 1..5120 registered IDs (duplicates collapse); validate/save before unloading, preserve files, skip closed entries for the close destination |
 | `close_all` | — | Close/unregister all previews and stop their generators; retain files, window, layout and preferences |
 | `select` | `id`; optional boolean `make_current` (default false) | Change visible preview/page without raising window; `make_current:true` atomically promotes the grouped preview and selects it in one save |
 | `layout` | optional `layout`: `single` / `grid` / `overview` / `projects` / `gallery`, `grid_size`: integer 2 / 3 / 4; `project_grid_size`: 0 (auto) / 2 / 3 / 4; `group_projects`: boolean; `project_filter`: empty / ID / `@ungrouped` | Persist layout; live grids activate at most 16 entries, thumbnail overview activates none; Projects activates current previews in intersecting panes; Gallery shows a compact thumbnail sidebar and one selected preview |
@@ -109,8 +129,13 @@ and video extensions are detected automatically. OGG defaults to audio; use
 formats supported by the installed libmpv codecs. Audio/video streaming is exempt
 from the 256 MiB image/model/material file limit.
 
-File registrations optionally accept `before`, an absolute local file path,
-for a live comparison against `path` (after). Both files may initially be missing.
+`before` is an optional absolute local file path for a live comparison against
+`path` (after). With omitted `kind` or `"image"`, two recognized raster inputs
+register as linked image previews. A missing input can be identified by a known
+raster suffix. An existing image must pass a bounded header check. A `"file"`
+request with two verified raster headers also uses this route for older clients.
+The response includes the primary `id` and `before_id`. Text pairs use `"file"`
+and both files may initially be missing.
 Each text input is limited to 2 MiB, 20,000 newlines and 16,384 characters per line
 and requires UTF-8 without binary controls. File-only settings are `file_mode`
 (`source`, `rendered`, `inline`, `split`), boolean `file_wrap` and boolean
@@ -162,7 +187,7 @@ original. Parts/Cuts and review identities always use the original. See
 include `texture_preview` with actual status, source hash, cache hit,
 preparation milliseconds and any fallback reason.
 Model animation adds `animation` (integer clip index 0..255) and
-`animation_speed` (0.1..4), `animation_stepped` (boolean, default false) and
+`animation_speed` (0.001..16), `animation_stepped` (boolean, default false) and
 `animation_fps` (integer 1..120, default 12), plus `paused` and `loop`.
 Stepped playback evaluates poses on the chosen clip-relative sampling grid;
 `metrics.sample_position` reports the evaluated time while `position` retains
@@ -176,7 +201,7 @@ available index. Clip changes use a fresh candidate engine to reset old clip tra
 the camera and last-good content. Other transport changes reuse the engine. Nonlooping EOF
 pauses at the final pose, and Play after EOF restarts.
 These model transport settings persist per registration, but ordinary changes
-do not become defaults for unrelated models/materials. All four `animation*` settings are per-model only and are rejected by `defaults`.
+do not become defaults for unrelated models/materials. All `animation*` settings, including the optional boolean `animation_smooth_holds`, are per-model only and are rejected by `defaults`.
 Audio and video support pause, mute, loop and dark/light background. Videos fit
 automatically; audio shows measured green energy bars and a stereo waveform seek
 timeline with a synchronized vertical playhead, using no video decoder or GL
@@ -266,7 +291,7 @@ Models expose a bounded `metrics.animations` clip-name array (up to 256 names,
 `controls` reports their clip, speed, timeline and button geometry/state, and
 `overlays.animation` describes the native animation bar. A static model's
 animation bar stays hidden. [Animation contracts](../specs/animations.md) define
-frame scheduling, source replacement and the static-only component inspector.
+frame scheduling, source replacement and animated Parts/Cuts.
 Audio/video metrics add `backend=libmpv`, `loading`, duration/position
 (seconds), paused/muted/eof, seekable and codec. Video also reports width/height
 and `hwdec`; audio reports `track` (filename), `sample_rate`, `channels` and
@@ -297,9 +322,11 @@ Image entries retain `image_view`: `{"zoom":1.5,"pan":[0.1,-0.05]}`. Zoom is
 bounded to 0.05–32; pan offsets are fractions of the viewport width and height.
 `metrics.image_view` reports the current state. Same-kind reconnections retain it.
 
-`reopen` restores the latest closed preview in this service session, including
-its list position and inspection state. At most 32 configurations are retained;
-an already re-registered ID is skipped. `list.closed_count` reports the count.
+`reopen` reverses the latest close action in this service session. It restores
+the closed batch together and returns `ids` in registration order and `id` for
+the selected restored preview. Already re-registered IDs are skipped. The history
+retains up to 32 actions and 5120 configurations, evicting whole actions.
+`list.closed_count` reports the number of retained preview configurations.
 Entry `selected` identifies the shortcut/menu target independently of decoded
 `active`. Hovering a visible preview updates this selection without clicking;
 cards have no selection highlight. Outside previews, the last target is retained.
@@ -313,18 +340,22 @@ end comparison, or omit `ids` to toggle `camera_sync` on the current pair.
 `{"method":"camera_view","id":"before","view":"front"}` changes a visible
 3D camera; supported views are front, back, left, right, top, bottom, isometric.
 
-## Codex origins and visual references
+## Agent origins and visual references
 
-Registrations optionally accept `codex:{thread_id,cwd,socket}`. The UUID and
-absolute, bounded local paths are validated. `open` and `show` can also carry
-this object as a transient fallback; newly opened paths retain it. Origin-only
-reconnections save metadata without restarting views/generators. The CLI fills
-this from the caller's Codex environment. `codex` requests with `action:open` or
-`action:collapse` control the right dock in an already visible window. They do
-not send a prompt or interrupt a turn. `presentation.codex` reports visibility,
-client PID and attached thread ID; `reference_controls` reports current native
-control/editor geometry. See [references](../specs/references.md) for ownership,
-clipboard, captures, annotations and installed-component requirements.
+Registrations accept either `codex:{thread_id,cwd,socket}` or
+`agy:{conversation_id}`. Both IDs must be UUIDs. Codex paths must be absolute.
+The CLI supplies the origin for add, open and show. Explicit origins on open
+also update existing paths. Origin-only changes preserve active views and
+generators. An optional top-level `agy_channel:{address,token}` on these methods
+supplies the caller's live loopback messaging capability. Only the origin is
+saved and returned in status.
+
+The `agent` method (legacy alias `codex`) accepts `action:open` or
+`action:collapse` on a visible window. `presentation.agent` (alias
+`presentation.codex`) reports provider, attached conversation UUID as
+`thread_id`, visibility, and client PID for Codex. `reference_controls` reports current
+control and editor geometry. See [visual
+references](../specs/references.md) for messaging and lifecycle.
 
 `presentation.codex_fraction` reports the preferred right-dock share of the
 window width (default 7/16). Native splitter drags update it; ordinary window

@@ -13,6 +13,7 @@ struct Document {
     QString id, title, markdown, path, digest;
     QVector<Item> items;
     bool variantRows=false;
+    bool largeImages=false;
 };
 QString defaultDecisionsPath(const QString& path);
 bool isImagePath(const QString& path);

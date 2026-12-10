@@ -108,11 +108,11 @@ active. The kit has key, fill, head and two back lights; this is a five-light ki
 not a custom three-point setup. Light-kit mode disables HDRI while keeping the
 same normal light handling. Imported authored lights remain F3D-owned.
 
-F3D texture optionals have different semantics: unset retains imported textures;
-a present empty filesystem path explicitly clears one in 3.5. Texture/clay
-display modes clear the applicable texture overrides. Their authored restoration
-uses a replacement scene because clearing/resetting options alone does not undo
-mutations to the imported actor's properties. Camera state is transferred.
+F3D interprets an unset texture option as leaving the current binding in place
+and an empty path as clearing it. The F3D4 native reader adapters expose their
+renderer through the public VTK importer API so the worker can retain and
+restore the affected bindings on a texture toggle. Clay and texture changes on
+the fallback backend restore authored properties through a candidate import.
 The orbit controller uses F3D's public camera-state API to enforce world-up yaw
 and bounded pitch; grid and HDRI up-direction follow the selected Y/Z up axis.
 

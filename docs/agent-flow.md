@@ -3,7 +3,8 @@
 The user opens and places the Asset Preview window. Connect work through
 `~/workspace/asset-preview/bin/asset-preview`; an agent does not need fish loaded.
 Use `start` if the socket is absent. Registration does not raise the window;
-`gui` is the deliberate visible-window action.
+`gui` opens the viewer for direct user callers. By default, agent opens go to the
+top-right notification list and a bare agent `gui` preserves visibility.
 Agent sends and updates default to background registration with `add` / `material`
 (socket `add`), preserving selection, layout, visibility and focus. A request to
 send an asset to preview does not request a desktop launch. Use `gui` / socket
@@ -19,11 +20,12 @@ imported from the session.
 
 Create a project as work starts (`project create ID --label "Name"`), or let the
 first `add` / `material` send create it. Sends default to the caller's owning
-checkout and promote that view as the project's current preview. Use `--project`
+checkout. Agent sends retain an existing current preview while view protection
+is enabled. With protection disabled, they can promote the sent view. Use `--project`
 for an explicit workstream and `--no-current` for supporting proof images. Choose
 an existing member with `project current PROJECT PREVIEW`; this does not replace
-its generator or settings. It updates that project's pane when the user is in
-Projects, preserving global selection, layout, visibility and focus. See the
+its generator or settings. With protection enabled the user receives a notification. With protection
+disabled it updates that project's pane in Projects, preserving global selection, layout, visibility and focus. See the
 [project flow](../skills/asset-preview/references/projects.md) for identity,
 environment overrides, helpers and verification. Overview can group/filter these
 same projects, while Projects provides full interactive panes in an adaptive grid.
@@ -76,7 +78,7 @@ successful load before choosing a zero-based clip. Use `settings ID '{"paused":f
 to play and `seek ID 0.75` to inspect a fixed time. Paused/static models stay idle;
 hidden/off-page scenes unload. Export baked clips, skeletons and weights through
 the owning exporter; the viewer does not evaluate DCC control rigs, IK or scripts.
-The optional component inspector is static-only. See [Animations](../specs/animations.md),
+GLB/glTF Part and Cut modes retain animation transport. See [Animations](../specs/animations.md),
 [Scenes](../specs/scenes.md) and [Modular assets](../specs/modular.md).
 
 For rendered turntables or engine-exact animation captures, connect the local video output:
@@ -175,11 +177,9 @@ The [finite surface fixture connector](../examples/surface_fixture.md) delegates
 to the owner construct, watches its explicit inputs and registers actual host
 models plus diagnostic proof views without changing the viewer or user layout.
 
-Project-aware connectors also cover `clockwork-hands/bin/preview` (main model,
-with anatomical/reel support), hand-video-capture's exported animation sender,
-Conventional Space Fleet's per-ship variants, Modeling Flows' lab/overview
-launcher, Texture Budget Lab's per-asset packed variants and Charge Grid's
-building comparison. Their owning specs document the chosen current output.
-Existing explicit visible launchers remain user launch routes; background agents
-use their registration-only helpers or the central CLI. Isolated historical
-capture/review scripts keep their private registries and need no desktop groups.
+Project-aware connectors (per-project preview wrappers, multi-variant senders,
+and overview launchers) document their chosen current output in their own
+project specs. Existing explicit visible launchers remain user launch routes;
+background agents use their registration-only helpers or the central CLI.
+Isolated historical capture/review scripts keep their private registries and
+need no desktop groups.

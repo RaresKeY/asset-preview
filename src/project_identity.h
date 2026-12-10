@@ -1,4 +1,5 @@
 #pragma once
+#include "registry_limits.h"
 #include <QHash>
 #include <QIcon>
 #include <QPainter>
@@ -9,7 +10,7 @@
 inline QIcon projectIcon(const QString& id) {
     static QHash<QString,QIcon> cache;
     if (const auto it=cache.constFind(id); it!=cache.cend()) return *it;
-    if (cache.size()>=256) cache.clear();
+    if (cache.size()>=preview::MaxProjects) cache.clear();
     quint32 hash=2166136261u;
     for (const auto c:QString("project:"+id)) hash=(hash^c.unicode())*16777619u;
     const char* tones[]={"#ce6c9f","#a495bd","#cfad37","#5596e6","#d8636c","#64b58b","#4aabb8","#cf8755"};

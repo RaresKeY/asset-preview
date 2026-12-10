@@ -104,8 +104,62 @@ def fixture_document(revision: int = 1) -> tuple[dict, bytes]:
     return document, bytes(binary)
 
 
+def textured_skin_bytes() -> bytes:
+    import zlib
+    document, initial = fixture_document()
+    binary = bytearray(initial)
+    document['nodes'] = [{'name': 'Still joint'}, {'name': 'Moving joint'},
+                         {'name': 'Textured solid', 'mesh': 0, 'skin': 0}]
+    document['scenes'][0]['nodes'] = [0, 1, 2]
+    document['meshes'] = document['meshes'][:1]
+    primitive = document['meshes'][0]['primitives'][0]
+
+    def view(payload):
+        binary.extend(b"\0" * (-len(binary) % 4))
+        index = len(document['bufferViews'])
+        document['bufferViews'].append(dict(buffer=0, byteOffset=len(binary), byteLength=len(payload)))
+        binary.extend(payload)
+        return index
+
+    def data(rows, kind, component_type=5126):
+        values = [value for row in rows for value in row]
+        code = 'f' if component_type == 5126 else 'H'
+        index = len(document['accessors'])
+        document['accessors'].append(dict(bufferView=view(struct.pack('<' + code * len(values), *values)),
+            componentType=component_type, count=len(rows), type=kind))
+        return index
+
+    vertices = document['accessors'][primitive['attributes']['POSITION']]['count']
+    primitive['attributes']['JOINTS_0'] = data([(1, 0, 0, 0)] * vertices, 'VEC4', 5123)
+    primitive['attributes']['WEIGHTS_0'] = data([(1, 0, 0, 0)] * vertices, 'VEC4')
+    primitive['attributes']['TEXCOORD_0'] = data([(0,0),(1,0),(1,1),(0,1)] * (vertices // 4), 'VEC2')
+    document['skins'] = [{'joints': [0, 1]}]
+    times = data([(0,), (2,)], 'SCALAR')
+    document['accessors'][times].update(min=[0], max=[2])
+    document['animations'] = [{'name': 'Shift', 'samplers': [dict(input=times,
+        output=data([(0,0,0),(1.6,0,0)], 'VEC3'), interpolation='LINEAR')],
+        'channels': [{'sampler': 0, 'target': {'node': 1, 'path': 'translation'}}]}]
+
+    def png_chunk(kind, payload):
+        return struct.pack('>I', len(payload)) + kind + payload + struct.pack('>I', zlib.crc32(kind + payload))
+    header = png_chunk(b'IHDR', struct.pack('>2I5B', 16, 16, 8, 2, 0, 0, 0))
+    colors = b'\0' + bytes([45, 122, 200]) * 8 + bytes([210, 149, 74]) * 8
+    image = b'\x89PNG\r\n\x1a\n' + header + png_chunk(b'IDAT', zlib.compress(colors*16)) + png_chunk(b'IEND', b'')
+    document['images'] = [{'name': 'Color blocks', 'bufferView': view(image), 'mimeType': 'image/png'}]
+    document['textures'] = [{'source': 0}]
+    document['materials'][0]['pbrMetallicRoughness']['baseColorTexture'] = {'index': 0}
+    document['materials'][0]['pbrMetallicRoughness']['metallicRoughnessTexture'] = {'index': 0}
+    document['materials'][0]['emissiveTexture'] = {'index': 0}
+    document['materials'][0]['emissiveFactor'] = [.15, .15, .15]
+    document['buffers'][0]['byteLength'] = len(binary)
+    return encode_glb(document, bytes(binary))
+
+
 def fixture_bytes(revision: int = 1) -> bytes:
-    document, binary = fixture_document(revision)
+    return encode_glb(*fixture_document(revision))
+
+
+def encode_glb(document: dict, binary: bytes) -> bytes:
     encoded = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     encoded += b" " * (-len(encoded) % 4)
     binary += b"\0" * (-len(binary) % 4)

@@ -1,4 +1,5 @@
 #include "texture_preview.h"
+#include "platform_compat.h"
 #include "preview_cache.h"
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -20,8 +21,6 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace preview {
 TexturePreview::TexturePreview()=default;
@@ -40,10 +39,7 @@ quint32 word(const QByteArray& bytes,qsizetype offset) {
         quint32(quint8(bytes.at(offset+2)))<<16 | quint32(quint8(bytes.at(offset+3)))<<24;
 }
 void appendWord(QByteArray& bytes,quint32 value) { const auto little=qToLittleEndian(value); bytes.append(reinterpret_cast<const char*>(&little),4); }
-bool regular(const QString& path) {
-    struct stat info{};
-    return ::lstat(QFile::encodeName(path).constData(),&info)==0 && S_ISREG(info.st_mode) && info.st_uid==::geteuid() && info.st_nlink==1;
-}
+bool regular(const QString& path) { return isPrivateRegularFile(path); }
 QByteArray read(const QString& path,qint64 limit) {
     if(!regular(path)) return {};
     QFile file(path);
@@ -58,12 +54,7 @@ bool publish(const QString& path,const QByteArray& bytes) {
         file.write(bytes)==bytes.size() && file.commit();
 }
 bool privateDirectory(const QString& path) {
-    struct stat info{};
-    if(::lstat(QFile::encodeName(path).constData(),&info)!=0) {
-        if(!QDir().mkpath(QFileInfo(path).absolutePath()) || ::mkdir(QFile::encodeName(path).constData(),0700)!=0) return false;
-        if(::lstat(QFile::encodeName(path).constData(),&info)!=0) return false;
-    }
-    if(!S_ISDIR(info.st_mode) || info.st_uid!=::geteuid() || (info.st_mode&0077)) return false;
+    if (!ensurePrivateDirectory(path)) return false;
     const auto marker=QDir(path).filePath(".asset-preview-textures");
     if(read(marker,128)==Marker) return true;
     if(!QDir(path).isEmpty()) return false;

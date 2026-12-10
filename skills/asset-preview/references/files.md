@@ -13,7 +13,8 @@ These commands stay in the background. Use `open FILE` only when the user asks
 to open it. Files can be connected before they exist. Comparisons watch both
 versions, including atomic saves; no generator is required for ordinary saves.
 Use `add AFTER --before BEFORE` for a comparison with the usual optional
-generator configuration. Diff inputs are local files, not Git revisions.
+generator configuration. Diff inputs are local files, not Git revisions. The
+service recognizes pairs of raster images and opens them as linked image views.
 
 Common Markdown/code/configuration/log/patch extensions auto-detect as `file`.
 Godot `.gd`, `.tscn`, `.tres`, `.godot` and shader sources are supported. Use

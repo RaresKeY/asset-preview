@@ -33,6 +33,7 @@ public:
     virtual QJsonObject metrics() const = 0;
     virtual std::shared_ptr<const preview::AudioWaveform> audioWaveform() const { return {}; }
     virtual QImage snapshot() { return {}; }
+    virtual QImage inspectionImage(int) { return {}; }
     virtual QImage thumbnailSnapshot(QSize bound) { return snapshot().scaled(bound,Qt::KeepAspectRatio,Qt::SmoothTransformation); }
     virtual void requestThumbnail(QSize bound,std::function<void(QImage)> ready) { ready(thumbnailSnapshot(bound)); }
     virtual bool loading() const { return false; }

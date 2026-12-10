@@ -129,6 +129,36 @@ int main(int argc,char** argv) {
             check(cards[0]->y()==cards[1]->y(),"horizontal scrolling preserves the row");
             capture(view,"variant-rows-narrow");
             mode->setCurrentIndex(1);
+            view.resize(1180,840); QTest::qWait(80);
+            auto* model=cards[0]->findChild<QWidget*>("selectionModelThumbnail");
+            check(model && model->height()>160 && view.visibleModels()==QStringList{temp.path()+"/model.glb"},
+                  "single option enlarges and requests its model thumbnail");
+            check(cards[0]->width()==variants->viewport()->width() && variants->horizontalScrollBar()->maximum()==0,
+                  "lone variant uses the full strip");
+            view.setModelThumbnail(temp.path()+"/model.glb",reference);
+            check(view.metrics()["selection_models_ready"]==1,"model thumbnail can appear alongside a reference image");
+            capture(view,"variant-single-model-desktop");
+            mode->setCurrentIndex(0); QTest::qWait(50);
+            check(cards[0]->width()==274 && cards[1]->width()==274,"multiple variants return to compact cards");
+            media["image_size"]="large"; write(path,bytes(media));
+            check(view.reload({{"path",path}},error),error); QTest::qWait(80);
+            cards=view.findChildren<QWidget*>("selectionVariant");
+            variants=view.findChild<QScrollArea*>("selectionVariantStrip");
+            auto* photo=cards[0]->findChild<QWidget*>("selectionImage");
+            check(photo && photo->width()>500 && photo->height()>320,
+                  "large comparison gives the supplied reference the card width");
+            check(view.metrics()["selection_images_ready"]==2 && !cards[0]->findChild<QWidget*>("selectionModelThumbnail"),
+                  "large references replace inline model thumbnails");
+            QTest::mouseClick(view.findChild<QToolButton*>("selection-open-asset-windows"),Qt::LeftButton);
+            check(opened==temp.path()+"/model.glb","large card still opens the model");
+            check(view.metrics()["selection_accepted"]==1 && view.metrics()["selection_denied"]==1,
+                  "changing image size preserves both choices");
+            capture(view,"variant-large-desktop");
+            view.resize(360,800); QTest::qWait(80);
+            check(cards[0]->width()==variants->viewport()->width() && variants->horizontalScrollBar()->maximum()>0,
+                  "large comparison fits one full card on a narrow strip");
+            capture(view,"variant-large-narrow");
+            mode->setCurrentIndex(1);
             view.resize(600,800); view.openPreview={};
             item["image"]="https://example.invalid/reference.png"; items[0]=item;
             section["items"]=items; sections[0]=section; media["sections"]=sections; write(path,bytes(media));

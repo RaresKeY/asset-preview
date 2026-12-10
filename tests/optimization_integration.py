@@ -26,7 +26,7 @@ import unittest
 import uuid
 
 import inspection_integration as inspection_tests
-from inspection_fixture import fixture_document
+from inspection_fixture import fixture_document, textured_skin_bytes
 from integration import png, png_pixel
 
 
@@ -130,6 +130,52 @@ class OptimizationIntegration(unittest.TestCase):
                 self.rpc({"method": "open", "paths": [str(self.root / "third.png")]})
         self.assertEqual(len(self.rpc({"method": "list"})["entries"]), 4)
         self.assertTrue(self.row("image")["selected"])
+
+    @unittest.skipUnless(GPU, GPU_REASON)
+    def test_texture_toggle_preserves_loaded_skin_pose(self):
+        self.fixture.model.write_bytes(textured_skin_bytes())
+        self.fixture.add_model(settings={"textures": False, "paused": True, "grid": False})
+        first = self.show_loaded("model")["metrics"]
+        self.hardware_renderer()
+        if not first["gltf_import"]["available"]:
+            self.skipTest("Installed F3D build has no native glTF adapter")
+        serial = first["presented_serial"]
+
+        def capture(name):
+            nonlocal serial
+
+            def presented():
+                row = self.row()
+                metrics = row["metrics"]
+                if (metrics["presented_serial"] > serial and not metrics["loading"]
+                        and not metrics["command_pending"]):
+                    return row
+
+            row = eventually(presented, timeout=30, description=f"presented {name}")
+            metrics = row["metrics"]
+            serial = metrics["presented_serial"]
+            self.assertEqual(metrics["loads"], first["loads"])
+            self.assertAlmostEqual(metrics["sample_position"], 0.8)
+            self.assertEqual(metrics["camera"], first["camera"])
+            target = self.root / f"{name}.png"
+            self.rpc({"method": "capture", "path": str(target)})
+            return inspection_tests.capture_pixels(target, row["viewport"])
+
+        def textures(enabled):
+            self.rpc({"method": "settings", "id": "model", "settings": {"textures": enabled}})
+
+        self.rpc({"method": "seek", "id": "model", "seconds": 0.8})
+        bare = capture("bare-at-pose")
+        textures(True)
+        authored = capture("authored-at-pose")
+        self.assertNotEqual(bare, authored)
+        for enabled in (False, True, False):
+            textures(enabled)
+        self.assertEqual(capture("bare-after-rapid-toggle"), bare)
+        textures(True)
+        self.assertEqual(capture("authored-restored"), authored)
+        self.rpc({"method": "hide"})
+        self.assertNotIn("metrics", self.row())
 
     @unittest.skipUnless(GPU, GPU_REASON)
     def test_full_resolution_import_keeps_original_parts_cuts_and_lifetime(self):
@@ -273,10 +319,21 @@ class OptimizationIntegration(unittest.TestCase):
         def settings_complete():
             metrics = self.row()["metrics"]
             return metrics if not metrics.get("loading") and not metrics.get("command_pending") else None
+        toggle_loads = second["metrics"]["loads"]
+        in_place = second["metrics"]["gltf_import"]["available"]
         self.rpc({"method": "settings", "id": "model", "settings": {"textures": False}})
-        disabled = eventually(settings_complete, timeout=30, description="texture-disable publication")["texture_preview"]
+        disabled_metrics = eventually(settings_complete, timeout=30, description="texture-disable publication")
+        disabled = disabled_metrics["texture_preview"]
         self.assertEqual(disabled["requested"], "preview")
         self.assertEqual(disabled["status"], "original")
+        if in_place:
+            self.assertEqual(disabled_metrics["loads"], toggle_loads)
+        self.rpc({"method": "settings", "id": "model", "settings": {"textures": True}})
+        restored_metrics = eventually(settings_complete, timeout=30, description="texture-restore publication")
+        self.assertEqual(restored_metrics["texture_preview"]["status"], "preview")
+        if in_place:
+            self.assertEqual(restored_metrics["loads"], toggle_loads)
+        self.assertEqual(self.fixture.capture("preview-textures-restored.png"), first_pixels)
         self.rpc({"method": "settings", "id": "model", "settings": {"textures": True, "texture_quality": "original"}})
         enabled = eventually(settings_complete, timeout=30, description="original-texture publication")
         self.assertEqual(enabled["texture_preview"]["status"], "original")
@@ -349,7 +406,7 @@ class OptimizationIntegration(unittest.TestCase):
         self.inspect("hide", target=parts[1]["id"])
         before = self.inspect()
         original = self.fixture.capture("before-cut.png")
-        self.inspect("cut", axis="x", position=40, keep="positive")
+        self.inspect("cut", axis="x", position=39.2, keep="positive")
         first = self.row()["metrics"]
         clipped = self.fixture.capture("first-cut.png")
         self.assertGreater(sum(a != b for a, b in zip(original, clipped)), 100)
@@ -357,6 +414,10 @@ class OptimizationIntegration(unittest.TestCase):
         second = self.row()["metrics"]
         moved = self.fixture.capture("moved-cut.png")
         self.assertGreater(sum(a != b for a, b in zip(clipped, moved)), 100)
+        self.assertEqual(first["cap_builds"], 31)  # Only column 13 crosses the first plane.
+        self.assertGreater(first["cap_triangles"], 0)
+        self.assertEqual(second["cap_builds"], first["cap_builds"])
+        self.assertEqual(second["cap_triangles"], 0)  # The second plane lies between columns.
         self.assertEqual(first["cut_mapper_bindings"], second["cut_mapper_bindings"])
         self.assertEqual(second["cut_plane_updates"], first["cut_plane_updates"] + 1)
         self.assertEqual(second["selection_actor_updates"], first["selection_actor_updates"])

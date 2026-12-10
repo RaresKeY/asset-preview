@@ -7,6 +7,15 @@ Source ownership: `src/viewer.{h,cpp}`, `src/backend_loader.h`, `src/backend_abi
 `examples/generate_cube.py`, `tests/integration.py`, `tools/ui_scenes.py`. Renderer decisions and dependency
 provenance are in [vendored/rendering.md](../vendored/rendering.md).
 
+An item becomes **Seen** when its loaded ordinary preview is visible in Single.
+Hidden selections, pending or failed initial loads, thumbnail warming, live
+grids, Gallery, comparison and Parts/Cuts leave the status alone. The local
+registry persists the status per registration, with **New** as the default
+for older registrations. Reloads and reconnecting the same source preserve it.
+Reusing an ID for a different source path, preview kind or comparison input
+starts **New**. Undo Close restores the saved status. A failed registry save
+leaves the status **New** and displays the save error.
+
 Native overlays use `src/native_overlay.h`: `WA_DontCreateNativeAncestors`
 keeps them attached to their nearest existing native parent, while application
 attribute `AA_DontCreateNativeWidgetSiblings` prevents unrelated raster siblings
@@ -85,7 +94,7 @@ the drop event completes, so selecting a file cannot destroy its active receiver
 Opening files preserves the chosen layout. Ordinary agent `add` remains independent
 of focus and selection.
 The toolbar's model-only Preview / Part mode / Cut mode selector uses the existing
-static GLB/glTF inspection adapter. Parts and Cuts share a scene and visible cut
+GLB/glTF inspection adapter. Parts and Cuts share a scene and visible cut
 sliders; their session tool choice shows or hides component tools without
 reloading geometry.
 `presentation` reports the selected inspection mode and the selector's native
@@ -106,9 +115,9 @@ input or a click resumes mouse targeting when text entry is not focused. Accessi
 card names identify the active preview.
 Clicking a native preview surface transfers keyboard focus back from its
 playback controls even if the pointer has stayed at the same position.
-Ctrl+W closes it and Ctrl+Shift+T reopens the latest closed
-preview with its position, display options and inspection state. Closed entries
-retain configuration only; no decoded content or generator is kept running.
+Ctrl+W closes the targeted preview. Ctrl+Shift+T or File > Undo Close reverses
+the latest close action, restoring the affected previews with their positions,
+display options and inspection state. The history retains configuration only.
 Each live card and overview tile has a top-right checkbox for a separate,
 session-only close selection. Checkbox clicks and Ctrl+clicks on content toggle
 one preview; Shift+click selects the inclusive registration-order range from
@@ -125,8 +134,8 @@ Narrow windows keep the selected-close action visible with a compact count.
 Batch close validates all IDs, saves once before unloading, and reconciles once;
 save failure preserves the checked set and every live view. Successful closure
 prunes checks; reopening does not restore them. The configured close destination
-skips every closed item. Reopen restores batch entries in reverse closing order
-with their original relative positions, subject to the existing 32-entry history.
+skips every closed item. Undo restores the entire batch in one action, in its
+original relative order.
 Closing selects the left neighbor by default (the right neighbor for the first
 entry). Settings > After Closing a Preview can instead select the last viewed
 surviving preview; without history it uses the neighbor rule. While the window
@@ -243,10 +252,11 @@ remains per preview. No custom renderer, animated lights or raytracing is added.
 
 Materials/textures default on. Textures-off clears color/normal/ORM/emissive/matcap
 textures while retaining scalar material properties; materials-off uses opaque
-neutral gray, roughness .8, metallic 0 and no emissive output or textures. F3D
-overrides mutate imported actor properties, so mode changes create a replacement
-engine and reload the scene to restore authored shading, preserving the camera
-and last-good behavior. Authored vertex-color neutralization is not verified.
+neutral gray, roughness .8, metallic 0 and no emissive output or textures.
+The [native model adapters](models.md) retain texture bindings in the visible
+scene for Show Textures. Clay and fallback texture switches load a replacement
+engine, preserving the camera and last-good behavior. Authored vertex-color
+neutralization is not verified.
 
 Triangle counts default visible and can be toggled per model/material via options
 or the boolean `triangles` setting without reloading geometry. Window shortcuts
@@ -403,13 +413,20 @@ Settings also owns independent image/audio/video/3D defaults for new previews.
 Numeric dialogs accept light intensity 0–5 and roughness/metallic
 0–1; sample scalar controls describe their no-ORM scope. Checker is image-only.
 
+Copy Original File puts the registered local file URL on the clipboard in
+standard and KDE URI-list formats for pasting into a file manager.
+Open in Dolphin reveals that file in its parent
+folder with the file selected. Both actions use the registration's primary path
+(the after file for a comparison or the albedo map for a material) and are
+available for existing files even while the preview is unloaded.
+
 File and card popups expose Save Screenshot (Ctrl+Shift+S) and Copy Image / Frame
 (Ctrl+Shift+C). All screenshot saves use the user's Pictures/Asset Preview with
 unique timestamped PNG names. Save Screenshot and Copy Image use only decoded image pixels with
 alpha, or the rendered frame for other kinds. Copy View Screenshot preserves
 the visible framing/background. File also saves the whole interface and opens
 the screenshot folder. Window captures composite native surfaces and overlays.
-Ordinary clipboard copies create no file. The optional right Codex terminal and
+Ordinary clipboard copies create no file. The optional Agent sidebar and
 frozen reference annotation editor are owned by [Visual references](references.md).
 
 Large layouts admit at most two new cards per event-loop batch, yielding after

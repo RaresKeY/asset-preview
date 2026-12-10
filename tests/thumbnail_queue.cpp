@@ -19,9 +19,19 @@ template<class F> static void until(F condition,int limit=4000) {
 }
 int main(int argc,char** argv) {
     if(argc>1 && QString::fromLocal8Bit(argv[1])=="--thumbnail-job") {
-        QCoreApplication app(argc,argv); QThread::msleep(500);
+        QCoreApplication app(argc,argv);
+        const QDir job(QString::fromLocal8Bit(argv[2]));
+        QFile request(job.filePath("request.json"));
+        if (!request.open(QIODevice::ReadOnly)) return 1;
+        const auto release=QJsonDocument::fromJson(request.readAll()).object()["release"].toString();
+        if (release.isEmpty()) QThread::msleep(500);
+        else {
+            QElapsedTimer deadline; deadline.start();
+            while (!QFileInfo::exists(release) && deadline.elapsed()<8000) QThread::msleep(10);
+            if (!QFileInfo::exists(release)) return 1;
+        }
         QImage image(160,100,QImage::Format_RGBA8888); image.fill(Qt::red);
-        return image.save(QString::fromLocal8Bit(argv[2])+"/thumbnail.png")?0:1;
+        return image.save(job.filePath("thumbnail.png"))?0:1;
     }
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
     try {
@@ -42,7 +52,12 @@ int main(int argc,char** argv) {
         identities["alias"]="first";
         QStringList lookups;
         queue.keyFor=[&](const QString& id) { lookups.append(id); return identities.value(id); };
-        queue.configFor=[](const QString&) { return QJsonObject{{"kind","model"}}; };
+        const auto release=root.filePath("release-model");
+        queue.configFor=[&](const QString& id) {
+            QJsonObject config{{"kind","model"}};
+            if (id=="model") config["release"]=release;
+            return config;
+        };
         bool refreshed=false; QElapsedTimer invalidated; QSet<QString> previous; QString failure;
         queue.activityChanged=[&] {
             if(!refreshed && queue.metrics()["decoded"].toInt()==1) {
@@ -59,6 +74,10 @@ int main(int argc,char** argv) {
         require(queue.metrics()["image_peak"].toInt()==2,"Independent images did not overlap");
         require(!cache.peekThumbnail("first").isNull() && !cache.peekThumbnail("second").isNull(),"Images failed to publish");
         require(queue.metrics()["decoded"].toInt()==8,"An alias was decoded twice");
+        {
+            QFile gate(release);
+            require(gate.open(QIODevice::WriteOnly),"Cannot release the model fixture");
+        }
         until([&] { return queue.metrics()["worker_id"].toString()=="background"; });
         const auto backgroundPid=queue.metrics()["worker_pid"].toDouble(); require(backgroundPid>0,"No background child");
         queue.demand({"urgent"},{},{},true,true);

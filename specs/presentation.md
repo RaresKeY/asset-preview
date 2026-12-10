@@ -5,9 +5,21 @@ Source ownership: `src/preview_presentation.h`, card/menu routes in
 distinct content mode. This is the inventory of visible information and controls.
 
 The window owns the selected-preview picker, navigation, layout, Reference,
-Codex, Open and Close actions. Card actions offer options, remove and selection.
+Agent, Open and Close actions. Card actions offer options, remove and selection.
 Its leftmost toolbar button toggles the fully collapsible category/file explorer;
 folder activation opens Gallery and file selection opens Single. See [Projects](projects.md).
+The top-right notification button counts pending agent previews. Its menu lists newest
+first and holds the displayed order while open. Choosing a file opens it in Single.
+Choosing a layout, comparison or inspection opens that view. **Open all incoming**
+(also available as View > Incoming Previews) opens all pending incoming previews in
+flat arrival order inside Gallery with **Incoming only** enabled, starting from the
+first incoming preview so Left/Right arrows step through the queue in order without
+collapsing notices underfoot. Dismiss all clears the displayed notices and keeps their
+files registered. Settings → Keep my view when agents send previews is checked by default.
+
+Every preview kind offers **Copy Original File** and **Open in Dolphin** in
+the File menu and preview options. Right-clicking an Overview or Gallery
+thumbnail or a file in the folder explorer offers both actions for that file.
 Fit belongs to content with spatial framing; Reset camera belongs to 3D. These
 capabilities share one policy in `preview_presentation.h` across card buttons,
 the View menu and context menus.
@@ -18,7 +30,7 @@ the View menu and context menus.
 | Image (`image`) | Image, title, live/loading/error status | Fit, options, remove, select; pan/zoom. Anti-aliasing (checked = smooth), Automatic anti-aliasing and background in options. Automatic keeps raster sources up to 256 × 256 crisp. View > Compare With opens a searchable thumbnail/name grid; optional Sync pan / zoom for image pairs. [Images](images.md). |
 | Model (`model`) | Exported geometry, title, status, enabled triangle count | Fit, Reset, options, remove, select; orbit/pan/zoom. Camera, projection, materials/textures, edges, grid/axes, lighting and texture detail in menus. [Models](models.md). |
 | Scene / modular assembly (`model`) | Complete authoritative export and model information above | Model controls; companion registrations can show owner-generated part/fit proof views. These are content uses of `model`. [Scenes](scenes.md), [modular assets](modular.md). |
-| Animation / rig (`model`) | Model information, available clips, timeline and position | Model controls plus clip, play/pause, loop, speed, seek and stepped playback. Transport appears only when clips exist. [Animations](animations.md). |
+| Animation / rig (`model`) | Model information, available clips, timeline and position | Model controls plus clip, play/pause, loop, speed, seek, exact time entry and stepped playback. Transport appears only when clips exist. [Animations](animations.md). |
 | Material sample (`material`) | Baked maps on a sample or supplied host, title/status/count | Fit, Reset, options, remove, select; camera controls. Sample shape, fallback roughness/metallic and display settings in menus. [Materials](materials.md). |
 | Material graph (`graph`) | Recipe graph, title/status, node inspector and saved-map material preview | Fit, options, remove, select; graph zoom, node expansion, channel/target selectors. Selected-node parameters in inspector. [Graphs](material-graphs.md). |
 | Audio / music (`audio`) | Filename, status, energy-history bars, clip waveform and position/duration | Play/pause, seek, restart, mute, loop; options, remove, select. No Fit or Reset. Controls condense in small cards. [Audio](audio.md). |
@@ -28,7 +40,7 @@ the View menu and context menus.
 | Comparison / patch (`file`, Inline / Side by side) | Changed-file navigation, original line numbers, green addition/red deletion counts, colored rows and changed substrings | Inline by default. Mode, Soft wrap, Full context, find and card actions. Previous/next change is available in the preview options menu. Wrap defaults on in both modes; Alt+Z toggles it without rebuilding document text. Paired rows align when wrapped. File list becomes a selector below 760 px; counts keep their colors in both. [Files](files.md). |
 | 4 View (3D) (`model` / `material`) | Four joined panes: orbit, front, right and top, with camera labels | Preview Options > 4 View, Ctrl+Alt+Q; wheel zoom per pane, drag axis panes to pan. Shares one scene and the existing transport. [Models](models.md#4-view). |
 | Mesh topology (`model`) | Source quad counts when available, alongside tessellated triangle counts | Edge topology: Quads / source faces or Triangulated faces; selecting enables edges. OBJ/PLY retain source polygons; GLB/glTF stays triangulated. [Models](models.md#source-quads-and-edge-topology). |
-| Parts / Cuts workspace (`model`, inspection) | Geometry, camera, solid amber selection, optional per-part colors/explosion and filled sections | Preview/Parts/Cuts selector, Color each part, Explode/Reassemble, cut planes with Fill cut faces, visibility/selection and review controls. Parts prioritizes component tools; Cuts focuses on sections. [Inspection](inspection.md). |
+| Parts / Cuts workspace (`model`, inspection) | Geometry, camera, solid amber selection, optional per-part colors/explosion, filled sections and selected-part UV/map pictures | Preview/Parts/Cuts selector, Color each part, Explode/Reassemble, cut planes with Fill cut faces, visibility/selection and review controls. The UV/map inset has a resize grip, picture count controls and per-picture page navigation. Parts prioritizes component tools; Cuts focuses on sections. [Inspection](inspection.md). |
 
 File previews use one attached compact toolbar. Below 900 px, search and context
 move to a second compact row so document and action controls stay reachable.

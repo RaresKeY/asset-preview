@@ -119,7 +119,7 @@ void editReference(QImage image,QString label,QString context,std::function<bool
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close);
     auto* save=buttons->addButton("Save PNG",QDialogButtonBox::ActionRole);
     auto* copy=buttons->addButton("Copy Image",QDialogButtonBox::ActionRole);
-    auto* send=buttons->addButton("Attach to Codex",QDialogButtonBox::ActionRole); send->setEnabled(bool(attach));
+    auto* send=buttons->addButton("Attach to Agent",QDialogButtonBox::ActionRole); send->setEnabled(bool(attach));
     layout->addWidget(buttons); QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     QString saved; int savedRevision=-1;
     const auto persist=[&] {
@@ -132,6 +132,6 @@ void editReference(QImage image,QString label,QString context,std::function<bool
     };
     QObject::connect(save,&QPushButton::clicked,&dialog,[&] { persist(); });
     QObject::connect(copy,&QPushButton::clicked,&dialog,[&] { if (persist()) { QApplication::clipboard()->setImage(canvas->rendered()); status->setText("Image copied · "+saved); } });
-    QObject::connect(send,&QPushButton::clicked,&dialog,[&] { if (persist()) { if (attach(saved,context)) dialog.accept(); else status->setText("Open the Codex sidebar and wait for its composer before attaching. PNG saved: "+saved); } });
+    QObject::connect(send,&QPushButton::clicked,&dialog,[&] { if (persist()) { if (attach(saved,context)) dialog.accept(); else status->setText("Open the Agent sidebar and wait for its composer before attaching. PNG saved: "+saved); } });
     auto available=parent->screen()->availableGeometry().size(); dialog.resize(QSize(1100,780).boundedTo(available*0.9)); dialog.exec();
 }

@@ -1,11 +1,12 @@
 # Distribution
 
-Source ownership: `packaging/`, `.github/workflows/release.yml`, `CMakeLists.txt`,
-`LICENSE`, `THIRD_PARTY_NOTICES.md`. Current release version: 0.0.2; platform: Linux x86_64.
+Source ownership: `packaging/`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
+`CMakeLists.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md`. Current release version: `0.1.0`;
+platforms: Linux x86_64 and Windows x86_64.
 
 The Ubuntu 24.04 build image compiles FFmpeg 7.1.5 without GPL/nonfree components,
-libmpv 0.41.0 in LGPL mode, VTK 9.4.2, F3D 3.5.0 with native/Assimp 6.0.5 readers,
-and the current application. Downloaded sources are SHA256-pinned. Qt and other
+libmpv 0.41.0 in LGPL mode, VTK 9.7.2, F3D 4.0.1 with native/Assimp 6.0.5 readers,
+the optional `asset-preview-inspection.so` backend, and the current application. Downloaded sources are SHA256-pinned. Qt and other
 system libraries come from Ubuntu's authenticated package repositories. Ubuntu
 package versions and corresponding sources accompany each artifact; subsequent
 rebuilds can receive distribution updates.
@@ -108,8 +109,19 @@ future distribution of the optional terminal must account for its KDE dependency
 closure and component licenses in THIRD_PARTY_NOTICES.md.
 
 The native Markdown compatibility bridge directly links the installed MD4C
-library (also used by Qt Gui on the workstation). CMake requires `pkg-config
-md4c`; future Ubuntu build images install its `libmd4c-dev` headers. The bundle's
-existing dynamic dependency traversal includes the actual library, and `vendored/`
-is copied so its supplemental MD4C license notice accompanies the payload.
-This source change does not rebuild or alter published release artifacts.
+library. CMake requires `pkg-config md4c`; Ubuntu build images install `libmd4c-dev`
+headers, and `vendored/` is copied so its supplemental MD4C license notice accompanies
+the payload.
+
+Continuous integration (`.github/workflows/ci.yml`) runs public-hygiene checks,
+Linux builds and offscreen tests (Arch container with Qt 6, F3D 4, VTK 9.7+,
+mpv, FFmpeg, and MD4C), and Windows x86_64 MSYS2 UCRT64 builds with isolated-PATH
+smoke tests of the portable bundle.
+
+Release workflow (`.github/workflows/release.yml`) triggers on `v*` tags (matching
+`VERSION`) or manual dispatch. It builds Linux desktop/container artifacts alongside
+the Windows x86_64 portable ZIP (`packaging/bundle-windows.py`, statically linked
+`asset-preview.exe` / `AssetPreview.exe` launchers from `packaging/win-launcher.cpp`,
+SHA256-pinned Python 3.12 embeddable runtime, MSYS2 UCRT64 DLL closure, `qt.conf`,
+and bundled MSYS2 license notices), merges all outputs into one unified `SHA256SUMS`,
+and publishes the GitHub Release.

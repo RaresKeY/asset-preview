@@ -444,10 +444,11 @@ class GalleryIntegration(unittest.TestCase):
         self.rpc({"method": "layout", "group_projects": False})
         self.assertEqual(groups(), [])
         # Close every group member, including entries below the scroll viewport.
-        for index in range(12):
+        for index in range(35):
             self.image("extra-%02d" % index)
         self.rpc({"method": "layout", "group_projects": True, "project_filter": "art"})
-        paths = [Path(row["path"]) for row in self.state()["entries"]]
+        before = self.state()["entries"]
+        paths = [Path(row["path"]) for row in before]
         viewport = self.state()["presentation"]["overview"]["viewport"]
         for _ in range(12):
             input.scroll(viewport["x"]+30, viewport["y"]+50, up=True)
@@ -467,8 +468,10 @@ class GalleryIntegration(unittest.TestCase):
         self.assertEqual(state["project_filter"], "")
         self.assertNotIn("art", {project["id"] for project in state["projects"]})
         self.assertTrue(all(path.is_file() for path in paths))
-        self.rpc({"method": "reopen"})
-        self.assertIn("art", {project["id"] for project in self.state()["projects"]})
+        input.chord("Control_L", "Shift_L", "t")
+        restored = harness.eventually(lambda: self.state() if len(self.state()["entries"]) == len(before) else None)
+        self.assertEqual([row["id"] for row in restored["entries"]], [row["id"] for row in before])
+        self.assertIn("art", {project["id"] for project in restored["projects"]})
         self.rpc({"method": "layout", "project_filter": "@ungrouped"})
         close = groups()[0]["close_button"]
         input.click(close["x"]+close["width"]//2, close["y"]+close["height"]//2)

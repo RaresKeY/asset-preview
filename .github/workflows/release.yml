@@ -1,30 +1,65 @@
-name: Build release
+name: Release
+
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
+      publish:
+        description: Publish release immediately (uncheck to create a draft)
+        type: boolean
+        default: true
       staged:
-        description: Publish locally validated assets from the current draft release
+        description: Publish locally validated Linux assets from the current draft release
         type: boolean
         default: false
+
 permissions:
   contents: write
   packages: write
+
 jobs:
   linux-x86_64:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Read release version
-        run: echo "ASSET_PREVIEW_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - name: Build runtime and standalone artifacts
+      - uses: actions/checkout@v4
+      - name: Resolve and validate release version
+        id: meta
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+            if [ "${tag#v}" != "$version" ]; then
+              echo "Tag $tag does not match VERSION ($version)" >&2
+              exit 1
+            fi
+          else
+            tag="v${version}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ASSET_PREVIEW_VERSION=$version" >> "$GITHUB_ENV"
+          echo "ASSET_PREVIEW_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Build runtime container and standalone Linux artifacts
         if: ${{ !inputs.staged }}
         run: |
           mkdir build-context
           git archive "$GITHUB_SHA" | tar -x -C build-context
-          docker build -f packaging/Containerfile --build-arg SOURCE_COMMIT="$GITHUB_SHA" --target runtime -t ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION} build-context
-          docker build -f packaging/Containerfile --build-arg SOURCE_COMMIT="$GITHUB_SHA" --target artifacts --output type=local,dest=release build-context
-      - name: Build desktop formats
+          docker build -f packaging/Containerfile \
+            --build-arg SOURCE_COMMIT="$GITHUB_SHA" \
+            --build-arg ASSET_PREVIEW_VERSION="${ASSET_PREVIEW_VERSION}" \
+            --target runtime -t "ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}" build-context
+          docker build -f packaging/Containerfile \
+            --build-arg SOURCE_COMMIT="$GITHUB_SHA" \
+            --build-arg ASSET_PREVIEW_VERSION="${ASSET_PREVIEW_VERSION}" \
+            --target artifacts --output type=local,dest=release build-context
+      - name: Build Linux desktop formats
         if: ${{ !inputs.staged }}
         run: |
           docker build -f packaging/Packaging.Containerfile -t asset-preview-packaging .
@@ -41,44 +76,171 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir release
-          gh release download ${ASSET_PREVIEW_VERSION} --dir release
+          gh release download "${ASSET_PREVIEW_TAG}" --dir release
           cd release && sha256sum -c SHA256SUMS
-          gzip -dc asset-preview-${ASSET_PREVIEW_VERSION}-container.tar.gz | docker load
-          docker tag localhost/asset-preview:${ASSET_PREVIEW_VERSION} ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}
+          gzip -dc "asset-preview-${ASSET_PREVIEW_VERSION}-container.tar.gz" | docker load
+          docker tag "localhost/asset-preview:${ASSET_PREVIEW_VERSION}" "ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}"
       - name: Install host graphics loaders
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgl1 libegl1 libopengl0
-      - name: Check standalone service
+      - name: Check standalone Linux service
         run: |
-          chmod +x release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run
+          chmod +x "release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run"
           export QT_QPA_PLATFORM=offscreen
-          if ! release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run start; then
-            tail -30 "$HOME/.local/state/asset-preview/crash.log"
+          if ! "release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run" start; then
+            tail -30 "$HOME/.local/state/asset-preview/crash.log" || true
             exit 1
           fi
-          release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run status --json
-          release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run stop
+          "release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run" status --json
+          "release/asset-preview-${ASSET_PREVIEW_VERSION}-linux-x86_64.run" stop
           cd release && sha256sum -c SHA256SUMS
-      - name: Push private container package
+      - name: Push container package to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}
-          docker tag ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION} ghcr.io/rareskey/asset-preview:latest
-          docker push ghcr.io/rareskey/asset-preview:latest
-          docker buildx imagetools inspect ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}
+          docker push "ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}"
+          docker tag "ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}" "ghcr.io/rareskey/asset-preview:latest"
+          docker push "ghcr.io/rareskey/asset-preview:latest"
+          docker buildx imagetools inspect "ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}"
           docker logout ghcr.io
-      - name: Upload draft release for hardware validation
+      - name: Upload Linux release artifacts
         if: ${{ !inputs.staged }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: |
+            release/*
+            !release/SHA256SUMS
+          retention-days: 7
+
+  windows-x86_64:
+    if: ${{ !inputs.staged }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        shell: pwsh
+        run: echo "ASSET_PREVIEW_VERSION=$((Get-Content VERSION -Raw).Trim())" >> $env:GITHUB_ENV
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-imageformats
+            mingw-w64-ucrt-x86_64-f3d
+            mingw-w64-ucrt-x86_64-vtk
+            mingw-w64-ucrt-x86_64-mpv
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-md4c
+            mingw-w64-ucrt-x86_64-python
+      - name: Configure, build, and check backends
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win --parallel 4
+          cat build-win/backend-manifest.json
+          ./build-win/asset-preview-server.exe --check-backends
+      - name: Package portable Windows bundle
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          python3 packaging/bundle-windows.py \
+            --build-dir build-win \
+            --out-dir win-out \
+            --ucrt-root "$(cygpath -m /ucrt64)" \
+            --msys-root "$(cygpath -m /)" \
+            --source-commit "$GITHUB_SHA"
+      - name: Smoke test portable Windows bundle with isolated PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "win-out\release\asset-preview-$env:ASSET_PREVIEW_VERSION-windows-x86_64.zip"
+          $smoke = Join-Path $env:RUNNER_TEMP "smoke-win"
+          if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
+          Expand-Archive -Path $zip -DestinationPath $smoke -Force
+          $bundle = Join-Path $smoke "asset-preview"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:ASSET_PREVIEW_RUNTIME_DIR = Join-Path $env:RUNNER_TEMP "smoke-runtime"
+          $env:ASSET_PREVIEW_STATE_DIR = Join-Path $env:RUNNER_TEMP "smoke-state"
+          & "$bundle\build\asset-preview-server.exe" --check-backends
+          if ($LASTEXITCODE -ne 0) { throw "check-backends failed" }
+          & "$bundle\asset-preview.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "--version failed" }
+          & "$bundle\asset-preview.exe" start
+          if ($LASTEXITCODE -ne 0) { throw "start failed" }
+          try {
+            & "$bundle\asset-preview.exe" add "$bundle\README.md" --id readme --project smoke
+            if ($LASTEXITCODE -ne 0) { throw "add failed" }
+            & "$bundle\asset-preview.exe" status --json
+            if ($LASTEXITCODE -ne 0) { throw "status failed" }
+          } finally {
+            & "$bundle\asset-preview.exe" stop
+          }
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: win-out/release/asset-preview-*-windows-x86_64.zip
+          retention-days: 7
+
+  publish-release:
+    if: ${{ !inputs.staged }}
+    needs: [linux-x86_64, windows-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist
+      - name: Generate unified SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f SHA256SUMS SHA256SUMS.*
+          LC_ALL=C sha256sum * > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -lh
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.linux-x86_64.outputs.version }}
+          TAG: ${{ needs.linux-x86_64.outputs.tag }}
         run: |
-          gh release create ${ASSET_PREVIEW_VERSION} --draft --target "$GITHUB_SHA" --title "Asset Preview ${ASSET_PREVIEW_VERSION}" --notes-file packaging/release-notes.md release/*
-      - name: Verify package visibility
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api users/rareskey/packages/container/asset-preview --jq '{name, visibility}'
-          test "$(gh api users/rareskey/packages/container/asset-preview --jq .visibility)" = private
+          set -euo pipefail
+          DRAFT_FLAG=""
+          if [ "${GITHUB_REF_TYPE}" != "tag" ] && [ "${{ inputs.publish }}" != "true" ]; then
+            DRAFT_FLAG="--draft"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            if [ -z "$DRAFT_FLAG" ]; then
+              gh release edit "$TAG" --draft=false --title "Asset Preview ${VERSION}" --notes-file packaging/release-notes.md
+            else
+              gh release edit "$TAG" --title "Asset Preview ${VERSION}" --notes-file packaging/release-notes.md
+            fi
+          else
+            gh release create "$TAG" dist/* \
+              $DRAFT_FLAG \
+              --target "$GITHUB_SHA" \
+              --title "Asset Preview ${VERSION}" \
+              --notes-file packaging/release-notes.md
+          fi

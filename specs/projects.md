@@ -59,8 +59,8 @@ actions, nested explorer input, narrow layout, parent close/undo and GPU identit
 
 A project has a stable 1..64 ASCII letter/digit/underscore/hyphen ID, a nonblank
 label of at most 256 characters and one current preview ID. There are at most
-256 projects and 512 preview registrations. The saved registry is bounded to
-8 MiB and uses compact JSON if indentation would exceed that bound. Project creation is independent of
+512 projects and 5120 preview registrations. The saved registry is bounded to
+80 MiB and uses compact JSON if indentation would exceed that bound. Project creation is independent of
 outputs, so agents can create a session-only empty group before generation. `entry.project`
 is optional; absence retains old membership on reconnect, and an empty string
 means ungrouped. Direct legacy clients remain valid.
@@ -68,10 +68,14 @@ means ungrouped. Direct legacy clients remain valid.
 `project` requests upsert (`id`, optional `label`/`current`), list, or remove an
 empty group. Current IDs must belong to the group. `add` atomically creates a
 missing group and promotes the sent preview, unless `make_current:false` keeps
-an existing current member. The first member becomes current. `project_label`
+an existing current member. With agent view protection enabled, agent sends and
+current-member requests offer a notification and retain the existing member.
+The first member becomes current. `project_label`
 changes the group's label. A metadata-only update or unchanged reconnect can
 promote a preview without rebuilding it or changing generators/cameras/settings.
-File changes refresh content without choosing a new current member.
+File changes refresh content without choosing a new current member. The registry
+remembers the Ungrouped pane in `ungrouped_current`. Legacy registries start with
+the last ungrouped member.
 
 Version-1 state adds optional `projects` (ordered array of id/label/current),
 `project_grid_size` (0 auto, 2/3/4), `group_projects` (default true), and
@@ -103,11 +107,13 @@ uses `workshop-<asset>` and promotes `model`/first or an explicitly named view.
 
 The preferred home view and default for fresh or layout-less state is Overview
 with all projects and project grouping enabled. Explicit saved layouts, grouping
-and filters still restore. Esc returns from Single, grids, Projects, comparison,
-inspection or a filtered/flat Overview to this home view in one atomic layout
-request, preserving the selected preview. It is a no-op there. In fullscreen,
-Esc first restores the window; another Esc returns home. Popups, dialogs and the
-attached terminal retain their own Escape handling.
+and filters still restore. Esc returns from a search result to its filtered
+Overview. From other Single previews, grids, Projects, comparison, inspection
+or a filtered/flat Overview, Esc returns to the home view in one atomic layout
+request, preserving the selected preview. In Overview, Esc first clears any
+search text. It is a no-op at home with an empty search field. In fullscreen,
+Esc first restores the window. Popups, dialogs and the attached terminal retain
+their own Escape handling.
 
 `layout projects` / Ctrl+9 adds a scrollable native grid with one current preview
 per group, including empty waiting panes and one ungrouped fallback pane. Each
@@ -166,7 +172,8 @@ Overview retains registration order. Keyboard targets stay within filtered items
 existing tile activation and close selection continue to apply. Shift ranges and
 keyboard navigation follow the filtered display order, excluding hidden groups. Filters do not
 change agent publication or global selection. Agent sends preserve desktop focus,
-visibility and layout while updating the addressed project's current pane.
+visibility, layout and each existing pane, including Ungrouped. With view
+protection disabled, sends can update the addressed project's current pane.
 
 Single-view Left/Right navigation, the preview chooser and its position counter follow
 the Overview display order: left to right, then down, through each project in
@@ -213,8 +220,8 @@ button on the same row as its identity icon and label. It opens Gallery filtered
 to that group, including Ungrouped, through the atomic layout/filter operation.
 An existing selection in the group is retained; otherwise the first member is
 selected. A following X closes every registered preview in that group through
-the existing atomic batch-close operation, preserving files and the normal
-32-entry reopen history. This includes Ungrouped and hidden members. The actions
+the atomic batch-close operation. File > Undo Close restores that complete group
+in one step, including Ungrouped and hidden members. The header actions
 share the icon's 20 px height and 3 px top inset; the X has the same outer margin
 as the icon, with an 8 px gap between actions. Buttons support mouse and keyboard focus, track scrolling/resizing,
 and are hidden in the compact Gallery sidebar and flat Overview.
@@ -223,10 +230,13 @@ and are hidden in the compact Gallery sidebar and flat Overview.
 thumbnail grid on the left and one ordinary selected preview on the right. The
 shared Overview widget, thumbnail queue/cache and project filter/order are reused;
 there is no second queue, media player or full image decode per thumbnail. Click
-selects in place; Left/Right and the picker follow the filtered project order.
-Grouping remains available. A project-filter change chooses its first member if
-the prior selection is outside the filtered set, atomically with the layout save.
-Failed saves preserve selection, filters and the active preview.
+selects in place; Left/Right and the picker follow the filtered project order,
+or incoming arrival order when **Incoming only** (`overview_incoming_only`) is active.
+**Open all incoming** / View > Incoming Previews enters flat Incoming Gallery at
+the first incoming preview. Grouping remains available. A project-filter or
+incoming-filter change chooses its first member if the prior selection is outside
+the filtered set, atomically with the layout save. Failed saves preserve selection,
+filters and the active preview.
 
 The splitter is resizable; the initial sidebar is 380 px, narrowing to roughly a
 third of the window below 760 px. Compact tiles use a 110 px minimum width and

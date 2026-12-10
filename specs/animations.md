@@ -16,10 +16,15 @@ rigs, solve IK, retarget motion or execute engine scenes/scripts.
 
 The first clip is selected initially; playback starts paused at time zero,
 looping at 1× when Play is pressed. Optional model settings are `animation`
-(zero-based integer clip index 0..255), `animation_speed` (0.1..4), `paused`,
+(zero-based integer clip index 0..255), `animation_speed` (0.001..16), `paused`,
 `loop`, `animation_stepped` (boolean, default false) and `animation_fps`
 (integer 1..120, default 12). These transport choices persist per registration
 and survive same-kind reconnection, but ordinary changes do not become defaults for unrelated assets.
+`animation_smooth_holds` optionally treats glTF STEP keys as LINEAR in the
+native glTF adapter and in Parts/Cuts. It defaults off. Authored LINEAR and
+CUBICSPLINE interpolation remains active in smooth playback. The animation
+options include speed presets down to 0.001×, an editable transport speed,
+and Go to Animation Time for a fractional-second seek followed by a paused pose.
 Clip names exposed to the UI/protocol are capped at 256 clips and 128 characters.
 A visible invalid clip request is rejected before saving. A requested clip no
 longer present after source replacement falls back to an available clip.
@@ -32,9 +37,10 @@ native C++/Qt painting, adaptive numbered ticks, a highlighted playhead and
 individual sample ticks when space permits. Its work is bounded by viewport
 width, not clip length; it owns no thumbnails, decoded geometry or timers.
 Frame numbers are zero-based on the selected sampling rate, not authored source
-keyframes. A partial terminal frame is numbered with the rounded-up frame count.
+keyframes. A partial terminal frame is numbered with the rounded-up frame count. When the final glTF float32 timestamp represents a whole sample interval, the ruler, readout and adjacent steps share that endpoint index and seek its exact stored time.
 The footer shows current/end frame; its tooltip retains elapsed/duration seconds.
 The ruler sits above transport controls and spans the full preview width.
+Wayland reserves a strip below the native viewport for the transport.
 Text fields match the dark preview overlay under either desktop theme.
 A single transport row below the slim ruler offers Previous/Next frame, Stepped
 playback and frame rate alongside play, restart, clip, speed, loop and the frame
@@ -79,10 +85,10 @@ exact time, so stepping uses the adjacent boundary rather than rounding first.
 Focused ruler arrow keys take priority over preview navigation and move by one
 frame; Home/End reach clip boundaries. A frame-rate, duration, clip or engine-load
 change cancels an in-progress drag without seeking into the replacement.
-Clip changes reset time and create a fresh candidate engine while preserving the
-camera. The installed glTF importer leaves transforms from disabled clips in
-place, so this reload restores the authored rest pose for disjoint clip channels.
-It can advance the engine load counter. Speed/pause/loop changes and seeking
+Clip changes reset time and preserve the camera. Ordinary Preview builds a
+fresh F3D candidate because its importer leaves transforms from the disabled clip
+in place. Parts/Cuts restore the prior clip’s channels to their initial values
+before evaluating the next clip. Speed/pause/loop changes and seeking
 reuse the current engine. Nonlooping playback reaches the final pose and pauses;
 Play after EOF restarts. Looping follows elapsed time rather than frame count.
 Successful source reload restarts the selected clip and preserves transport
@@ -123,9 +129,10 @@ effective `animation`, clip-relative `position`, `duration`, `paused`, `eof`,
 triangles and actual renderer identity. A running counter alone is not animation
 proof; verification compares captured geometry at distinct poses.
 
-The optional [component inspector](inspection.md) remains a static-only backend
-and rejects skins/animations/morphs under its own contract. Animation transport
-is available in ordinary F3D Preview mode.
+The optional [component inspector](inspection.md) shares the transport for
+GLB/glTF. Parts/Cuts evaluate the posed mesh on the CPU so the visible surface,
+section fills and pins use the same geometry. Ordinary Preview uses the F3D
+backend. Switching modes transfers the current clip and elapsed position.
 
 Verification: `tools/test.sh animation` validates schema, persistence and setting
 scope. `tools/test.sh animation-gpu` adds actual skeletal/node/morph deformation,

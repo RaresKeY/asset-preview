@@ -14,6 +14,8 @@ This registers in the background. `open /absolute/choices.selection.json` explic
 
 For several variants per asset, use one section per asset and the root field `"presentation":"variant-rows"`. Each section shows its options side by side in a scrolling row. Switching presentation preserves existing decisions.
 
+For detailed visual comparisons, also set `"image_size":"large"` and supply matched, tightly framed images per option. The cards use the full image area for the supplied still and keep the interactive 3D model available through its button.
+
 The user can review a batch or One at a time, search/filter and use green check/red X buttons on the right. Clicking an already chosen button or Clear choice clears it. Never manufacture answers by editing output JSON. Read the saved results or live `status --json` metrics for selected IDs. A decision records preparation intent, not blanket approval to publish, deploy, spend or contact others.
 
 Changed item/explanation bytes invalidate only affected answers. Adding or changing the presentation paths `image` and `asset` preserves answers. Keep stable IDs and include the exact version, artifact digest and material conditions in the item Markdown so decisions apply to the intended candidate. Old unmatched records remain historical. Use only answers whose digests match the current view. Reordering options is safe. No autoaccept or bulk approval exists.

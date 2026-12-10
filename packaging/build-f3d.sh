@@ -11,3 +11,4 @@ cmake --build build --parallel 4
 cmake --install build
 
 cmake --install build --component sdk
+cmake --install build --component plugin_sdk

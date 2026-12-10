@@ -149,6 +149,8 @@ int main(int argc,char** argv) {
     auto* explode=panel.findChild<QSlider*>("inspectionExplosion");
     auto* fill=panel.findChild<QCheckBox*>("inspectionCapCuts");
     if(!colors || !explode || !fill) return 30;
+    if(!panel.setToolMode("cuts") || colors->parentWidget()->objectName()!="inspectionCutsGroup" ||
+       !panel.setToolMode("parts") || colors->parentWidget()->objectName()!="inspectionDisplayGroup") return 34;
     colors->setChecked(true); explode->setValue(75); fill->setChecked(false);
     if(displaySent || !panel.commitPendingCuts() || displaySent!=1 || lastDisplay["explosion"]!=.75 ||
        !lastDisplay["part_colors"].toBool() || lastDisplay["cap_cuts"].toBool(true)) return 31;

@@ -58,6 +58,16 @@ protected:
     }
 };
 
+void setPartSwatch(QTreeWidgetItem* item,const QJsonObject& part,bool enabled) {
+    QIcon icon;
+    if(enabled) {
+        QPixmap swatch(12,12);
+        swatch.fill(QColor(part["display_color"].toString("#a6abb3")));
+        icon=QIcon(swatch);
+    }
+    item->setIcon(0,icon);
+}
+
 QString partName(const QJsonObject& part) {
     for (const auto* field:{"name", "source_manufactured_label", "source_label", "exported_name", "semantic_id"}) {
         const auto name=part[field].toString();
@@ -279,7 +289,7 @@ InspectionPanel::InspectionPanel(std::function<QJsonObject(const QJsonObject&)> 
     displayLayout->addWidget(label(displayBox,"Explode"),1,0);
     explosion=new CutSlider(displayBox); explosion->setObjectName("inspectionExplosion");
     explosion->setAccessibleName("Part explosion"); explosion->setRange(0,200); explosion->setPageStep(10);
-    explosion->setToolTip("Separate components without changing the source model. Zero restores the assembly.");
+    explosion->setToolTip("Spread overlapping parts for inspection. Zero restores the assembly.");
     explosionValue=label(displayBox,"0%"); explosionValue->setMinimumWidth(34);
     displayLayout->addWidget(explosion,1,1); displayLayout->addWidget(explosionValue,1,2);
     auto* assemble=button(displayBox,"Reassemble","inspectionReassemble","Reset part explosion to zero");
@@ -364,15 +374,15 @@ InspectionPanel::InspectionPanel(std::function<QJsonObject(const QJsonObject&)> 
     capCuts=new QCheckBox("Fill cut faces",cutsBox); capCuts->setChecked(true);
     capCuts->setObjectName("inspectionCapCuts");
     capCuts->setToolTip("Show solid-color sections on closed parts. Open surfaces remain open.");
-    cutsLayout->addWidget(capCuts,6,0,1,3);
+    cutsLayout->addWidget(capCuts,7,0,1,3);
     connect(capCuts,&QCheckBox::toggled,this,[this](bool checked) { queueDisplay("cap_cuts",checked); });
     sectionSummary=label(cutsBox,"Closed parts receive solid-color cut faces.");
     sectionSummary->setObjectName("inspectionSectionSummary");
-    cutsLayout->addWidget(sectionSummary,7,0,1,3);
+    cutsLayout->addWidget(sectionSummary,8,0,1,3);
     auto* cutHint=label(cutsBox,"Drag a slider to move and enable a cut. Positions use model units; multiple cuts keep their intersection.");
-    cutsLayout->addWidget(cutHint,8,0,1,3);
+    cutsLayout->addWidget(cutHint,9,0,1,3);
     resetCutButton=button(cutsBox,"Reset cuts","inspectionResetCuts","Disable all cuts and reset their positions");
-    cutsLayout->addWidget(resetCutButton,9,0,1,3);
+    cutsLayout->addWidget(resetCutButton,10,0,1,3);
     connect(resetCutButton,&QPushButton::clicked,this,[this] { resetCuts(); });
     layout->addWidget(cutsBox);
 
@@ -495,6 +505,7 @@ void InspectionPanel::applyResponse(const QJsonObject& response) {
     for (auto item=next.begin(); item!=next.end(); ++item) {
         if (item.key()!="ok") merged[item.key()]=item.value();
     }
+    if(next.contains("selected") && !next.contains("part_details")) merged.remove("part_details");
     setState(id,merged);
 }
 
@@ -525,8 +536,12 @@ bool InspectionPanel::setToolMode(const QString& mode) {
     if (next==toolMode) return true;
     if (!commitPendingCuts()) return false;
     toolMode=next;
-    partsBox->setVisible(toolMode=="parts");
-    displayBox->setVisible(toolMode=="parts");
+    const bool sectionTools=toolMode=="cuts";
+    auto* layout=static_cast<QGridLayout*>((sectionTools?cutsBox:displayBox)->layout());
+    layout->addWidget(partColors,sectionTools?6:0,0,1,3);
+    partColors->show();
+    partsBox->setVisible(!sectionTools);
+    displayBox->setVisible(!sectionTools);
     if (auto* scroll=findChild<QScrollArea*>("inspectionScroll"))
         scroll->ensureWidgetVisible(cutsBox);
     return true;
@@ -578,6 +593,10 @@ void InspectionPanel::setState(const QString& nextId, const QJsonObject& next) {
         previous["hidden"]!=state["hidden"] || wasLoaded!=loaded) updateSelection();
     if (firstUpdate || changedBinding || previous["cuts"]!=state["cuts"] || previous["bounds"]!=state["bounds"] || wasLoaded!=loaded) updateCuts();
     if(firstUpdate || changedBinding || previous["display"]!=state["display"] || previous["sections"]!=state["sections"] || wasLoaded!=loaded) updateDisplay();
+    if(previous["display"].toObject()["part_colors"]!=state["display"].toObject()["part_colors"]) {
+        for(auto it=partItems.begin();it!=partItems.end();++it)
+            setPartSwatch(it.value(),parts.value(it.key()),partColors->isChecked());
+    }
     updateCommentControls();
     updateNoteSelection();
     if (loaded && (!partsRequested || inventoryId!=id || inventoryRevision!=state["revision"])) beginParts();
@@ -617,6 +636,11 @@ void InspectionPanel::updateSelection() {
     if (exact) hint+=hidden.contains(selected)?"Hidden component. Use Show to restore it.":
         !anchor.isEmpty()?"Surface pin selected. A comment saves this point and view.":"Part selected. Click its surface to add a pin.";
     else hint="Select a part in the tree or click its surface. Whole-model comments remain available.";
+    const auto details=state["part_details"].toObject();
+    if(exact && !details.isEmpty()) {
+        hint.prepend(QString("%1 triangles · %2 maps · %3 UV sets\n")
+            .arg(details["triangles"].toInteger()).arg(details["map_count"].toInt()).arg(details["uv_sets"].toInt()));
+    }
     selectionHint->setText(hint);
     copyIdentity->setEnabled(loaded && exact);
     hidePart->setEnabled(loaded && exact && !hidden.contains(selected));
@@ -684,6 +708,7 @@ void InspectionPanel::loadPartsPage(quint64 generation) {
         auto* item=new QTreeWidgetItem(partTree);
         item->setData(0,Qt::UserRole,target);
         partItems.insert(target,item);
+        setPartSwatch(item,part,state["display"].toObject()["part_colors"].toBool());
     }
     partsOffset+=received;
     partsTotal=std::max(partsOffset,result["total"].toInt(partsOffset));
@@ -697,11 +722,13 @@ void InspectionPanel::loadPartsPage(quint64 generation) {
 }
 
 void InspectionPanel::updatePartsSummary() {
-    int visible=0;
-    for (auto* item:std::as_const(partItems)) if (!item->isHidden()) ++visible;
     QString summary=partsLoading?"Loading parts...":QString::number(parts.size())+" parts";
     if (partsTotal>parts.size()) summary=QString("%1 of %2 parts loaded").arg(parts.size()).arg(partsTotal);
-    if (!search->text().trimmed().isEmpty()) summary+=QString(". %1 match").arg(visible);
+    if (!search->text().trimmed().isEmpty()) {
+        int visible=0;
+        for (auto* item:std::as_const(partItems)) if (!item->isHidden()) ++visible;
+        summary+=QString(". %1 match").arg(visible);
+    }
     if (parts.size()>=RowLimit && partsMore) summary+=". Display limit reached; use the paginated CLI inventory for the rest.";
     if (!loaded && parts.isEmpty()) summary="Part inventory is available after the model loads.";
     partsSummary->setText(summary);
@@ -754,10 +781,6 @@ void InspectionPanel::updateDisplay() {
     const auto sections=state["sections"].toObject();
     sectionSummary->setText(sections["prepared"].toBool()?QString("%1 closed parts; %2 open or unsupported.")
         .arg(sections["closed_parts"].toInt()).arg(sections["open_parts"].toInt()):"Closed parts receive solid-color cut faces.");
-    for(auto it=partItems.begin();it!=partItems.end();++it) {
-        QPixmap swatch(12,12); swatch.fill(QColor(parts.value(it.key())["display_color"].toString("#a6abb3")));
-        it.value()->setIcon(0,partColors->isChecked()?QIcon(swatch):QIcon());
-    }
 }
 void InspectionPanel::queueDisplay(const QString& key,QJsonValue value) {
     if(!loaded) return;

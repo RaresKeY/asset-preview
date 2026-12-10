@@ -213,7 +213,8 @@ missing files and oversized saves report Waiting while retaining last-good
 content. Incomplete final UTF-8 sequences also reject the save rather than
 silently dropping its trailing bytes. Both comparison paths participate in ordinary file/directory watching,
 including atomic replacement and missing-file creation. Optional registration
-`before` is an absolute local file path and requires kind `file`.
+`before` is an absolute local file path. When both inputs have confirmed raster
+headers, the service uses the normal [image pairing](images.md) route.
 
 Only visible cards load documents. Hidden/off-page views unload through the
 shared lifecycle. No perpetual render timer, media player, browser engine,

@@ -318,37 +318,45 @@ class PreviewIntegration(unittest.TestCase):
         self.assertEqual([entry["toggle_with"] for entry in saved[2:]], ["after", "before"])
 
     def test_registration_capacity_survives_restart(self):
-        paths = [str(self.root / f"capacity-{i}.txt") for i in range(513)]
-        ids = [f"capacity-{i}" for i in range(513)]
+        limit = 5120
+        paths = [str(self.root / f"capacity-{i}.txt") for i in range(limit + 1)]
+        ids = [f"capacity-{i}" for i in range(limit + 1)]
         watch = [f"/capacity/{i:03d}/" + "s" * 42 for i in range(128)]
         entries = [{"id": key, "path": path, "watch": watch} for key, path in zip(ids, paths)]
         registry = self.root / "state/previews.json"
         client.rpc({"method": "quit"})
         eventually(lambda: not client.running())
-        registry.write_text(json.dumps({"version": 1, "layout": "single", "entries": entries[:511]}))
+        registry.write_text(json.dumps({"version": 1, "layout": "single", "entries": entries[:limit - 1]}))
         client.start()
 
-        full = r"Preview limit reached \(512\)"
+        full = rf"Preview limit reached \({limit}\)"
         with self.assertRaisesRegex(RuntimeError, full):
-            client.rpc({"method": "open", "paths": paths[511:]})
-        client.rpc({"method": "add", "entry": entries[511]})
-        client.rpc({"method": "add", "entry": entries[511]})
+            client.rpc({"method": "open", "paths": paths[limit - 1:]})
+        client.rpc({"method": "add", "entry": entries[limit - 1]})
+        client.rpc({"method": "add", "entry": entries[limit - 1]})
         with self.assertRaisesRegex(RuntimeError, full):
-            client.rpc({"method": "add", "entry": entries[512]})
-        self.assertGreater(registry.stat().st_size, 4 * 1024 * 1024)
+            client.rpc({"method": "add", "entry": entries[limit]})
+        self.assertGreater(registry.stat().st_size, 40 * 1024 * 1024)
         client.restart()
         self.pid = type(self).pid = client.rpc({"method": "ping"})["pid"]
-        self.assertEqual([e["id"] for e in client.rpc({"method": "list"})["entries"]], ids[:512])
+        self.assertEqual([e["id"] for e in client.rpc({"method": "list"})["entries"]], ids[:limit])
 
-        client.rpc({"method": "remove", "id": ids[511]})
-        self.assertEqual(client.rpc({"method": "reopen"})["id"], ids[511])
-        client.rpc({"method": "remove", "id": ids[511]})
-        client.rpc({"method": "add", "entry": entries[512]})
+        client.rpc({"method": "remove", "id": ids[limit - 1]})
+        self.assertEqual(client.rpc({"method": "reopen"})["id"], ids[limit - 1])
+        client.rpc({"method": "remove", "id": ids[limit - 1]})
+        client.rpc({"method": "add", "entry": entries[limit]})
         with self.assertRaisesRegex(RuntimeError, full):
             client.rpc({"method": "reopen"})
-        client.rpc({"method": "remove_many", "ids": ids[:511] + [ids[512]]})
-        Path(paths[511]).write_text("capacity fixture")
-        self.assertEqual(len(client.rpc({"method": "open", "paths": paths[:512]})["ids"]), 512)
+        batch = ids[:limit - 1] + [ids[limit]]
+        client.rpc({"method": "remove_many", "ids": batch})
+        self.assertEqual(client.rpc({"method": "reopen"})["ids"], batch)
+        self.assertEqual([e["id"] for e in client.rpc({"method": "list"})["entries"]], batch)
+        client.rpc({"method": "remove_many", "ids": batch})
+        long_dir = self.root / ("long-path-" + "p" * 180)
+        long_paths = [str(long_dir / f"capacity-{i}.txt") for i in range(limit)]
+        Path(long_paths[limit - 1]).parent.mkdir(parents=True, exist_ok=True)
+        Path(long_paths[limit - 1]).write_text("capacity fixture")
+        self.assertEqual(len(client.rpc({"method": "open", "paths": long_paths})["ids"]), limit)
         client.rpc({"method": "close_all"})
 
     def test_open_files_reuses_configuration_selects_and_shows(self):
@@ -387,7 +395,7 @@ class PreviewIntegration(unittest.TestCase):
         self.assertEqual(len(client.rpc({'method':'list'})['entries']),2)
         client.rpc({'method':'hide'})
         registry=self.root/'state/previews.json'; before=registry.read_bytes()
-        for paths in [str(other), ['relative.png'], [42], [str(self.root/'new.png'),str(self.root)], [str(other)]*513]:
+        for paths in [str(other), ['relative.png'], [42], [str(self.root/'new.png'),str(self.root)], [str(other)]*5121]:
             with self.assertRaises(RuntimeError): client.rpc({'method':'open','paths':paths})
             self.assertEqual(registry.read_bytes(),before)
             self.assertFalse(client.rpc({'method':'list'})['window_visible'])
@@ -1159,22 +1167,39 @@ class PreviewIntegration(unittest.TestCase):
         self.show(); eventually(lambda:row("modes").get("metrics",{}).get("engine"),timeout=30)
         eventually(lambda:row("modes")["metrics"]["renders"]>0)
         state=row("modes"); view=state["viewport"]; camera=state["metrics"]["camera"]
-        lastLoad=0
+        last_frame=0
         def color(name):
-            nonlocal lastLoad
-            # Material toggles rebuild asynchronously. A fixed capture delay
-            # alone can compare the previous mode when the worker is busy.
-            eventually(lambda:row("modes")["metrics"].get("loads",0)>lastLoad and
-                       not row("modes")["metrics"].get("loading"),timeout=30)
-            lastLoad=row("modes")["metrics"]["loads"]
-            time.sleep(.2)
+            nonlocal last_frame
+            def presented():
+                metrics=row("modes")["metrics"]
+                if (metrics["presented_serial"]>last_frame and not metrics["loading"]
+                    and not metrics["command_pending"]):
+                    return metrics["presented_serial"]
+            last_frame=eventually(presented,timeout=30)
             target=self.root/f"mode-{name}.png"; target.unlink(missing_ok=True)
             client.rpc({"method":"capture","path":str(target)})
             return png_pixel(target,view["x"]+view["width"]//2,view["y"]+view["height"]//2)
         original=color("original")
-        client.rpc({"method":"settings","id":"modes","settings":{"textures":False}})
+        first=row("modes")["metrics"]
+        keys=XInput(client.rpc)
+        try:
+            button=row("modes")["controls"]["options"]
+            keys.click(button["x"]+button["width"]//2,button["y"]+button["height"]//2)
+            eventually(lambda:client.rpc({"method":"list"})["options_open"])
+            keys.press("t")
+            eventually(lambda:row("modes")["settings"].get("textures") is False)
+        finally:
+            keys.close()
         bare=color("bare")
         self.assertGreater(sum(abs(a-b) for a,b in zip(original,bare)),30)
+        if first["gltf_import"]["available"]:
+            self.assertEqual(row("modes")["metrics"]["loads"],first["loads"])
+        client.rpc({"method":"settings","id":"modes","settings":{"textures":True}})
+        self.assertEqual(color("texture-restored"),original)
+        if first["gltf_import"]["available"]:
+            self.assertEqual(row("modes")["metrics"]["loads"],first["loads"])
+        client.rpc({"method":"settings","id":"modes","settings":{"textures":False}})
+        self.assertEqual(color("bare-again"),bare)
         client.rpc({"method":"settings","id":"modes","settings":{"materials":False}})
         clay=color("clay")
         self.assertGreater(sum(abs(a-b) for a,b in zip(bare,clay)),10)
@@ -2100,6 +2125,20 @@ class PreviewIntegration(unittest.TestCase):
         other=dict(origin,thread_id="00000000-0000-4000-8000-000000000002")
         client.rpc({"method":"add","entry":dict(config,codex=other)})
         self.assertEqual(row("origin")["codex"],other)
+        self.assertEqual(row("origin")["metrics"]["loads"],loads)
+
+        agy={"conversation_id":origin["thread_id"]}
+        for invalid in ({"agy":{"conversation_id":"../bad"}},{"agy":dict(agy,token="bad")},{"agy":agy,"codex":origin}):
+            with self.assertRaises(RuntimeError):
+                client.rpc({"method":"add","entry":{"id":"origin","path":config["path"],**invalid}})
+        client.rpc({"method":"open","paths":[config["path"]],"agy":agy})
+        self.assertEqual(row("origin")["agy"],agy)
+        self.assertNotIn("codex",row("origin"))
+        client.rpc({"method":"add","entry":{"id":"origin","path":config["path"]}})
+        self.assertEqual(row("origin")["agy"],agy)
+        client.rpc({"method":"add","entry":config})
+        self.assertNotIn("agy",row("origin"))
+        self.assertEqual(row("origin")["codex"],origin)
         self.assertEqual(row("origin")["metrics"]["loads"],loads)
 
     @unittest.skipUnless(GPU and os.environ.get("QT_QPA_PLATFORM")!="wayland","Native grid hover, image persistence and screenshots")

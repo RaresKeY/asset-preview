@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 
 
-def animation_bytes(kind="rig",duration=2.0):
+def animation_bytes(kind="rig",duration=2.0,interpolation="LINEAR"):
     document={"asset":{"version":"2.0","generator":"Asset Preview animation fixture"},
         "scene":0,"scenes":[{"nodes":[0,2]}],
         "nodes":[{"name":"Root joint","children":[1]},
@@ -51,7 +51,7 @@ def animation_bytes(kind="rig",duration=2.0):
         output=data([(0,0,0,1),(0,0,.70710678,.70710678)],5126,"VEC4")
     else:raise ValueError(kind)
     document["animations"]=[
-        {"name":kind+" deformation","samplers":[{"input":times,"output":output,"interpolation":"LINEAR"}],
+        {"name":kind+" deformation","samplers":[{"input":times,"output":output,"interpolation":interpolation}],
          "channels":[{"sampler":0,"target":target}]},
         {"name":"Slide","samplers":[{"input":times,"output":data([(0,0,0),(1.5,0,0)],5126,"VEC3"),"interpolation":"LINEAR"}],
          "channels":[{"sampler":0,"target":{"node":0 if kind=="rig" else 2,"path":"translation"}}]}]

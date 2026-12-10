@@ -11,5 +11,8 @@
   <url type="homepage">https://github.com/RaresKeY/asset-preview</url>
   <url type="bugtracker">https://github.com/RaresKeY/asset-preview/issues</url>
   <content_rating type="oars-1.1"/>
-  <releases><release version="0.0.2" date="2026-10-06"><description><p>AppImage, portable archive, native packages and Flatpak distribution with an agent command bridge.</p></description></release></releases>
+  <releases>
+    <release version="0.1.0" date="2026-12-10"><description><p>Per-project galleries, background agent queue, 3D part/cut/exploded inspection, animation playback, Markdown/diffs, and portable Windows x64 builds.</p></description></release>
+    <release version="0.0.2" date="2026-10-06"><description><p>AppImage, portable archive, native packages and Flatpak distribution with an agent command bridge.</p></description></release>
+  </releases>
 </component>

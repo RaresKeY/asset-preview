@@ -1,5 +1,6 @@
 #pragma once
 #include "model_worker.h"
+#include "model_textures.h"
 #include "triangle_counts.h"
 
 #include <QElapsedTimer>
@@ -75,7 +76,7 @@ private:
     QTimer animationTick;
     QElapsedTimer animationClock, notificationClock;
     double animationAnchor=0, animationClockAtPose=0;
-    void applyOptions(f3d::engine&);
+    void applyOptions(f3d::engine&, bool importAuthoredTextures=false);
     void cleanup();
     f3d::vector3_t worldUp() const;
     void orbit(double yaw, double pitch);
@@ -90,6 +91,8 @@ private:
     f3d::camera_state_t referenceCamera;
     QJsonObject config;
     std::unique_ptr<f3d::engine> engine;
+    preview::ModelTextureBindings textureBindings;
+    bool inPlaceTextureToggle=false;
     QString renderer;
     QPointF last;
     bool thumbnailOnly = false;

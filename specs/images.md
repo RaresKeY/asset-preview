@@ -30,7 +30,18 @@ supersession, source replacement and last-good pixels.
 The display budget also covers packed/indexed sources that expand on conversion.
 
 
-Two images can be registered with reciprocal `add --toggle-with IMAGE_ID` options. In Single view, T switches to the paired registration on each press. Closing either image disables the shortcut. Each image retains its own zoom and pan.
+`add AFTER --before BEFORE` checks the headers of two existing raster images.
+Missing inputs with recognized raster suffixes can be paired before export. The
+service registers both images in one write and gives the before image a stable
+ID derived from the after ID. Both images get thumbnails and can open in the
+normal side-by-side comparison. When written as text diffs by an older client,
+two confirmed raster images are recovered on startup if the registry has room.
+The after image keeps its ID, project and label.
+
+Two separately registered images can also use reciprocal
+`add --toggle-with IMAGE_ID` options. In Single view, T switches to the paired
+registration on each press. Closing either image disables the shortcut. Each
+image retains its own zoom and pan.
 Checking shortcut availability leaves both registrations untouched, including unpaired previews of any kind.
 Wheel zoom anchors at the pointer, drag pans, and double click/Fit restores the
 fit. Zoom and viewport-normalized pan persist per registration, separate from

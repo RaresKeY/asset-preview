@@ -258,3 +258,43 @@ paths and process details. Deterministic scheduling checks run with
 Model import and rendering already run in C++. Remaining native import/first
 render costs and GUI layout work need further measurement; moving the Python
 command client to C++ would not address those measured paths.
+
+## Part and Cut interaction
+
+Measured on the RTX 2080 Ti under headless Gamescope against the local build of
+`eae2d45`. Each run uses the same model bytes, active viewport, 32 display
+requests and 32 X-plane moves with part colors and filled cuts enabled. The
+grid has 256 boxes. Patrol 07 has 117 exported parts (model SHA-256 starts
+with `4e73b3057809`). The grid figures are medians of three alternating
+baseline/candidate pairs. Patrol 07 was measured once per build.
+
+| Model and action | Median RPC ms, before → after | p95 RPC ms | Server CPU ms/request |
+|---|---:|---:|---:|
+| Grid, move cut | 207.71 → 18.41 | 247.25 → 44.60 | 1273.12 → 117.81 |
+| Grid, explode | 19.43 → 16.68 | 35.32 → 28.36 | 14.38 → 9.69 |
+| Patrol 07, move cut | 85.82 → 46.83 | 115.24 → 73.97 | 480.31 → 247.81 |
+| Patrol 07, explode | 12.40 → 16.68 | 30.63 → 28.62 | 17.19 → 10.62 |
+
+The first filled cut includes topology preparation. Its grid request took
+507 → 322 ms and Patrol 07 took 467 → 385 ms. Over 32 subsequent moves the grid
+built 8,192 → 512 caps and Patrol 07 built 2,784 → 1,140. Baseline CPU samples
+showed VTK pipeline information lookups and allocator work. Bounding-box tests
+skip the filter chain for missed solids. Explode avoids actor restyling, swatch
+generation and repeated matrix allocation. Patrol 07's median explode request
+was slower in this sample despite using less CPU.
+
+To compare two builds, run each separately with its matching adapter beside
+the executable. Set `ASSET_PREVIEW_BINARY` to select the executable. Append
+`--model /path/to/model.glb` for a real asset. The harness uses a temporary
+viewer with its own review and checks the hardware renderer. RPC time ends at
+the service reply. Server CPU sums thread time and may exceed elapsed time.
+Display presentation latency requires a separate measurement.
+
+```sh
+tools/offscreen.sh env ASSET_PREVIEW_GPU_TEST=1 python3 tools/profile_inspection.py
+```
+
+For CPU attribution, run the same workload separately under
+`perf record -F 149 -e cycles:u` inside Gamescope. Use the clean runs for timing
+comparisons. The thousand-part optimization test checks exact cap-build counts,
+camera/selection retention and rendered clipping, independently of host timing.

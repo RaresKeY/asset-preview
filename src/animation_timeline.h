@@ -32,7 +32,7 @@ public:
         if (duration==seconds && fps==rate) return;
         const QSignalBlocker blocker(this);
         cancelDrag(); duration=seconds; fps=rate;
-        const double frames=std::ceil(duration*fps);
+        const double frames=std::ceil(animationEndFrame(duration,fps));
         setRange(0,int(std::min(frames,double(std::numeric_limits<int>::max()))));
         setSingleStep(1); setPageStep(fps*5);
         setPosition(position); update();
@@ -47,7 +47,7 @@ public:
     double shownPosition() const { return isSliderDown()?secondsAt(sliderPosition()):position; }
     double secondsAt(int value) const {
         if (value>=maximum()) return duration;
-        if (std::ceil(duration*fps)<=maximum()) return std::min(duration,value/double(fps));
+        if (std::ceil(animationEndFrame(duration,fps))<=maximum()) return std::min(duration,value/double(fps));
         return nearest(duration*(value/double(maximum())));
     }
 protected:
@@ -67,7 +67,7 @@ protected:
         const auto area=QRectF(rect());
         p.fillRect(area,QColor("#1b1e20"));
         const double span=std::max(1,width()-10);
-        const double frames=std::min(duration*fps,std::numeric_limits<double>::max());
+        const double frames=std::min(animationEndFrame(duration,fps),std::numeric_limits<double>::max());
         auto xAt=[&](double frame) { return 5+span*(frames>0?frame/frames:0); };
         const double shown=shownPosition();
         const double head=5+span*(duration>0?shown/duration:0);
@@ -156,7 +156,7 @@ private:
     }
     int indexAt(double seconds) const {
         if (seconds>=duration) return maximum();
-        if (std::ceil(duration*fps)<=maximum()) return int(std::floor(animationFrame(seconds,fps)));
+        if (std::ceil(animationEndFrame(duration,fps))<=maximum()) return int(std::floor(animationFrame(seconds,fps)));
         return int(std::clamp(std::round(seconds/duration*maximum()),0.0,double(maximum())));
     }
     void moveTo(double x) {

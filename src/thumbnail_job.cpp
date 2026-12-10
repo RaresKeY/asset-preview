@@ -1,6 +1,8 @@
 #include "thumbnail_job.h"
 #include "backend_loader.h"
 #include "file_view.h"
+#include "platform_compat.h"
+#include "preview_cache.h"
 #include "theme.h"
 #include <QApplication>
 #include <QDir>
@@ -18,17 +20,17 @@
 #include <clocale>
 #include <cmath>
 #include <csignal>
+#ifndef _WIN32
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 namespace {
 bool privateDirectory(const QString& path) {
-    struct stat status{};
-    return ::lstat(QFile::encodeName(path).constData(),&status)==0 && S_ISDIR(status.st_mode) &&
-        status.st_uid==::geteuid() && !(status.st_mode&0077);
+    return preview::isPrivateDirectory(path);
 }
 QImage videoFrame(const QJsonObject& config,const QDir& directory,QString& error,double& position) {
     const auto ffmpeg=QStandardPaths::findExecutable("ffmpeg"),ffprobe=QStandardPaths::findExecutable("ffprobe");
@@ -42,9 +44,11 @@ QImage videoFrame(const QJsonObject& config,const QDir& directory,QString& error
         "-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm,avi,mpegts,mpeg,mpegvideo,ogg,gif,asf,flv"};
     auto run=[&](const QString& program,const QStringList& arguments,const QString& output,int timeout) {
         QProcess child;child.setStandardOutputFile(output);child.setStandardErrorFile(QProcess::nullDevice());
+#ifndef _WIN32
         child.setChildProcessModifier([owner=::getpid()] {
             if(::prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || ::getppid()!=owner)_exit(126);
         });
+#endif
         child.start(program,arguments);
         if(!child.waitForFinished(timeout)) { child.kill();child.waitForFinished(1000);return false; }
         return child.exitStatus()==QProcess::NormalExit && child.exitCode()==0;
@@ -84,8 +88,7 @@ QString preview::prepareThumbnailJobs(const QString& runtimeDirectory) {
     // reacquiring the lock following an abrupt server exit.
     if (!privateDirectory(runtimeDirectory)) return {};
     const auto root=QDir(runtimeDirectory).filePath("thumbnail-jobs");
-    if (!QFileInfo::exists(root) && ::mkdir(QFile::encodeName(root).constData(),0700)!=0) return {};
-    if (!privateDirectory(root)) return {};
+    if (!preview::ensurePrivateDirectory(root)) return {};
     QDirIterator jobs(root,{"job-*"},QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks);
     const QRegularExpression name("^job-[A-Za-z0-9]{6}$");
     int scanned=0;
@@ -98,12 +101,16 @@ QString preview::prepareThumbnailJobs(const QString& runtimeDirectory) {
 
 int preview::thumbnailJob(int argc,char** argv) {
     // A finite task process, never a service or a visible preview window.
+#ifdef _WIN32
+    ::SetPriorityClass(::GetCurrentProcess(),BELOW_NORMAL_PRIORITY_CLASS);
+#else
     ::setpriority(PRIO_PROCESS,0,19);
 #ifdef SYS_ioprio_set
     ::syscall(SYS_ioprio_set,1,0,3<<13); // idle I/O class
 #endif
     const rlimit cpu{20,25}, core{0,0};
     ::setrlimit(RLIMIT_CPU,&cpu); ::setrlimit(RLIMIT_CORE,&core);
+#endif
     qputenv("QT_QPA_PLATFORM","offscreen");
     for (const auto* name:{"OMP_NUM_THREADS","VTK_SMP_MAX_THREADS","OPENBLAS_NUM_THREADS"}) qputenv(name,"1");
     qputenv("QT_SCALE_FACTOR","1");
@@ -123,7 +130,7 @@ int preview::thumbnailJob(int argc,char** argv) {
         if(kind=="file") { Theme::apply("dark");image=FilePreview::thumbnail(config,error); }
         else if(kind=="video")image=videoFrame(config,directory,error,frameTime);
         else {
-            QLibrary library(QCoreApplication::applicationDirPath()+"/asset-preview-f3d.so");
+            QLibrary library(preview::backendModulePath("f3d"));
             library.setLoadHints(QLibrary::PreventUnloadHint);
             using Factory=QImage (*)(QJsonObject,QString&,QString&);
             const auto factory=reinterpret_cast<Factory>(resolveBackend(library,"asset_preview_model_thumbnail"));
@@ -131,13 +138,20 @@ int preview::thumbnailJob(int argc,char** argv) {
         }
     } catch (const std::exception& failure) { error=QString::fromUtf8(failure.what()); }
     bool saved=false;
-    if (!image.isNull() && image.width()<=256 && image.height()<=160) {
+    const auto bound=kind=="model" && config["selection_thumbnail"].toBool()?
+        preview::PreviewCache::SelectionThumbnailSize:QSize(256,160);
+    if (!image.isNull() && image.width()<=bound.width() && image.height()<=bound.height()) {
         QSaveFile output(directory.filePath("thumbnail.png"));
         saved=output.open(QIODevice::WriteOnly) && image.save(&output,"PNG") && output.commit();
     }
     QSaveFile receipt(directory.filePath("result.json"));
+#ifdef _WIN32
+    const int nice=10;
+#else
+    const int nice=::getpriority(PRIO_PROCESS,0);
+#endif
     const auto data=QJsonDocument(QJsonObject{{"renderer",renderer.left(256)},{"error",error.left(512)},
-        {"nice",::getpriority(PRIO_PROCESS,0)},{"saved",saved},{"kind",kind},{"frame_time",frameTime}}).toJson(QJsonDocument::Compact);
+        {"nice",nice},{"saved",saved},{"kind",kind},{"frame_time",frameTime}}).toJson(QJsonDocument::Compact);
     if (!receipt.open(QIODevice::WriteOnly) || receipt.write(data)!=data.size() || !receipt.commit()) return 2;
     return saved?0:1;
 }

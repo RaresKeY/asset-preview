@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Python syntax
+        run: |
+          python3 -m py_compile bin/asset-preview packaging/*.py tools/*.py
+      - name: Public hygiene check
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          patterns = [
+              ("local home path", re.compile(r"(/home/[a-zA-Z0-9._-]+|/Users/[a-zA-Z0-9._-]+|[A-Za-z]:\\\\Users\\\\[a-zA-Z0-9._-]+)")),
+              ("private tailnet hostname", re.compile(r"\btail[a-f0-9]{4,}\.ts\.net\b", re.I)),
+              ("token prefix", re.compile(r"\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,})\b")),
+              ("private ipv4", re.compile(r"\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d+\.\d+\b")),
+              ("non-noreply email", re.compile(r"\b[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com\b|example\.com\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+          ]
+          files = subprocess.check_output(["git", "ls-files", "-z"]).decode("utf-8").split("\0")
+          failures = []
+          for rel in files:
+              if not rel or rel.endswith((".png", ".jpg", ".jpeg", ".webp", ".mp4", ".wav", ".glb", ".ico")):
+                  continue
+              try:
+                  text = open(rel, "r", encoding="utf-8").read()
+              except UnicodeDecodeError:
+                  continue
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  for label, rx in patterns:
+                      if rx.search(line):
+                          failures.append(f"{rel}:{lineno}: {label}")
+          if failures:
+              print("Public hygiene check failed:", file=sys.stderr)
+              for item in failures[:40]:
+                  print("  " + item, file=sys.stderr)
+              sys.exit(1)
+          print(f"Public hygiene check passed across {len(files)} tracked files.")
+          PY
+
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+    timeout-minutes: 30
+    steps:
+      - name: Install build and runtime dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git cmake ninja pkgconf python \
+            qt6-base qt6-svg qt6-imageformats \
+            f3d vtk assimp mpv ffmpeg md4c
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4
+          cat build/backend-manifest.json
+      - name: Verify backends and offscreen test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ASSET_PREVIEW_TEST_NULL_AUDIO: "1"
+        run: |
+          ./build/asset-preview-server --check-backends
+          for suite in \
+            cache-diagnostics preview-cache audio-waveform \
+            inspection-document inspection-cli inspection-matching inspection-panel \
+            metadata placement texture-preview video-controls project-grid \
+            selection files thumbnail-queue overview-dispatch \
+            codex-origin crash-logging functional projects overview; do
+            echo "=== Running test suite: $suite ==="
+            ./tools/test.sh "$suite"
+          done
+
+  windows-x86_64:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        shell: pwsh
+        run: echo "ASSET_PREVIEW_VERSION=$((Get-Content VERSION -Raw).Trim())" >> $env:GITHUB_ENV
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-imageformats
+            mingw-w64-ucrt-x86_64-f3d
+            mingw-w64-ucrt-x86_64-vtk
+            mingw-w64-ucrt-x86_64-mpv
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-md4c
+            mingw-w64-ucrt-x86_64-python
+      - name: Configure, build, and check backends
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win --parallel 4
+          cat build-win/backend-manifest.json
+          ./build-win/asset-preview-server.exe --check-backends
+      - name: Package portable Windows bundle
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          python3 packaging/bundle-windows.py \
+            --build-dir build-win \
+            --out-dir win-out \
+            --ucrt-root "$(cygpath -m /ucrt64)" \
+            --msys-root "$(cygpath -m /)"
+      - name: Smoke test portable Windows bundle with isolated PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "win-out\release\asset-preview-$env:ASSET_PREVIEW_VERSION-windows-x86_64.zip"
+          $smoke = Join-Path $env:RUNNER_TEMP "smoke-win"
+          if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
+          Expand-Archive -Path $zip -DestinationPath $smoke -Force
+          $bundle = Join-Path $smoke "asset-preview"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:ASSET_PREVIEW_RUNTIME_DIR = Join-Path $env:RUNNER_TEMP "smoke-runtime"
+          $env:ASSET_PREVIEW_STATE_DIR = Join-Path $env:RUNNER_TEMP "smoke-state"
+          & "$bundle\build\asset-preview-server.exe" --check-backends
+          if ($LASTEXITCODE -ne 0) { throw "check-backends failed" }
+          & "$bundle\asset-preview.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "--version failed" }
+          & "$bundle\asset-preview.exe" paths
+          if ($LASTEXITCODE -ne 0) { throw "paths failed" }
+          & "$bundle\asset-preview.exe" start
+          if ($LASTEXITCODE -ne 0) { throw "start failed" }
+          try {
+            & "$bundle\asset-preview.exe" add "$bundle\README.md" --id readme --project smoke
+            if ($LASTEXITCODE -ne 0) { throw "add failed" }
+            & "$bundle\asset-preview.exe" status --json
+            if ($LASTEXITCODE -ne 0) { throw "status failed" }
+            & "$bundle\asset-preview.exe" list --json
+            if ($LASTEXITCODE -ne 0) { throw "list failed" }
+          } finally {
+            & "$bundle\asset-preview.exe" stop
+          }
+      - name: Upload Windows portable build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-preview-windows-x86_64
+          path: |
+            win-out/release/asset-preview-*-windows-x86_64.zip
+            win-out/release/SHA256SUMS.windows
+          retention-days: 14

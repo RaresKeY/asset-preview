@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <algorithm>
@@ -13,6 +14,259 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+namespace {
+constexpr qint64 LogLimit = 1024 * 1024;
+constexpr size_t ContextLimit = 16 * 1024;
+constexpr int MessageCount = 32, MessageLimit = 1024;
+constexpr char Marker[] = "session.running.json";
+QString stateDirectory;
+HANDLE logHandle = INVALID_HANDLE_VALUE;
+QtMessageHandler previousMessageHandler = nullptr;
+std::terminate_handler previousTerminateHandler = nullptr;
+LPTOP_LEVEL_EXCEPTION_FILTER previousExceptionFilter = nullptr;
+bool handlersInstalled = false;
+std::atomic<bool> ownsSession{false};
+std::atomic<bool> reportSaved{false};
+std::atomic_flag buffersBusy = ATOMIC_FLAG_INIT, reporting = ATOMIC_FLAG_INIT;
+char messages[MessageCount][MessageLimit], contextBytes[ContextLimit];
+size_t messageSizes[MessageCount]{}, contextSize = 0;
+unsigned messageIndex = 0, messageTotal = 0;
+QJsonObject currentContext;
+bool contextPending = true;
+QByteArray sessionInfo;
+char buildInfo[8192]; size_t buildInfoSize = 0;
+
+bool writeAll(HANDLE handle, const char* bytes, size_t count) {
+    while (count) {
+        DWORD chunk = count > 65536 ? 65536 : DWORD(count);
+        DWORD written = 0;
+        if (!::WriteFile(handle, bytes, chunk, &written, nullptr) || !written) return false;
+        bytes += written; count -= written;
+    }
+    return true;
+}
+template<size_t N> void literal(const char (&text)[N]) { writeAll(logHandle, text, N - 1); }
+
+struct Text {
+    char bytes[2048]; size_t size = 0;
+    void text(const char* s) { while (*s && size < sizeof(bytes)) bytes[size++] = *s++; }
+    void number(uint64_t n, unsigned base = 10, unsigned width = 0) {
+        char digits[32]; unsigned count = 0;
+        do { digits[count++] = "0123456789abcdef"[n % base]; n /= base; } while (n);
+        while (count < width) digits[count++] = '0';
+        while (count && size < sizeof(bytes)) bytes[size++] = digits[--count];
+    }
+    void signedNumber(int n) { if (n < 0) text("-"); number(n < 0 ? uint64_t(-int64_t(n)) : uint64_t(n)); }
+    void hex(uintptr_t n) { text("0x"); number(n, 16); }
+    void flush() { writeAll(logHandle, bytes, size); size = 0; }
+};
+
+void utcTimestamp(Text& text) {
+    SYSTEMTIME st{}; ::GetSystemTime(&st);
+    text.number(st.wYear); text.text("-"); text.number(st.wMonth, 10, 2); text.text("-"); text.number(st.wDay, 10, 2);
+    text.text("T"); text.number(st.wHour, 10, 2); text.text(":"); text.number(st.wMinute, 10, 2);
+    text.text(":"); text.number(st.wSecond, 10, 2); text.text("."); text.number(st.wMilliseconds, 10, 3); text.text("Z");
+}
+
+void rotateWinLog() {
+    if (logHandle == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size{};
+    if (!::GetFileSizeEx(logHandle, &size) || size.QuadPart <= LogLimit - 192 * 1024) return;
+    ::CloseHandle(logHandle); logHandle = INVALID_HANDLE_VALUE;
+    const auto mainPath = (stateDirectory + "/crash.log").toStdWString();
+    const auto backupPath = (stateDirectory + "/crash.log.1").toStdWString();
+    ::MoveFileExW(mainPath.c_str(), backupPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+    logHandle = ::CreateFileW(mainPath.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+bool reportWin(const char* event, DWORD exceptionCode = 0, EXCEPTION_POINTERS* ep = nullptr, int exitCode = 0,
+               const char* prior = nullptr, size_t priorSize = 0) {
+    if (logHandle == INVALID_HANDLE_VALUE || reporting.test_and_set()) return false;
+    reportSaved = false;
+    rotateWinLog();
+    if (logHandle == INVALID_HANDLE_VALUE) { reporting.clear(); return false; }
+    Text text; text.text("\n=== Asset Preview crash ===\ntime_utc="); utcTimestamp(text);
+    text.text("\npid="); text.number(::GetCurrentProcessId()); text.text(" tid="); text.number(::GetCurrentThreadId());
+    text.text("\nevent="); text.text(event); text.text("\n");
+    if (exceptionCode) {
+        text.text("exception="); text.hex(exceptionCode);
+        if (ep && ep->ExceptionRecord) { text.text(" address="); text.hex(uintptr_t(ep->ExceptionRecord->ExceptionAddress)); }
+        text.text("\n");
+    }
+    if (exitCode) { text.text("exit_code="); text.signedNumber(exitCode); text.text("\n"); }
+    text.flush();
+    writeAll(logHandle, buildInfo, buildInfoSize);
+    if (prior) { literal("previous_session="); writeAll(logHandle, prior, priorSize); literal("\nSignal/cause unavailable: the previous process could not report its exit.\n"); }
+    const bool acquired = !buffersBusy.test_and_set();
+    if (acquired) {
+        literal("preview_context="); writeAll(logHandle, contextBytes, contextSize);
+        literal("\nrecent_qt_diagnostics (RAM only until failure):\n");
+        const auto count = std::min(messageTotal, unsigned(MessageCount));
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned slot = (messageIndex + MessageCount - count + i) % MessageCount;
+            writeAll(logHandle, messages[slot], messageSizes[slot]);
+        }
+    } else literal("preview_context/recent_diagnostics unavailable: interrupted during capture\n");
+    if (ep && ep->ContextRecord) {
+        Text regs;
+#if defined(_M_X64) || defined(__x86_64__)
+        regs.text("instruction_pointer="); regs.hex(uintptr_t(ep->ContextRecord->Rip));
+        regs.text(" stack_pointer="); regs.hex(uintptr_t(ep->ContextRecord->Rsp)); regs.text("\n");
+#endif
+        regs.flush();
+    }
+    literal("=== End crash ===\n");
+    const bool flushed = ::FlushFileBuffers(logHandle) != 0;
+    reportSaved = flushed;
+    if (flushed && ownsSession) {
+        const auto markerPath = (stateDirectory + "/" + Marker).toStdWString();
+        ::DeleteFileW(markerPath.c_str());
+    }
+    if (acquired) buffersBusy.clear();
+    reporting.clear();
+    return flushed;
+}
+
+LONG WINAPI unhandledException(EXCEPTION_POINTERS* ep) {
+    const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+    reportWin("unhandled_exception", code, ep);
+    if (previousExceptionFilter) return previousExceptionFilter(ep);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void qtMessageWin(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+    const char* severity = type == QtDebugMsg ? "debug" : type == QtInfoMsg ? "info" : type == QtWarningMsg ? "warning" : type == QtCriticalMsg ? "critical" : "fatal";
+    const auto bytes = (QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs) + " " + severity + " " + qFormatLogMessage(type, context, message)).toUtf8().left(MessageLimit - 2) + '\n';
+    if (!buffersBusy.test_and_set()) {
+        std::memcpy(messages[messageIndex], bytes.constData(), size_t(bytes.size()));
+        messageSizes[messageIndex] = size_t(bytes.size()); messageIndex = (messageIndex + 1) % MessageCount;
+        if (messageTotal < MessageCount) ++messageTotal;
+        buffersBusy.clear();
+    }
+    HANDLE err = ::GetStdHandle(STD_ERROR_HANDLE);
+    if (err && err != INVALID_HANDLE_VALUE) writeAll(err, bytes.constData(), size_t(bytes.size()));
+}
+
+void terminateExceptionWin() {
+    try {
+        if (const auto exception = std::current_exception()) std::rethrow_exception(exception);
+        qCritical("C++ std::terminate without an active exception");
+    } catch (const std::exception& exception) {
+        qCritical("Uncaught C++ exception: %s", exception.what());
+    } catch (...) { qCritical("Uncaught C++ exception of unknown type"); }
+    reportWin("std_terminate");
+    std::abort();
+}
+
+QJsonObject registryContextWin(const QString& statePath) {
+    QFile file(statePath + "/previews.json");
+    if (!file.open(QIODevice::ReadOnly) || file.size() > preview::MaxRegistryBytes) return {};
+    const auto registry = QJsonDocument::fromJson(file.readAll()).object();
+    auto ids = registry["comparison"].toArray(); ids.append(registry["selected"]);
+    QJsonArray previews;
+    for (const auto& entry : registry["entries"].toArray()) {
+        const auto row = entry.toObject();
+        if (ids.contains(row["id"])) previews.append(QJsonObject{{"id",row["id"]},{"path",row["path"]},{"kind",row["kind"]},{"settings",row["settings"]}});
+    }
+    return {{"selected",registry["selected"]},{"comparison",registry["comparison"]},{"layout",registry["layout"]},{"previews",previews}};
+}
+}
+
+namespace preview {
+QString CrashLog::stateArgument(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        const QString argument = QString::fromLocal8Bit(argv[i]);
+        if (argument == "--state" && i + 1 < argc) return QString::fromLocal8Bit(argv[i + 1]);
+        if (argument.startsWith("--state=")) return argument.mid(8);
+    }
+    return {};
+}
+CrashLog::CrashLog(const QString& statePath) {
+    if (statePath.isEmpty()) return;
+    if (!QDir().mkpath(statePath)) return;
+    stateDirectory = statePath;
+    const auto path = (statePath + "/crash.log").toStdWString();
+    logHandle = ::CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (logHandle == INVALID_HANDLE_VALUE) return;
+    wchar_t exeBuf[4096]{};
+    const DWORD exeLen = ::GetModuleFileNameW(nullptr, exeBuf, 4095);
+    const QString exePath = QString::fromWCharArray(exeBuf, int(exeLen));
+    const QFileInfo binInfo(exePath);
+    sessionInfo = "executable=" + exePath.toUtf8()
+        + "\nversion=" ASSET_PREVIEW_VERSION "\nbackend_abi=" ASSET_PREVIEW_BACKEND_ABI
+        + "\nbinary_size=" + QByteArray::number(binInfo.size())
+        + " binary_mtime=" + QByteArray::number(binInfo.lastModified().toSecsSinceEpoch()) + '\n';
+    buildInfoSize = std::min(size_t(sessionInfo.size()), sizeof(buildInfo));
+    std::memcpy(buildInfo, sessionInfo.constData(), buildInfoSize);
+    CrashLog::context(registryContextWin(statePath));
+    previousExceptionFilter = ::SetUnhandledExceptionFilter(unhandledException);
+    previousMessageHandler = qInstallMessageHandler(qtMessageWin);
+    previousTerminateHandler = std::set_terminate(terminateExceptionWin);
+    handlersInstalled = true;
+}
+CrashLog::~CrashLog() {
+    if (exitCode && logHandle != INVALID_HANDLE_VALUE) reportWin("nonzero_exit", 0, nullptr, exitCode);
+    if (session && (!exitCode || reportSaved)) QFile::remove(stateDirectory + "/" + Marker);
+    if (handlersInstalled) {
+        qInstallMessageHandler(previousMessageHandler);
+        std::set_terminate(previousTerminateHandler);
+        ::SetUnhandledExceptionFilter(previousExceptionFilter);
+        handlersInstalled = false;
+    }
+    if (logHandle != INVALID_HANDLE_VALUE) { ::CloseHandle(logHandle); logHandle = INVALID_HANDLE_VALUE; }
+}
+void CrashLog::context(const QJsonObject& state) {
+    if (logHandle == INVALID_HANDLE_VALUE) return;
+    for (auto it = state.begin(); it != state.end(); ++it) {
+        if (currentContext.value(it.key()) == it.value()) continue;
+        currentContext[it.key()] = it.value();
+        contextPending = true;
+    }
+    if (!contextPending) return;
+    const auto bytes = QJsonDocument(currentContext).toJson(QJsonDocument::Compact).left(ContextLimit);
+    if (!buffersBusy.test_and_set()) {
+        std::memcpy(contextBytes, bytes.constData(), size_t(bytes.size())); contextSize = size_t(bytes.size());
+        contextPending = false;
+        buffersBusy.clear();
+    }
+}
+bool CrashLog::beginSession(QString& error) {
+    if (logHandle == INVALID_HANDLE_VALUE) { error = "Cannot open a private crash.log in the state directory"; return false; }
+    const QString markerPath = stateDirectory + "/" + Marker;
+    QFile prev(markerPath);
+    if (prev.exists() && prev.open(QIODevice::ReadOnly)) {
+        const auto prior = prev.read(4096);
+        prev.close();
+        if (!prior.isEmpty() && !reportWin("unclean_exit", 0, nullptr, 0, prior.constData(), size_t(prior.size()))) {
+            error = "Cannot persist the previous unclean-exit report"; return false;
+        }
+        QFile::remove(markerPath);
+    }
+    QFile marker(markerPath);
+    if (!marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) { error = "Cannot create the crash recovery session marker"; return false; }
+    const auto data = QJsonDocument(QJsonObject{{"pid", qint64(::GetCurrentProcessId())},
+        {"started_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {"build", QString::fromUtf8(sessionInfo)}}).toJson(QJsonDocument::Compact);
+    if (marker.write(data) != data.size() || !marker.flush()) {
+        marker.close(); QFile::remove(markerPath); error = "Cannot write the crash recovery session marker"; return false;
+    }
+    session = true; ownsSession = true;
+    return true;
+}
+}
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -327,3 +581,4 @@ bool CrashLog::beginSession(QString& error) {
     return true;
 }
 }
+#endif

@@ -2,12 +2,13 @@
 #include <QWidget>
 #include <QJsonObject>
 #include <QPointer>
+class AgyChannels;
 class QLabel;
 class QVBoxLayout;
 class CodexPanel final : public QWidget {
     Q_OBJECT
 public:
-    explicit CodexPanel(QWidget* parent=nullptr);
+    explicit CodexPanel(AgyChannels& channels,QWidget* parent=nullptr);
     ~CodexPanel() override;
     bool attach(const QJsonObject& origin);
     void detach();
@@ -16,6 +17,7 @@ public:
     bool ownsFocus() const;
 private:
     void terminalExited(QObject* terminal);
+    AgyChannels& channels;
     QLabel* status;
     QVBoxLayout* layout;
     QPointer<QObject> part;
@@ -26,5 +28,6 @@ private:
     struct Session { QPointer<QObject> part; QObject* identity; QPointer<QWidget> widget; QJsonObject origin; bool exited; };
     QList<Session> retained;
 };
-// Registration validates syntax; attachment also checks the live socket owner.
-QString validateCodexOrigin(const QJsonValue& value);
+// A registration contains at most one provider origin. Legacy Codex objects keep their wire shape.
+QString validateAgentOrigin(const QJsonObject& registration);
+QJsonObject agentOrigin(const QJsonObject& registration);

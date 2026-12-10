@@ -8,6 +8,8 @@
 #include "triangle_counts.h"
 #include "texture_preview.h"
 #include "material_sample.h"
+#include "platform_compat.h"
+#include "preview_cache.h"
 #include <QFileInfo>
 #include <QCoreApplication>
 #include <QImageReader>
@@ -47,8 +49,9 @@ void loadTrellisReader(const QString& source,const QString& mode) {
 #ifdef ASSET_PREVIEW_F3D4
     static bool ready=false;
     if(!ready) {
-        const QStringList candidates{QCoreApplication::applicationDirPath()+"/libf3d-plugin-trellispost.so",
-            QDir::homePath()+"/.local/lib/f3d/libf3d-plugin-trellispost.so"};
+        const auto suffix=QLatin1String(preview::ModuleSuffix);
+        const QStringList candidates{QCoreApplication::applicationDirPath()+"/libf3d-plugin-trellispost"+suffix,
+            QDir::homePath()+"/.local/lib/f3d/libf3d-plugin-trellispost"+suffix};
         QString failure;
         for(const auto& candidate:candidates) if(QFileInfo(candidate).isFile()) {
             try {f3d::engine::loadPlugin(candidate.toStdString());ready=true;break;}
@@ -207,6 +210,7 @@ void ModelScene::cleanup() {
     animationTick.stop(); animationClock.invalidate();
     pendingOrbit.reset(); pendingPan.reset();
     prepare();
+    textureBindings={};
     engine.reset();
     if(gpu)gpu->context->doneCurrent();
 }
@@ -328,7 +332,7 @@ bool ModelScene::seek(double seconds,QString& error) {
     } catch (const std::exception& exception) { error=QString::fromUtf8(exception.what()); return false; }
     restartAnimationClock(); update(); notifyPlayback(); return true;
 }
-void ModelScene::applyOptions(f3d::engine& e) {
+void ModelScene::applyOptions(f3d::engine& e,bool importAuthoredTextures) {
     auto& opt = e.getOptions();
     const auto s = config["settings"].toObject();
     opt.render.background.color = s["background"].toString() == "light"
@@ -347,8 +351,8 @@ void ModelScene::applyOptions(f3d::engine& e) {
     opt.scene.camera.orthographic = s["orthographic"].toBool();
     opt.scene.up_direction = s["up_axis"].toString("y") == "z"
         ? f3d::direction_t{0,0,1} : f3d::direction_t{0,1,0};
-    // Authored properties are restored by a scene reload when a display mode
-    // changes: F3D overrides mutate its imported actor properties.
+    // Clay affects other authored properties, so changing it still needs a
+    // fresh import. Texture bindings can be restored independently.
     opt.model = f3d::options{}.model;
 #ifdef ASSET_PREVIEW_F3D4
     if(isOVoxel(config["path"].toString())) {
@@ -372,7 +376,7 @@ void ModelScene::applyOptions(f3d::engine& e) {
         opt.model.material.roughness = maps["orm"].toString().isEmpty() ? s["roughness"].toDouble(0.5) : 1.0;
         opt.model.material.metallic = maps["orm"].toString().isEmpty() ? s["metallic"].toDouble(0.0) : 1.0;
     }
-    if (!s["textures"].toBool(true) || !s["materials"].toBool(true)) {
+    if ((!s["textures"].toBool(true) && !importAuthoredTextures) || !s["materials"].toBool(true)) {
         // A present, empty path explicitly clears a texture in F3D 3.5. An
         // unset optional retains the authored texture instead.
         opt.model.color.texture = std::filesystem::path{};
@@ -391,6 +395,7 @@ void ModelScene::applyOptions(f3d::engine& e) {
     }
 }
 bool ModelScene::load(QString& error,bool retainAnimation) {
+    inPlaceTextureToggle=false;
     flushCamera();
     if (!QFileInfo::exists(config["path"].toString())) { error = "Waiting for file"; return false; }
     if (!QFileInfo(config["path"].toString()).isFile()) { error="Waiting for a regular model file"; return false; }
@@ -401,6 +406,7 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
         const auto release=qScopeGuard([this] { if(gpu)gpu->context->doneCurrent(); });
         QJsonObject timing;
         preview::resetGltfImportMetrics();
+        preview::prepareGltfAnimation(config["settings"].toObject()["animation_smooth_holds"].toBool());
         const auto edgeMode=config["settings"].toObject()["edge_topology"].toString("source");
         preview::prepareTopologyImport(edgeMode);
         const auto topologySuffix=QFileInfo(config["path"].toString()).suffix().toLower();
@@ -427,8 +433,9 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
 #endif
             return std::make_unique<f3d::engine>(f3d::engine::create(true));
         };
+        const auto resetImportRenderer=qScopeGuard([] { preview::ModelTextureBindings::takeImported(); });
         auto next = makeEngine();
-        applyOptions(*next);
+        applyOptions(*next,true);
         phase("engine_options_ms");
         std::optional<qint64> nextTriangles;
         const auto displaySettings=config["settings"].toObject();
@@ -475,7 +482,8 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
                     // Failed cache imports cannot replace the last good view
                     // or prevent the ordinary source loader from recovering.
                     next=makeEngine();
-                    applyOptions(*next); next->getScene().add(path);
+                    preview::ModelTextureBindings::takeImported();
+                    applyOptions(*next,true); next->getScene().add(path);
                     previewMetrics["status"]="original"; previewMetrics["reason"]="Preview import failed; loaded original";
                 }
             }
@@ -484,7 +492,18 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
             if (!thumbnailOnly) nextTriangles=triangleMetadata.count(source,sourceBefore);
             phase("metadata_ms");
         }
-        auto nextAnimation=prepareAnimation(*next,retainAnimation?animation.position:0);
+        const double initial=config.take("_animation_start").toDouble();
+        auto nextAnimation=prepareAnimation(*next,retainAnimation?animation.position:initial);
+        auto nextBindings=preview::ModelTextureBindings::takeImported();
+        // A preview-quality scene first opened with textures off imported the
+        // original. Its first enable still needs to prepare the chosen quality.
+        const bool textures=displaySettings["textures"].toBool(true);
+        const bool canToggle=!thumbnailOnly && nextBindings.available() && displaySettings["materials"].toBool(true) &&
+            (textures || config["kind"]=="material" || previewMetrics["requested"]!="preview");
+        if (!textures && displaySettings["materials"].toBool(true)) {
+            if (canToggle) nextBindings.remember();
+            applyOptions(*next);
+        }
         phase("animation_ms");
         auto& window = next->getWindow();
         const auto saved=resetCameraFrame?QJsonObject{}:(engine?cameraState():config["camera"].toObject());
@@ -502,7 +521,9 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
         window.setSize(std::max(1, int(width()*devicePixelRatioF())), std::max(1, int(height()*devicePixelRatioF())));
         window.getCamera().resetToBounds();
         defaultCamera=window.getCamera().getState();
+        textureBindings=std::move(nextBindings);
         engine = std::move(next);
+        inPlaceTextureToggle=canToggle;
         pendingOrbit.reset(); pendingPan.reset();
         animation=std::move(nextAnimation); restartAnimationClock();
         if (!saved.isEmpty()) restoreCamera(saved);
@@ -528,6 +549,7 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
 }
 bool ModelScene::reload(const QJsonObject& cfg, QString& error) {
     pendingLoadNotice=false;
+    inPlaceTextureToggle=false;
     resetCameraFrame=preview::frameChanged(config["settings"].toObject(),cfg["settings"].toObject());
     config = cfg;
     try { loadModelPlugins(); }
@@ -543,29 +565,35 @@ void ModelScene::settings(const QJsonObject& cfg) {
         (engine && !animation.clips.isEmpty() && std::clamp(next["animation"].toInt(),0,int(animation.clips.size())-1)!=animation.index);
     // The installed glTF importer disables old clips without resetting their
     // unkeyed transforms. A fresh candidate restores the authored rest state.
-    const bool reloadScene = clipChanged || resetCameraFrame || next["shape"] != old["shape"] || next["up_axis"] != old["up_axis"] ||
+    const bool holdChanged=old["animation_smooth_holds"].toBool()!=next["animation_smooth_holds"].toBool();
+    const bool texturesChanged=next["textures"].toBool(true)!=old["textures"].toBool(true);
+    const bool reloadScene = holdChanged || clipChanged || resetCameraFrame || next["shape"] != old["shape"] || next["up_axis"] != old["up_axis"] ||
         next["materials"].toBool(true) != old["materials"].toBool(true) ||
-        next["textures"].toBool(true) != old["textures"].toBool(true) ||
+        (texturesChanged && !inPlaceTextureToggle) ||
         next["texture_quality"].toString("original") != old["texture_quality"].toString("original") ||
         next["ovoxel_mode"].toString("surface") != old["ovoxel_mode"].toString("surface") ||
         next["edge_topology"].toString("source") != old["edge_topology"].toString("source");
     if (engine) { prepare(); advanceAnimation(); }
     config = cfg;
     auto oldRendering=old, nextRendering=next;
-    for (const auto* key:{"triangles","paused","loop","animation","animation_speed","animation_stepped","animation_fps"}) {
+    for (const auto* key:{"triangles","paused","loop","animation","animation_speed","animation_stepped","animation_fps","animation_smooth_holds"}) {
         oldRendering.remove(key); nextRendering.remove(key);
     }
     const bool transportChanged=old["paused"]!=next["paused"] || old["loop"]!=next["loop"] ||
         old["animation"]!=next["animation"] || old["animation_speed"]!=next["animation_speed"] ||
         old["animation_stepped"]!=next["animation_stepped"] || old["animation_fps"]!=next["animation_fps"] ||
         (animation.eof && !next["paused"].toBool(true));
-    if (oldRendering==nextRendering && !transportChanged && !clipChanged) return;
+    if (oldRendering==nextRendering && !transportChanged && !clipChanged && !holdChanged) return;
     if (engine) {
         if (reloadScene) {
             QString error; const bool ok=load(error,!clipChanged);
             if(ok)pendingLoadNotice=true; else if(loaded)loaded(false,error);
         }
         else {
+            if (texturesChanged) {
+                if (next["textures"].toBool(true)) textureBindings.restore();
+                else textureBindings.remember();
+            }
             if (oldRendering!=nextRendering) applyOptions(*engine);
             if (transportChanged) {
                 const bool reset=old["animation"]!=next["animation"] || (animation.eof && !next["paused"].toBool(true));
@@ -663,7 +691,12 @@ QJsonObject ModelScene::metrics() const {
     result["triangles"]=engine && triangles ? QJsonValue(*triangles) : QJsonValue(QJsonValue::Null);
     if(config["kind"]=="material")result["material_model"]=publishedMaterialModel;
     if (engine) {
-        result["texture_preview"]=texturePreviewMetrics;
+        auto texturePreview=texturePreviewMetrics;
+        if (!config["settings"].toObject()["textures"].toBool(true) &&
+            inPlaceTextureToggle && texturePreview["requested"]=="preview" && config["kind"]=="model")
+            texturePreview=QJsonObject{{"requested","preview"},{"status","original"},{"reason","Textures are disabled"}};
+        result["texture_preview"]=texturePreview;
+        result["in_place_texture_toggle"]=inPlaceTextureToggle;
         result["load_timing"]=loadTiming;
         result["gltf_import"]=gltfImport;
         result["topology"]=topologyMetrics;
@@ -756,7 +789,11 @@ void ModelScene::paintGL() {
         if(fourView())renderViews(pixelSize(),[this](int,QRect){engine->getWindow().render();});
         else engine->getWindow().render();
         using GetString=const unsigned char* (*)(unsigned int);
+#ifdef _WIN32
+        static const auto getString=reinterpret_cast<GetString>(QLibrary::resolve("opengl32","glGetString"));
+#else
         static const auto getString=reinterpret_cast<GetString>(QLibrary::resolve("libGL.so.1","glGetString"));
+#endif
         const auto* name=getString?getString(0x1F01):nullptr;
         renderer=name?QString::fromUtf8(reinterpret_cast<const char*>(name)):QString("unknown");
     }
@@ -905,12 +942,17 @@ QImage ModelScene::captureOffscreen() {
 QImage ModelScene::thumbnail(QJsonObject config,QString& error,QString& renderer) {
     loadModelPlugins();
     auto settings=config["settings"].toObject(); settings["paused"]=true; config["settings"]=settings;
-    ModelScene model(std::move(config)); model.thumbnailOnly=true; model.viewport({256,160},1);
+    const auto size=config["selection_thumbnail"].toBool()?preview::PreviewCache::SelectionThumbnailSize:QSize(256,160);
+    ModelScene model(std::move(config)); model.thumbnailOnly=true; model.viewport(size,1);
     if (!model.load(error)) return {};
     model.flushCamera();
     const auto frame=model.engine->getWindow().renderToImage();
     using GetString=const unsigned char* (*)(unsigned int);
+#ifdef _WIN32
+    const auto getString=reinterpret_cast<GetString>(QLibrary::resolve("opengl32","glGetString"));
+#else
     const auto getString=reinterpret_cast<GetString>(QLibrary::resolve("libGL.so.1","glGetString"));
+#endif
     const auto* name=getString?getString(0x1F01):nullptr;
     renderer=name?QString::fromUtf8(reinterpret_cast<const char*>(name)):QString("unknown");
     const auto png=frame.saveBuffer();

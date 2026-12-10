@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from integration import audio, client, eventually, memory, png, png_pixel, row, video
-from inspection_fixture import PARTS, write_fixture
+from inspection_fixture import PARTS, textured_skin_bytes, write_fixture
 from inspection_integration import capture_pixels, png_rgb
 
 
@@ -54,9 +54,13 @@ class WaylandIntegration(unittest.TestCase):
         self.assertNotIn('/platforms/libqxcb.so', maps)
 
     def stop(self):
+        # The socket closes before Qt finishes writing window settings.
+        owned = next((process for process in client._SPAWNED if process.pid == getattr(self, 'pid', None)), None)
         if client.running():
             client.rpc({'method': 'quit'})
             eventually(lambda: not client.running())
+        if owned:
+            owned.wait(timeout=10)
         for name in ('crash.log', 'crash.log.1'):
             path = self.root / 'state' / name
             if path.exists():
@@ -105,7 +109,7 @@ class WaylandIntegration(unittest.TestCase):
             'display_removed': 'DISPLAY' not in os.environ, 'memory': memory(self.pid), **fields,
         }, indent=2) + '\n')
 
-    def test_comparison_picker(self):
+    def compositor_keys(self):
         # Inject only into the outer X server of tools/wayland-session.py's
         # private headless compositor. The application remains Wayland-only.
         self.assertTrue(self.outer_display)
@@ -120,6 +124,32 @@ class WaylandIntegration(unittest.TestCase):
         def key(name,pressed):xt.XTestFakeKeyEvent(display,x.XKeysymToKeycode(display,x.XStringToKeysym(name.encode())),pressed,0)
         def press(name):
             key(name,1);key(name,0);x.XFlush(display);time.sleep(.05)
+        return key,press
+
+    def test_copy_original_file(self):
+        from urllib.parse import unquote, urlsplit
+        image=self.root/'résultat #50%.png';png(image)
+        clip=self.root/'clip 1.mp4';video(clip,duration=1)
+        model=self.root/'mesh.glb';write_fixture(model)
+        sources={'image':image,'video':clip,'model':model}
+        client.rpc({'method':'layout','layout':'overview'})
+        for name,path in sources.items():self.add(name,path)
+        client.rpc({'method':'show'})
+        key,press=self.compositor_keys()
+        for name,path in sources.items():
+            client.rpc({'method':'select','id':name})
+            key('Alt_L',1);press('f');key('Alt_L',0)
+            eventually(lambda:client.rpc({'method':'list'})['options_open'])
+            press('y')
+            eventually(lambda:not client.rpc({'method':'list'})['options_open'])
+            for mime in ('text/uri-list','application/x-kde4-urilist'):
+                data=subprocess.check_output(['wl-paste','--no-newline','--type',mime],timeout=5)
+                uri=urlsplit(data.decode().strip())
+                self.assertEqual((uri.scheme,unquote(uri.path),uri.fragment),('file',str(path),''))
+            self.assertEqual(client.rpc({'method':'list'})['active'],0)
+
+    def test_comparison_picker(self):
+        key,press=self.compositor_keys()
         def picker():return client.rpc({'method':'list'})['presentation']['comparison_picker']
         def open_picker():
             key('Alt_L',1);press('v');key('Alt_L',0);x.XFlush(display);time.sleep(.15);press('c')
@@ -267,6 +297,13 @@ class WaylandIntegration(unittest.TestCase):
         self.compositor_capture('model', 'parts-native')
         before = self.capture('model', 'parts')
         loads = row('model')['metrics']['loads']
+        camera = inspect()['camera']
+        inspect('display', display={'explosion': 1})
+        exploded = self.compositor_capture('model', 'exploded-native')
+        self.assertGreater(sum(a != b for a, b in zip(before, exploded)), 100)
+        self.assertEqual(inspect()['camera'], camera)
+        inspect('display', display={'explosion': 0})
+        self.assertEqual(self.capture('model', 'reassembled'), before)
         inspect('cut', axis='x', position=0, keep='positive', enabled=True)
         after = self.capture('model', 'cuts')
         self.compositor_capture('model', 'cuts-native')
@@ -274,7 +311,37 @@ class WaylandIntegration(unittest.TestCase):
         self.assertEqual(row('model')['metrics']['loads'], loads)
         client.rpc({'method': 'hide'})
         self.assertFalse(inspect()['loaded'])
-        self.receipt(renderer=renderer, checks=['part inventory', 'inspection pixels', 'cut pixels', 'no reimport', 'hidden unload'])
+        self.receipt(renderer=renderer, checks=['part inventory', 'inspection pixels', 'explosion and reassembly',
+                                                'cut pixels', 'no reimport', 'hidden unload'])
+
+    def test_animated_cut_overlays_stack_above_native_view(self):
+        model = self.root / 'skinned.glb'
+        model.write_bytes(textured_skin_bytes())
+        self.add('skin', model)
+        def inspect(action='state', **fields):
+            return client.rpc(dict(method='inspect', id='skin', action=action, **fields))
+        inspect('open', review=str(self.root / 'review.json'))
+        client.rpc({'method': 'show'})
+        eventually(lambda: inspect().get('loaded'), timeout=30)
+        client.rpc({'method': 'seek', 'id': 'skin', 'seconds': 1.125})
+        inspect('cut', axis='z', position=0, keep='negative')
+        inspect('select', target=inspect('parts')['items'][0]['id'])
+        def overlays():
+            value = row('skin')['overlays']
+            return value if all(value.get(key, {}).get('visible') for key in ('part_maps', 'animation')) else None
+        state = eventually(overlays)
+        self.assertTrue(state['part_maps']['pictures'][0]['image'])
+        self.assertGreater(inspect()['sections']['triangles'], 0)
+        self.compositor_capture('skin', 'animated-cut')
+        _, _, native = png_rgb(self.output / 'animated-cut-compositor.png')
+        _, _, reference = png_rgb(self.output / 'animated-cut-texture.png')
+        for name in ('animation', 'part_maps'):
+            x, y, w, h = (state[name][field] for field in ('x', 'y', 'width', 'height'))
+            columns = slice((x+4)*3, (x+w-4)*3)
+            agrees = sum(abs(a-b) <= 3 for scan in range(y+4, y+h-4)
+                         for a, b in zip(native[scan][columns], reference[scan][columns]))
+            self.assertGreater(agrees / ((w-8)*(h-8)*3), .9, f'Compositor did not draw {name} above the model')
+        self.receipt(renderer=self.hardware('skin'), checks=['skin animation', 'filled cut', 'UV picture', 'playback transport'])
 
     def test_overview_stays_raster_after_native_layouts(self):
         model = self.root / 'model.glb'

@@ -2,6 +2,7 @@
 #include <QDir>
 #include "file_document.h"
 #include "inspection/paths.h"
+#include "platform_compat.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFile>
@@ -12,7 +13,9 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 
 namespace Selection {
 namespace {
@@ -40,10 +43,16 @@ bool safeOutput(const QString& path, const Document& doc, QString& error) {
         preview::inspection::pathIdentity(path)==preview::inspection::pathIdentity(doc.path)) {
         error="Decisions need a separate absolute file path"; return false;
     }
+#ifdef _WIN32
+    if ((QFileInfo::exists(path) || QFileInfo(path).isSymLink()) && !preview::isPrivateRegularFile(path)) {
+        error="Decisions must be a regular file, without symlinks or hard links"; return false;
+    }
+#else
     struct stat info{};
     if (::lstat(QFile::encodeName(path).constData(),&info)==0 && (!S_ISREG(info.st_mode) || info.st_nlink!=1)) {
         error="Decisions must be a regular file, without symlinks or hard links"; return false;
     }
+#endif
     if (!QFileInfo(QFileInfo(path).absolutePath()).isDir()) { error="Decisions directory does not exist"; return false; }
     return true;
 }
@@ -71,6 +80,10 @@ bool load(const QString& path, Document& output, QString& error) {
     if (!presentation.isUndefined() && presentation!="list" && presentation!="variant-rows") {
         error="Selection presentation must be list or variant-rows"; return false;
     }
+    const auto imageSize=root.value("image_size");
+    if (!imageSize.isUndefined() && imageSize!="compact" && imageSize!="large") {
+        error="Selection image size must be compact or large"; return false;
+    }
     QJsonArray sections;
     if (root.contains("items")) {
         if (!root["items"].isArray()) { error="Selection items must be an array"; return false; }
@@ -83,6 +96,7 @@ bool load(const QString& path, Document& output, QString& error) {
     Document doc; doc.id=root["id"].toString(); doc.title=root["title"].toString();
     doc.markdown=root["markdown"].toString(); doc.path=path; doc.digest=hash(root);
     doc.variantRows=presentation=="variant-rows";
+    doc.largeImages=imageSize=="large";
     QSet<QString> ids,sectionIds;
     for (const auto& s:sections) {
         if (!s.isObject()) { error="Each section must be an object"; return false; }

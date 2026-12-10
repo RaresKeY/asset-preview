@@ -1,5 +1,6 @@
 #include "viewer.h"
 #include "backend_loader.h"
+#include "platform_compat.h"
 #include "preview_cache.h"
 #include <QFileInfo>
 #include <QImageReader>
@@ -235,7 +236,7 @@ void ImageView::mouseMoveEvent(QMouseEvent* e) {
 void ImageView::mouseDoubleClickEvent(QMouseEvent*) { fit(); }
 
 ModelHandle createMedia(QJsonObject config, QWidget* parent, LoadedCallback loaded, SettingsCallback changed) {
-    static QLibrary library(QCoreApplication::applicationDirPath()+"/asset-preview-mpv.so");
+    static QLibrary library(preview::backendModulePath("mpv"));
     library.setLoadHints(QLibrary::PreventUnloadHint);
     using Factory = ModelHandle (*)(QJsonObject, QWidget*, LoadedCallback, SettingsCallback);
     auto factory=reinterpret_cast<Factory>(preview::resolveBackend(library,config["kind"]=="audio"?"asset_preview_create_audio":"asset_preview_create_video"));
@@ -244,7 +245,7 @@ ModelHandle createMedia(QJsonObject config, QWidget* parent, LoadedCallback load
 
 ModelHandle createInspection(QJsonObject config, QWidget* parent, LoadedCallback loaded, InspectionCallback changed, InspectionEventCallback event) {
     if (!ASSET_PREVIEW_HAS_INSPECTION) throw std::runtime_error("Component inspection was disabled in this build");
-    static QLibrary library(QCoreApplication::applicationDirPath()+"/asset-preview-inspection.so");
+    static QLibrary library(preview::backendModulePath("inspection"));
     library.setLoadHints(QLibrary::PreventUnloadHint);
     using Factory = ModelHandle (*)(QJsonObject, QWidget*, LoadedCallback, InspectionCallback, InspectionEventCallback);
     auto factory=reinterpret_cast<Factory>(preview::resolveBackend(library,"asset_preview_create_inspection"));

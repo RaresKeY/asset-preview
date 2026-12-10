@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QLabel>
@@ -26,17 +27,36 @@
 
 class SelectionImage final : public QWidget {
 public:
-    SelectionImage(QString path, QWidget* parent):QWidget(parent),path(std::move(path)) {
-        setObjectName("selectionImage");
-        setAccessibleName("Reference image");
-        setFixedHeight(172);
+    SelectionImage(QString path, bool model, bool large, QWidget* parent)
+        :QWidget(parent),path(std::move(path)),model(model),large(large) {
+        setObjectName(model?"selectionModelThumbnail":"selectionImage");
+        setAccessibleName(model?"3D model thumbnail":"Reference image");
+        setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        setFixedHeight(model?160:172);
     }
     bool ready() const { return !image.isNull(); }
+    bool visibleModel() const { return model && inViewport; }
+    const QString& source() const { return path; }
+    void setPresentation(bool value,int availableHeight,int cardWidth) {
+        const int height=large
+            ? std::clamp(value?availableHeight*3/5:cardWidth*3/4,220,
+                         std::clamp(availableHeight*3/5,220,600))
+            : value?std::clamp(availableHeight/2,172,440):model?160:172;
+        if (expanded==value && minimumHeight()==height) return;
+        expanded=value;
+        setFixedHeight(height);
+        update();
+    }
+    void setThumbnail(const QImage& next) {
+        if (!inViewport || image.cacheKey()==next.cacheKey()) return;
+        image=next;
+        update();
+    }
     void setInViewport(bool inside) {
         if (inside==inViewport) return;
         inViewport=inside;
         image={};
-        if (inside) {
+        if (inside && !model) {
             const QFileInfo file(path);
             if (file.isFile() && file.size()<=8*1024*1024) {
                 const auto format=file.suffix().toLower().toLatin1();
@@ -44,8 +64,9 @@ public:
                 reader.setAutoTransform(true);
                 const auto size=reader.size();
                 if (size.isValid() && qint64(size.width())*size.height()<=16*1024*1024) {
-                    if (size.width()>560 || size.height()>344)
-                        reader.setScaledSize(size.scaled(560,344,Qt::KeepAspectRatio));
+                    const QSize limit=large?QSize(1400,1000):QSize(560,344);
+                    if (size.width()>limit.width() || size.height()>limit.height())
+                        reader.setScaledSize(size.scaled(limit,Qt::KeepAspectRatio));
                     image=reader.read();
                 }
             }
@@ -56,17 +77,20 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         if (image.isNull()) {
-            painter.drawText(rect(),Qt::AlignLeft|Qt::AlignVCenter,"Image unavailable");
+            painter.drawText(rect(),Qt::AlignCenter,model?"3D model":"Image unavailable");
             return;
         }
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        const auto size=image.size().scaled(QSize(std::min(280,width()),height()),Qt::KeepAspectRatio);
-        painter.drawImage(QRect(QPoint(0,(height()-size.height())/2),size),image);
+        const bool centered=large || expanded;
+        const int available=centered?width():std::min(model?256:280,width());
+        const auto size=image.size().scaled(QSize(available,height()),Qt::KeepAspectRatio);
+        const int x=centered?(width()-size.width())/2:0;
+        painter.drawImage(QRect(QPoint(x,(height()-size.height())/2),size),image);
     }
 private:
     QString path;
     QImage image;
-    bool inViewport=false;
+    bool model,large,inViewport=false,expanded=false;
 };
 
 namespace {
@@ -203,7 +227,8 @@ bool SelectionView::reload(const QJsonObject& config,QString& error) {
     scroll->verticalScrollBar()->setValue(y); return true;
 }
 void SelectionView::rebuild() {
-    rows.clear(); sections.clear();
+    rows.clear(); sections.clear(); modelDemand.clear();
+    if (modelDemandChanged) modelDemandChanged();
     while (auto* child=contents->takeAt(0)) { delete child->widget(); delete child; }
     auto* parent=scroll->widget();
     if (!document.markdown.isEmpty()) {
@@ -258,7 +283,6 @@ void SelectionView::rebuild() {
         }
         Row row; row.strip=strip; row.widget=new QWidget(strip?strip->widget():parent);
         row.widget->setObjectName(strip?"selectionVariant":"selectionRow"); row.widget->setProperty("optionId",item.id);
-        if (strip) row.widget->setFixedWidth(274);
         auto* line=new QBoxLayout(strip?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight,row.widget);
         line->setContentsMargins(strip?10:18,strip?8:14,strip?10:14,strip?8:14); line->setSpacing(strip?8:0);
         auto* textArea=new QWidget(row.widget); textArea->setMinimumWidth(60); auto* textBox=new QVBoxLayout(textArea);
@@ -269,9 +293,19 @@ void SelectionView::rebuild() {
             auto* advice=label(item.recommendation,textArea); advice->setObjectName("selectionAdvice"); textBox->addWidget(advice);
         }
         const auto imagePath=item.image.isEmpty() && Selection::isImagePath(item.asset)?item.asset:item.image;
-        if (!imagePath.isEmpty()) {
-            row.image=new SelectionImage(imagePath,textArea);
-            textBox->addWidget(row.image);
+        const bool hasModel=!item.asset.isEmpty() && !Selection::isImagePath(item.asset);
+        if (hasModel || !imagePath.isEmpty()) {
+            auto* previews=new QHBoxLayout;
+            previews->setSpacing(8);
+            if (hasModel && (!document.largeImages || imagePath.isEmpty())) {
+                row.model=new SelectionImage(item.asset,true,document.largeImages,textArea);
+                previews->addWidget(row.model,1);
+            }
+            if (!imagePath.isEmpty()) {
+                row.image=new SelectionImage(imagePath,false,document.largeImages,textArea);
+                previews->addWidget(row.image,1);
+            }
+            textBox->addLayout(previews);
         }
         if (!imagePath.isEmpty() || !item.asset.isEmpty()) {
             auto* links=new QHBoxLayout;
@@ -284,7 +318,7 @@ void SelectionView::rebuild() {
                 });
                 links->addWidget(button);
             };
-            if (!imagePath.isEmpty()) addPreview(imagePath,"Image","selection-open-image");
+            if (!imagePath.isEmpty()) addPreview(imagePath,document.largeImages?"Zoom image":"Image","selection-open-image");
             if (!item.asset.isEmpty() && item.asset!=imagePath)
                 addPreview(item.asset,Selection::isImagePath(item.asset)?"Asset image":"3D model","selection-open-asset");
             links->addStretch(); textBox->addLayout(links);
@@ -299,7 +333,9 @@ void SelectionView::rebuild() {
         row.accept=new DecisionButton(true,actions); row.deny=new DecisionButton(false,actions);
         row.accept->setObjectName("accept-"+item.id); row.deny->setObjectName("deny-"+item.id);
         row.accept->setAccessibleName("Accept: "+item.title); row.deny->setAccessibleName("Deny: "+item.title);
-        pair->addWidget(row.accept); pair->addWidget(row.deny); pair->addStretch(); box->addLayout(pair);
+        pair->addWidget(row.accept); pair->addWidget(row.deny);
+        if (!strip) pair->addStretch();
+        box->addLayout(pair);
         auto* status=new QVBoxLayout;
         status->setSpacing(3);
         row.state=label("Undecided",actions); row.state->setAlignment(Qt::AlignCenter); status->addWidget(row.state);
@@ -371,6 +407,7 @@ void SelectionView::refresh() {
         rows[i].widget->setVisible(show); if (show) visibleSections.insert(document.items[i].section);
     }
     for (auto* section:sections) section->setVisible(visibleSections.contains(section->property("sectionId").toString()));
+    resizePreviews();
     previous->setVisible(single); next->setVisible(single); position->setVisible(single);
     previous->setEnabled(current>0); next->setEnabled(current+1<visible.size());
     position->setText(QString("%1 / %2").arg(visible.isEmpty()?0:current+1).arg(visible.size()));
@@ -380,17 +417,53 @@ void SelectionView::refresh() {
     empty->setText(document.items.isEmpty()?"No options in this selection":"No options match this filter"); empty->setVisible(visible.isEmpty());
     imageRefresh->start(0);
 }
+void SelectionView::resizePreviews() {
+    QHash<QScrollArea*,int> visibleCounts;
+    for (const auto& row:rows) if (!row.widget->isHidden()) ++visibleCounts[row.strip];
+    for (auto it=visibleCounts.cbegin();it!=visibleCounts.cend();++it)
+        if (it.key()) it.key()->widget()->layout()->setAlignment(it.value()==1?Qt::Alignment{}:Qt::AlignLeft);
+    for (const auto& row:rows) {
+        const bool expanded=visibleCounts.value(row.strip)==1;
+        int cardWidth=scroll->viewport()->width();
+        if (row.strip) {
+            cardWidth=274;
+            if (document.largeImages) {
+                const int stripWidth=std::max(1,scroll->viewport()->width()-36);
+                const int columns=std::clamp(stripWidth/400,1,std::min(3,std::max(1,visibleCounts.value(row.strip))));
+                cardWidth=std::min(620,stripWidth/columns);
+            }
+            row.widget->setMinimumWidth(expanded?0:cardWidth);
+            row.widget->setMaximumWidth(expanded?QWIDGETSIZE_MAX:cardWidth);
+            row.widget->setSizePolicy(expanded?QSizePolicy::Expanding:QSizePolicy::Fixed,QSizePolicy::Preferred);
+        }
+        for (auto* preview:{row.image,row.model}) if (preview)
+            preview->setPresentation(expanded,scroll->viewport()->height(),cardWidth);
+    }
+}
 void SelectionView::refreshImages() {
     auto* viewport=scroll->viewport();
-    for (const auto& row:rows) if (row.image) {
-        const QRect bounds(row.image->mapTo(viewport,QPoint()),row.image->size());
+    QStringList paths;
+    for (const auto& row:rows) {
         auto visible=viewport->rect();
         if (row.strip) {
             auto* horizontal=row.strip->viewport();
             visible=visible.intersected(QRect(horizontal->mapTo(viewport,QPoint()),horizontal->size()));
         }
-        row.image->setInViewport(row.image->isVisible() && visible.intersects(bounds));
+        for (auto* preview:{row.image,row.model}) if (preview) {
+            const QRect bounds(preview->mapTo(viewport,QPoint()),preview->size());
+            preview->setInViewport(preview->isVisible() && visible.intersects(bounds));
+            if (preview->visibleModel()) paths.append(preview->source());
+        }
     }
+    paths.removeDuplicates();
+    if (modelDemand!=paths) {
+        modelDemand=std::move(paths);
+        if (modelDemandChanged) modelDemandChanged();
+    }
+}
+void SelectionView::setModelThumbnail(const QString& path,const QImage& image) {
+    for (const auto& row:rows)
+        if (row.model && row.model->source()==path) row.model->setThumbnail(image);
 }
 void SelectionView::theme() {
     if (changingTheme) return;
@@ -409,8 +482,9 @@ void SelectionView::theme() {
         "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal {width:0;} QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal {background:transparent;}")
         .arg(dark?"#222222":"#fafafa",border,muted,dark?"#edbe7a":"#845313",dark?"#737373":"#8e8e8e"));
 }
-void SelectionView::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); imageRefresh->start(0); }
+void SelectionView::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); resizePreviews(); imageRefresh->start(0); }
 void SelectionView::showEvent(QShowEvent* e) { QWidget::showEvent(e); imageRefresh->start(0); }
+void SelectionView::hideEvent(QHideEvent* e) { QWidget::hideEvent(e); imageRefresh->start(0); }
 void SelectionView::changeEvent(QEvent* e) { QWidget::changeEvent(e); if (e->type()==QEvent::PaletteChange) theme(); }
 void SelectionView::fit() { scroll->verticalScrollBar()->setValue(0); }
 QJsonObject SelectionView::metrics() const {
@@ -419,12 +493,17 @@ QJsonObject SelectionView::metrics() const {
         const auto value=Selection::decision(results,item); accepted+=value=="accepted"; denied+=value=="denied";
         choices.append(QJsonObject{{"id",item.id},{"decision",value},{"digest",item.digest}});
     }
-    int images=0,ready=0,assets=0;
-    for (const auto& row:rows) if (row.image) { ++images; ready+=row.image->ready(); }
+    int images=0,ready=0,assets=0,models=0,modelsReady=0;
+    for (const auto& row:rows) {
+        if (row.image) { ++images; ready+=row.image->ready(); }
+        if (row.model) { ++models; modelsReady+=row.model->ready(); }
+    }
     for (const auto& item:document.items) assets+=!item.asset.isEmpty();
     return {{"loads",loads},{"selection_id",document.id},{"selection_title",document.title},{"selection_mode",mode->currentIndex()==1?"single":"batch"},
         {"selection_presentation",document.variantRows?"variant-rows":"list"},
+        {"selection_image_size",document.largeImages?"large":"compact"},
         {"selection_images",images},{"selection_images_ready",ready},{"selection_assets",assets},
+        {"selection_models",models},{"selection_models_visible",modelDemand.size()},{"selection_models_ready",modelsReady},
         {"selection_total",document.items.size()},{"selection_accepted",accepted},{"selection_denied",denied},{"selection_pending",document.items.size()-accepted-denied},
         {"selection_decisions",choices},{"selection_result_path",resultPath},{"selection_writable",writable},{"selection_error",resultError}};
 }

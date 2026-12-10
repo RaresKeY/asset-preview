@@ -1,5 +1,6 @@
 #include "preview_cache.h"
 #include "cache_diagnostics.h"
+#include "platform_compat.h"
 #include <QBuffer>
 #include <QDataStream>
 #include <QDateTime>
@@ -16,15 +17,10 @@
 #include <algorithm>
 #include <cmath>
 #include <list>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace preview {
 namespace {
-bool regular(const QString& path) {
-    struct stat s{};
-    return ::lstat(QFile::encodeName(path).constData(),&s)==0 && S_ISREG(s.st_mode) && s.st_uid==::geteuid() && s.st_nlink==1;
-}
+bool regular(const QString& path) { return isPrivateRegularFile(path); }
 QByteArray readFile(const QString& path,qint64 maximum) {
     if (!regular(path)) return {};
     QFile f(path); if (!f.open(QIODevice::ReadOnly) || f.size()>maximum) return {};
@@ -54,9 +50,8 @@ bool lowMemory() {
 bool reserveTexturePartition(CacheDiagnostics* diagnostics=nullptr) {
     QElapsedTimer timer; timer.start();
     const auto root=QDir::cleanPath(qEnvironmentVariable("ASSET_PREVIEW_TEXTURE_CACHE",QStandardPaths::writableLocation(QStandardPaths::CacheLocation)+"/texture-previews-v1"));
-    struct stat s{};
-    if (::lstat(QFile::encodeName(root).constData(),&s)!=0) return true;
-    if (!S_ISDIR(s.st_mode) || s.st_uid!=::geteuid() || (s.st_mode&0077) ||
+    if (!QFileInfo::exists(root) && !QFileInfo(root).isSymLink()) return true;
+    if (!isPrivateDirectory(root) ||
         readFile(QDir(root).filePath(".asset-preview-textures"),128)!="Asset Preview texture derivatives v1\n") return false;
     QLockFile lock(QDir(root).filePath("cache.lock")); lock.setStaleLockTime(0);
     if (!lock.tryLock(0)) return false;
@@ -97,12 +92,7 @@ struct PreviewCache::Impl {
         if (prepared) return true;
         root=QDir::cleanPath(qEnvironmentVariable("ASSET_PREVIEW_SMALL_CACHE",QStandardPaths::writableLocation(QStandardPaths::CacheLocation)+"/small-previews-v1"));
         if (!QFileInfo(root).isAbsolute()) return false;
-        struct stat s{};
-        if (::lstat(QFile::encodeName(root).constData(),&s)!=0) {
-            if (!QDir().mkpath(QFileInfo(root).absolutePath()) || ::mkdir(QFile::encodeName(root).constData(),0700)!=0) return false;
-            if (::lstat(QFile::encodeName(root).constData(),&s)!=0) return false;
-        }
-        if (!S_ISDIR(s.st_mode) || s.st_uid!=::geteuid() || (s.st_mode&0077)) return false;
+        if (!ensurePrivateDirectory(root)) return false;
         const auto marker=QDir(root).filePath(".asset-preview-small");
         const QByteArray contents="Asset Preview small derivatives v1\n";
         if (readFile(marker,128)!=contents && (!QDir(root).isEmpty() || !publish(marker,contents))) return false;
@@ -260,7 +250,7 @@ void PreviewCache::put(const QString& key,CachedPayload payload) {
     }
     d->insert(key,std::move(payload),false);
 }
-QImage PreviewCache::thumbnail(const QString& key) {
+QImage PreviewCache::thumbnail(const QString& key,QSize bound) {
     auto i=d->find(key);
     if (i!=d->items.end() && i->thumbnail) {
         d->diagnostics.record("ram","hit",key,i->payload.bytes(),"thumbnail");
@@ -270,9 +260,9 @@ QImage PreviewCache::thumbnail(const QString& key) {
     d->diagnostics.record("ram","miss",key,0,"thumbnail");
     const auto data=d->read(key); if (data.size()<12 || !data.startsWith("IMG1")) return {};
     QDataStream stream(data.mid(4,8)); qint32 w=0,h=0; stream>>w>>h;
-    if (w<1 || h<1 || w>256 || h>160 || data.size()!=12+w*h*4) return {};
+    if (w<1 || h<1 || w>SelectionThumbnailSize.width() || h>SelectionThumbnailSize.height() || data.size()!=12+w*h*4) return {};
     auto image=QImage(reinterpret_cast<const uchar*>(data.constData()+12),w,h,w*4,QImage::Format_RGBA8888).copy();
-    if(w>ThumbnailWidth || h>ThumbnailHeight)image=image.scaled(ThumbnailWidth,ThumbnailHeight,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+    if(w>bound.width() || h>bound.height())image=image.scaled(bound,Qt::KeepAspectRatio,Qt::SmoothTransformation);
     if (!lowMemory()) d->insert(key,{image,{},{}},true);
     else d->diagnostics.record("ram","reject",key,image.sizeInBytes(),"memory_pressure");
     return image;
@@ -281,10 +271,10 @@ QImage PreviewCache::peekThumbnail(const QString& key) const {
     const auto i=d->find(key);
     return i!=d->items.end() && i->thumbnail?i->payload.image:QImage{};
 }
-void PreviewCache::putThumbnail(const QString& key,QImage image) {
+void PreviewCache::putThumbnail(const QString& key,QImage image,QSize bound) {
     if (key.isEmpty() || image.isNull()) return;
-    if (image.width()>ThumbnailWidth || image.height()>ThumbnailHeight)
-        image=image.scaled(ThumbnailWidth,ThumbnailHeight,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+    if (image.width()>bound.width() || image.height()>bound.height())
+        image=image.scaled(bound,Qt::KeepAspectRatio,Qt::SmoothTransformation);
     if (image.format()!=QImage::Format_RGBA8888)
         image=image.convertToFormat(QImage::Format_RGBA8888);
     QByteArray data="IMG1"; QDataStream stream(&data,QIODevice::Append); stream<<qint32(image.width())<<qint32(image.height());

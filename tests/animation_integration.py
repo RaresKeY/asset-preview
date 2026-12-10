@@ -9,7 +9,7 @@ import time
 import unittest
 
 import integration as f
-from animation_fixture import write_animation
+from animation_fixture import animation_bytes, write_animation
 
 
 def rpc(request):
@@ -43,11 +43,11 @@ class AnimationIntegration(unittest.TestCase):
             "settings":{"animation":1,"animation_speed":.5,"paused":True,"loop":False,"animation_stepped":True,"animation_fps":12}}})
         self.assertEqual(f.row("animation")["kind"],"model")
         for patch in ({"animation":-1},{"animation":1.5},{"animation":256},{"animation":True},
-                      {"animation_speed":0},{"animation_speed":5},{"animation_speed":"fast"},
+                      {"animation_speed":0},{"animation_speed":17},{"animation_speed":"fast"},{"animation_smooth_holds":1},
                       {"animation_fps":0},{"animation_fps":121},{"animation_fps":12.5},{"animation_fps":True},{"animation_stepped":1}):
             with self.subTest(patch=patch),self.assertRaises(RuntimeError):
                 rpc({"method":"settings","id":"animation","settings":patch})
-        rpc({"method":"settings","id":"animation","settings":{"animation":2,"paused":False,"animation_speed":2}})
+        rpc({"method":"settings","id":"animation","settings":{"animation":2,"paused":False,"animation_speed":.001,"animation_smooth_holds":True}})
         self.assertEqual(f.row("animation")["settings"]["animation"],2)
         preferences=rpc({"method":"list"})["preferences"].get("3d",{})
         self.assertFalse(set(preferences)&{"animation","animation_speed","animation_stepped","animation_fps","paused","loop"})
@@ -55,7 +55,7 @@ class AnimationIntegration(unittest.TestCase):
             with self.assertRaises(RuntimeError):rpc({"method":"defaults","group":"3d","settings":patch})
         with self.assertRaises(RuntimeError):rpc({"method":"seek","id":"animation","seconds":1})
         rpc({"method":"quit"});f.eventually(lambda:not f.client.running());f.client.start()
-        self.assertEqual(f.row("animation")["settings"]["animation_speed"],2)
+        self.assertEqual(f.row("animation")["settings"]["animation_speed"],.001)
         self.assertTrue(f.row("animation")["settings"]["animation_stepped"])
         self.assertEqual(f.row("animation")["settings"]["animation_fps"],12)
 
@@ -103,6 +103,34 @@ class AnimationIntegration(unittest.TestCase):
                 time.sleep(.7)
                 self.assertEqual(f.row(kind)["metrics"]["renders"],renders)
                 self.assertLessEqual(f.ticks(self.pid)-cpu,3)
+
+    @unittest.skipUnless(f.GPU,"GPU pose comparison for glTF hold interpolation")
+    def test_interpolate_glTF_holds_at_fractional_time(self):
+        path=self.root/"hold.glb"
+        path.write_bytes(animation_bytes("node",interpolation="STEP"))
+        rpc({"method":"add","entry":{"id":"hold","path":str(path),"settings":{"paused":True,"animation_speed":.001}}})
+        self.show(); f.eventually(lambda:f.row("hold").get("metrics",{}).get("loads",0)==1,timeout=25)
+        origin=1.125
+        rpc({"method":"seek","id":"hold","seconds":origin})
+        self.assertAlmostEqual(f.row("hold")["metrics"]["sample_position"],origin)
+        def pixels(name):
+            capture=self.root/(name+".png")
+            rpc({"method":"capture","id":"hold","path":str(capture)})
+            area=f.row("hold")["viewport"]
+            crop=f"crop={area['width']}:{area['height']-180}:{area['x']}:{area['y']+80}"
+            return subprocess.check_output(["ffmpeg","-nostdin","-loglevel","error","-i",str(capture),
+                "-vf",crop,"-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","-threads","1","pipe:1"])
+        held=pixels("held")
+        rpc({"method":"settings","id":"hold","settings":{"animation_smooth_holds":True}})
+        f.eventually(lambda:f.row("hold")["metrics"]["loads"]==2,timeout=25)
+        self.assertAlmostEqual(f.row("hold")["metrics"]["sample_position"],origin)
+        smooth=pixels("smooth")
+        self.assertGreater(sum(abs(a-b)>5 for a,b in zip(held,smooth)),1000)
+        rpc({"method":"seek","id":"hold","seconds":0})
+        self.assertEqual(pixels("start"),held)
+        rpc({"method":"settings","id":"hold","settings":{"paused":False}})
+        f.eventually(lambda:f.row("hold")["metrics"]["position"] > .0002)
+        self.assertLess(f.row("hold")["metrics"]["position"],.02)
 
     @unittest.skipUnless(f.GPU,"Native animated-model transport and visible-only frames")
     def test_03_playback_native_controls_and_lifecycle(self):

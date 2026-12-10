@@ -13,6 +13,7 @@ The harness never connects to the user's usual runtime directory.
 """
 from __future__ import annotations
 
+from collections import Counter
 import contextlib
 import ctypes
 import hashlib
@@ -21,6 +22,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import socket
@@ -33,7 +35,7 @@ import time
 import unittest
 import zlib
 
-from inspection_fixture import PARTS, fixture_bytes, write_fixture
+from inspection_fixture import PARTS, encode_glb, fixture_bytes, fixture_document, textured_skin_bytes, write_fixture
 from integration import XInput, png
 
 
@@ -829,7 +831,11 @@ class InspectionIntegration(unittest.TestCase):
         self.assert_inspection_module_absent()
         renderer = self.row()["metrics"]["renderer"]
         self.assertFalse(any(word in renderer.lower() for word in ("llvmpipe", "softpipe", "software", "unknown")), renderer)
+        initial = self.row()["metrics"]["camera"]
         self.rpc({"method": "camera_view", "id": "model", "view": "right"})
+        # Ordinary preview publishes camera commands from the rendering worker.
+        eventually(lambda: math.dist(self.row()["metrics"]["camera"]["position"], initial["position"]) > .1,
+                   description="ordinary preview published its right camera")
         before = self.row()["metrics"]["camera"]
         self.inspect("open", review=str(self.review))
         eventually(lambda: self.inspect().get("loaded"), timeout=30, description="ordinary to inspection transition")
@@ -1073,6 +1079,9 @@ class InspectionIntegration(unittest.TestCase):
         colors = [part['display_color'] for part in parts.values()]
         self.assertEqual(len(set(colors)), len(parts))
         self.rpc({'method': 'camera_view', 'id': 'model', 'view': 'front'})
+        self.assertTrue(self.inspect()['display']['part_colors'])
+        default_colors = self.capture('display-default-colors.png')
+        self.inspect('display', display={'part_colors': False})
         baseline = self.capture('display-materials.png')
         self.inspect('select', target=parts[2]['id'])
         selected = self.capture('display-selected.png')
@@ -1086,6 +1095,7 @@ class InspectionIntegration(unittest.TestCase):
         colored = self.capture('display-part-colors.png')
         self.assertGreater(sum(a != b for a, b in zip(baseline, colored)), 200)
         self.inspect('display', display={'explosion': .55})
+        self.assertEqual(colored, default_colors)
         exploded = self.capture('display-exploded.png')
         self.assertGreater(sum(a != b for a, b in zip(colored, exploded)), 200)
         self.assertEqual(self.inspect()['camera'], camera)
@@ -1104,6 +1114,70 @@ class InspectionIntegration(unittest.TestCase):
         for display in ({'explosion': -1}, {'explosion': 2.1}, {'part_colors': 'yes'}, {'cap_cuts': 1}, {'unknown': True}):
             with self.assertRaises(RuntimeError):
                 self.inspect('display', display=display)
+
+    @unittest.skipUnless(GPU, GPU_REASON)
+    def test_explosion_separates_overlapping_part_silhouettes(self):
+        document, binary = fixture_document()
+        document['scenes'][0]['nodes'] = list(range(4))
+        document['nodes'] = [{'name': 'Instrument housing', 'mesh': 0, 'scale': [1, 1.35, .28]}]
+        document['nodes'] += [dict(name=f'Indicator {i}', mesh=0, translation=[x,0,0], scale=[.14,.58,.22])
+                              for i,x in enumerate((.15,.19,.23))]
+        data = encode_glb(document, binary)
+        self.model.write_bytes(data); self.sha = hashlib.sha256(data).hexdigest()
+        state = self.open_inspection()
+        self.inspect('apply', view={**state, 'orthographic': True,
+            'camera': {'position': [0,0,6], 'focal': [0,0,0], 'up': [0,1,0], 'angle': 30, 'parallel_span': 3}})
+        assembled = self.capture('assembled-instrument.png')
+        camera = self.inspect()['camera']
+        self.inspect('display', display={'explosion': 1})
+        self.capture('exploded-instrument.png')
+        self.assertEqual(self.inspect()['camera'], camera)
+
+        # Isolated captures reveal projected overlap even when one part hides another.
+        viewport = self.row()['viewport']
+        occupied = set()
+        overlap = 0
+        for part in self.inspect('parts')['items']:
+            self.inspect('isolate', target=part['id'])
+            path = self.root / f'isolated-{part["node_index"]}.png'
+            self.rpc({'method': 'capture', 'path': str(path)})
+            pixels = capture_pixels(path, viewport)
+            silhouette = {i for i, pixel in enumerate(pixels) if pixel != pixels[0]}
+            self.assertGreater(len(silhouette), 60)
+            overlap += len(occupied & silhouette)
+            occupied.update(silhouette)
+        self.inspect('restore', all=True)
+        self.assertLess(overlap, 8, 'Explode must separate the overlapping silhouettes')
+        self.inspect('display', display={'explosion': 0})
+        self.assertEqual(self.capture('reassembled-instrument.png'), assembled)
+        self.assertEqual(self.row()['metrics']['loads'], 1)
+
+    @unittest.skipUnless(GPU, GPU_REASON)
+    def test_part_colors_separate_small_details_from_large_surfaces(self):
+        document, binary = fixture_document()
+        document['scenes'][0]['nodes'] = list(range(14))
+        document['nodes'] = [dict(name=f'Part {i}', mesh=0, translation=[3.0*i, 0, 0]) for i in range(14)]
+        document['nodes'][0].update(name='Housing')
+        # With the former index-based hue sequence, nodes 0 and 9 had neighboring hues.
+        document['nodes'][9].update(name='Surface detail', translation=[0, 0, .56], scale=[.25, .6, .08])
+        data = encode_glb(document, binary)
+        self.model.write_bytes(data); self.sha = hashlib.sha256(data).hexdigest()
+        state = self.open_inspection()
+        self.inspect('apply', view={**state, 'orthographic': True,
+            'camera': {'position': [0,0,6], 'focal': [0,0,0], 'up': [0,1,0], 'angle': 30, 'parallel_span': 3}})
+        swatches = {part['node_index']: bytes.fromhex(part['display_color'][1:]) for part in self.inspect('parts')['items']}
+        self.assertGreater(math.dist(swatches[0], swatches[9]), 85)
+
+        self.capture('housing-and-surface-detail.png')
+        _, _, rows = png_rgb(self.root / 'housing-and-surface-detail.png')
+        view = self.row()['viewport']
+        y = view['y'] + view['height']//2
+        def surface_at(fraction):
+            x = view['x'] + view['width']//2 + round(fraction*view['height'])
+            return rows[y][x*3:x*3+3]
+        housing, detail = surface_at(-.15), surface_at(0)
+        self.assertGreater(math.dist(housing, detail), 65)
+        self.assertLess(max(*housing, *detail), 230)
 
     @unittest.skipUnless(GPU, GPU_REASON)
     def test_closed_sections_fill_and_caps_are_source_selectable(self):
@@ -1138,10 +1212,199 @@ class InspectionIntegration(unittest.TestCase):
         self.assertEqual(self.row()['metrics']['cap_triangles'], 0)
         self.inspect('show', target=port)
         self.assertGreater(self.row()['metrics']['cap_triangles'], 0, self.inspect())
+        # The Z plane still crosses the port. An outlying X plane can
+        # discard its entire face, then admit it again without clipping it.
+        self.inspect('select', target='')
+        self.inspect('cut', axis='x', position=0, keep='positive')
+        self.assertEqual(self.row()['metrics']['cap_triangles'], 0)
+        self.assertFalse(self.inspect('pick', x=viewport['width']/2, y=viewport['height']/2)['selected'])
+        self.inspect('cut', axis='x', position=0, keep='negative')
+        self.assertEqual(self.capture('section-admitted.png'), filled)
+
+    @unittest.skipUnless(GPU, GPU_REASON)
+    def test_skinned_textured_cut_and_multiple_part_pictures(self):
+        data = textured_skin_bytes()
+        self.model.write_bytes(data); self.sha = hashlib.sha256(data).hexdigest()
+        state = self.open_inspection()
+        self.assertEqual(self.row()['metrics']['animations'], ['Shift'])
+        self.assertEqual(state['part_count'], 1)
+        target = self.inspect('parts')['items'][0]['id']
+        self.inspect('apply', view={**state, 'orthographic': True,
+            'camera': {'position': [.35,0,5], 'focal': [.35,0,0], 'up': [0,1,0], 'angle': 30, 'parallel_span': 2.8}})
+        self.inspect('display', display={'part_colors': False})
+        textured = self.capture('skinned-textured.png')
+        self.rpc({'method': 'settings', 'id': 'model', 'settings': {'textures': False}})
+        self.assertGreater(sum(a != b for a,b in zip(textured,self.capture('skinned-untextured.png'))), 300)
+        self.rpc({'method': 'settings', 'id': 'model', 'settings': {'textures': True}})
+        self.inspect('cut', axis='z', position=0, keep='negative')
+        before = self.capture('skinned-cut-start.png')
+        self.assertGreater(self.inspect()['sections']['triangles'], 0)
+        self.rpc({'method': 'seek', 'id': 'model', 'seconds': 1.125})
+        self.assertAlmostEqual(self.row()['metrics']['sample_position'], 1.125)
+        after = self.capture('skinned-cut-moved.png')
+        self.assertGreater(sum(a != b for a,b in zip(before, after)), 500)
+        viewport = self.row()['viewport']
+        x, y = viewport['width']*.50, viewport['height']*.50
+        pick = self.inspect('pick', x=x, y=y)
+        self.assertEqual(pick['selected'], target)
+        self.assertNotIn('anchor', pick['selection'])
+        details = pick['part_details']
+        self.assertEqual(details['triangles'], 12)
+        self.assertEqual(details['uv_sets'], 1)
+        self.assertEqual([page['label'] for page in details['images']], ['UV 0', 'Base color', 'Roughness', 'Metallic', 'Emissive'])
+        self.assertEqual(details['images'][1]['width'], 16)
+        def pictures():
+            return self.row()['overlays'].get('part_maps', {})
+        eventually(lambda: pictures().get('visible'))
+        self.assertEqual(pictures()['pictures'][0]['label'], 'UV 0')
+        inputs = XInput(self.rpc)
+        self.addCleanup(inputs.close)
+        def hit(control):
+            inputs.click(control['x'] + control['width']//2, control['y'] + control['height']//2)
+        hit(pictures()['add'])
+        eventually(lambda: len(pictures()['pictures']) == 2)
+        hit(pictures()['pictures'][1]['next'])
+        eventually(lambda: pictures()['pictures'][1]['label'] == 'Roughness')
+        self.assertEqual(pictures()['pictures'][0]['label'], 'UV 0')
+        self.assertTrue(all(tile['image'] for tile in pictures()['pictures']))
+        self.capture('skinned-cut-uv-and-roughness.png')
+        compact = pictures()
+        grip = compact['resize']
+        x_grip, y_grip = grip['x'] + grip['width']//2, grip['y'] + grip['height']//2
+        camera = self.inspect()['camera']
+        inputs.drag(x_grip, y_grip, dx=-132, dy=-94)
+        expanded = eventually(lambda: pictures() if pictures()['height'] >= compact['height']+90 else None,
+                              description='native drag to enlarge UV and map pictures')
+        self.assertGreater(expanded['width'], compact['width']+120)
+        self.assertEqual(expanded['x']+expanded['width'], compact['x']+compact['width'])
+        self.assertEqual(expanded['y']+expanded['height'], compact['y']+compact['height'])
+        self.assertEqual(self.inspect()['camera'], camera)
+        self.assertEqual(self.inspect()['selected'], target)
+        self.assertEqual([tile['label'] for tile in expanded['pictures']], ['UV 0', 'Roughness'])
+        self.assertTrue(all(tile['image'] for tile in expanded['pictures']))
+        self.rpc({'method': 'capture', 'path': str(self.root / 'skinned-cut-enlarged-pictures.png')})
+
+        grip = expanded['resize']
+        inputs.drag(grip['x'] + grip['width']//2, grip['y'] + grip['height']//2, dx=32, dy=27)
+        shrunk = eventually(lambda: pictures() if pictures()['height']==expanded['height']-27 else None,
+                            description='native drag to shrink UV and map pictures')
+        self.assertEqual(shrunk['width'], expanded['width']-32)
+        inputs.x.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint]
+        original = self.rpc({'method': 'list'})['presentation']
+        inputs.x.XResizeWindow(inputs.display, inputs.window, 680, 480); inputs.x.XFlush(inputs.display)
+        fitted = eventually(lambda: pictures() if pictures()['width'] < shrunk['width'] and pictures()['visible'] else None,
+                            description='pictures fit in a narrower viewport')
+        view = self.row()['viewport']
+        self.assertGreaterEqual(fitted['x'], view['x'])
+        self.assertLessEqual(fitted['x']+fitted['width'], view['x']+view['width'])
+        inputs.x.XResizeWindow(inputs.display, inputs.window, original['width'], original['height'])
+        inputs.x.XFlush(inputs.display)
+        restored = eventually(lambda: pictures() if pictures()['width']==shrunk['width'] else None,
+                              description='pictures recover their chosen size when the window grows')
+        self.assertEqual(restored['height'], shrunk['height'])
+        self.assertEqual([tile['label'] for tile in restored['pictures']], ['UV 0', 'Roughness'])
+        hit(restored['remove'])
+        single = eventually(lambda: pictures() if len(pictures()['pictures'])==1 else None)
+        hit(single['remove'])
+        empty = eventually(lambda: pictures() if not pictures()['pictures'] else None)
+        self.assertTrue(empty['add']['visible'])
+        self.assertFalse(empty['resize']['visible'])
+        hit(empty['add'])
+        reopened = eventually(lambda: pictures() if len(pictures()['pictures'])==1 else None)
+        self.assertEqual(reopened['height'], single['height'])
+        self.inspect('display', display={'cap_cuts': False})
+        pinned = self.inspect('pick', x=x, y=y)
+        anchor = pinned['selection']['anchor']
+        self.assertIn('pcoords', anchor)
+        note = self.annotations('add', note={'text': 'A moving skin point'},
+                                expected_revision=pinned['document_revision'])['note']
+        self.assertAlmostEqual(note['view']['animation_pose']['seconds'], 1.125)
+        self.rpc({'method': 'seek', 'id': 'model', 'seconds': .25})
+        self.annotations('restore', note_id=note['id'])
+        self.assertAlmostEqual(self.row()['metrics']['position'], 1.125)
+        self.assertEqual(self.inspect()['selection']['anchor'], anchor)
+        self.rpc({'method': 'settings', 'id': 'model', 'settings': {'animation_speed': .01, 'paused': False}})
+        eventually(lambda: self.row()['metrics']['position'] > 1.127)
+        self.rpc({'method': 'settings', 'id': 'model', 'settings': {'paused': True}})
+        self.settle()
+        self.assertFalse(self.row()['metrics']['animation_timer'])
+        self.assertEqual(self.row()['metrics']['loads'], 1)
+        position = self.row()['metrics']['position']
+        self.inspect('close')
+        eventually(lambda: self.row()['metrics'].get('seekable'), timeout=30, description='ordinary preview playback')
+        self.assertAlmostEqual(self.row()['metrics']['position'], position)
+        self.inspect('open', review=str(self.review))
+        eventually(lambda: self.inspect()['loaded'], timeout=30, description='inspection playback')
+        self.assertAlmostEqual(self.row()['metrics']['position'], position)
+        self.assertEqual(hashlib.sha256(self.model.read_bytes()).hexdigest(), self.sha)
+
+    @unittest.skipUnless(GPU, GPU_REASON)
+    def test_overlapping_cut_faces_have_one_visible_and_pickable_owner(self):
+        document, binary = fixture_document()
+        document['nodes'][1]['translation'] = [-.2, 0, -.11]
+        document['nodes'][3]['translation'] = [.2, 0, .027]
+        document['nodes'][3]['rotation'] = [0, 0, math.sin(.16), math.cos(.16)]
+        document['nodes'][5].update(translation=[0, .21, .1], scale=[.25, .15, .12])
+        data = encode_glb(document, binary)
+        self.model.write_bytes(data)
+        self.sha = hashlib.sha256(data).hexdigest()
+        self.open_inspection()
+        parts = self.by_node()
+        lower, upper, cover, exhaust = (parts[i]['id'] for i in (2, 4, 5, 8))
+        self.assertLess(lower, upper)
+        self.inspect('hide', target=exhaust)
+        self.inspect('cut', axis='z', position=.1937, keep='negative')
+        viewport = self.row()['viewport']
+        center = dict(x=viewport['width']/2, y=viewport['height']/2)
+        for orthographic, position in ((False, [1.4, -.9, 3.2]), (True, [-.7, .5, 3.2])):
+            with self.subTest(orthographic=orthographic):
+                # The origin of the camera's aim is inside the overlap and away from the cover.
+                self.inspect('display', display={'explosion': .06 if orthographic else 0})
+                self.inspect('apply', view={**self.inspect(), 'orthographic': orthographic,
+                    'camera': {'position': position, 'focal': [0, -.13, .1937],
+                               'up': [0, 1, 0], 'angle': 35, 'parallel_span': 2.3}})
+                both = self.capture(f'overlap-{orthographic}.png')
+                self.inspect('hide', target=upper)
+                lower_only = self.capture(f'lower-{orthographic}.png')
+                self.inspect('show', target=upper)
+                self.inspect('hide', target=lower)
+                upper_only = self.capture(f'upper-{orthographic}.png')
+                self.inspect('show', target=lower)
+                # The cap is the dominant saturated color in each matched
+                # isolated capture. Framebuffer conversion can round swatches.
+                colors = [Counter(p for p in image if max(p) - min(p) > 30).most_common(1)[0][0]
+                          for image in (lower_only, upper_only)]
+                self.assertNotEqual(*colors)
+                overlap = [both[i] for i, (a, b) in enumerate(zip(lower_only, upper_only))
+                           if a == colors[0] and b == colors[1]]
+                self.assertGreater(len(overlap), 500)
+                self.assertEqual(overlap.count(colors[1]), len(overlap), 'The later cap must own every overlap pixel')
+                hit = self.inspect('pick', **center)
+                self.assertEqual(hit['selected'], upper)
+                self.assertNotIn('anchor', hit['selection'])
+                self.inspect('hide', target=upper)
+                self.assertEqual(self.inspect('pick', **center)['selected'], lower)
+                self.inspect('show', target=upper)
+                self.inspect('select', target='')
+        # From inside the kept half-space, the small uncut part sits between
+        # the camera and both caps. It must still hide the overlapping fill.
+        self.inspect('display', display={'explosion': 0})
+        self.inspect('apply', view={**self.inspect(), 'orthographic': False,
+            'camera': {'position': [0, .13, -.15], 'focal': [0, .18, .1937],
+                       'up': [0, 1, 0], 'angle': 35}})
+        covered = self.capture('overlap-covered.png')
+        hit = self.inspect('pick', **center)
+        self.assertEqual(hit['selected'], cover)
+        self.assertIn('anchor', hit['selection'])
+        self.inspect('select', target='')
+        self.inspect('hide', target=cover)
+        uncovered = self.capture('overlap-uncovered.png')
+        self.assertGreater(sum(a != b and b == colors[1] for a, b in zip(covered, uncovered)), 30)
+        self.assertEqual(self.inspect('pick', **center)['selected'], upper)
+        self.assertEqual(hashlib.sha256(self.model.read_bytes()).hexdigest(), self.sha)
 
     @unittest.skipUnless(GPU, GPU_REASON)
     def test_open_meshes_do_not_receive_invented_caps(self):
-        from inspection_fixture import fixture_document
         document, binary = fixture_document()
         primitive = document['meshes'][0]['primitives'][0]
         accessor = document['accessors'][primitive['indices']]
@@ -1247,8 +1510,15 @@ class InspectionIntegration(unittest.TestCase):
             result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=40)
             self.assertEqual(result.returncode, 0, result.stderr)
         def stop_restarted():
-            with contextlib.suppress(OSError, RuntimeError):
-                self.rpc({'method': 'quit'})
+            with contextlib.suppress(ConnectionError, FileNotFoundError, ProcessLookupError):
+                daemon = os.pidfd_open(self.rpc({'method': 'ping'})['pid'])
+                try:
+                    self.rpc({'method': 'quit'})
+                    # Acknowledging quit precedes the final Qt settings write.
+                    readable, _, _ = select.select([daemon], [], [], 10)
+                    self.assertTrue(readable, "Restarted viewer did not finish shutting down")
+                finally:
+                    os.close(daemon)
         self.addCleanup(stop_restarted)
         old = self.rpc({'method': 'ping'})['pid']
         restart_visible()

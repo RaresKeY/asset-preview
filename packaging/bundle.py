@@ -29,6 +29,10 @@ shutil.copytree(src/'packaging/desktop', out/'desktop')
 roots = []
 for name in ('asset-preview-server', 'asset-preview-f3d.so', 'asset-preview-mpv.so'):
     target=out/'build'/name; shutil.copy2(src/'build'/name,target); roots.append(src/'build'/name)
+if (src/'build'/'asset-preview-inspection.so').is_file():
+    target=out/'build'/'asset-preview-inspection.so'; shutil.copy2(src/'build'/'asset-preview-inspection.so',target); roots.append(src/'build'/'asset-preview-inspection.so')
+if (src/'build'/'backend-manifest.json').is_file():
+    shutil.copy2(src/'build'/'backend-manifest.json',out/'build'/'backend-manifest.json')
 # Match the bundled interpreter's stdlib; omit optional GPL readline/GDBM modules.
 pyver=f'python{sys.version_info.major}.{sys.version_info.minor}'
 stdlib=Path('/usr/lib')/pyver

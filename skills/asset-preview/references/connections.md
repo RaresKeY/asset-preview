@@ -51,12 +51,12 @@ normal app restart before its cache can provide the new diagnostics.
 
 For 3D, default `lock_horizon:true` with `up_axis:"y"` keeps the XZ floor level; `up_axis:"z"` uses XY. `lighting:"studio"` combines F3D HDRI ambient and normal lights; `"lightkit"` uses normal lights. `materials:false` uses opaque neutral clay; `textures:false` hides maps while preserving material properties. Apply these JSON keys through `settings ID JSON`, for example `settings ID '{"textures":false}'`.
 
-## Originating Codex conversation
+## Originating conversation
 
-The CLI automatically records the calling `CODEX_THREAD_ID`/`CODEX_SESSION_ID`,
-cwd and local Codex server socket on registrations. This powers Preview’s optional
-right Codex sidebar without starting another agent or changing the background
-thread. Reconnect old registrations from the intended conversation to establish
-that origin; do not guess the most recent thread. The sidebar stays pinned until
-Follow asset is clicked. Reference captures/annotations attach PNGs to its draft;
-all saved screenshots use the user’s Pictures/Screenshots directory.
+Send from the intended Codex or agy session with its native tool environment.
+The CLI records that session's ID. **Agent ›** opens its conversation and
+**Follow asset** explicitly switches to the selected asset's sender. For agy,
+Send uses the original session's local inbox. Reconnect from agy to refresh
+messaging after restarting Preview. References add a saved image path to the
+agy draft or an image attachment to the Codex draft.
+Saved reference images live under `Pictures/Asset Preview`.

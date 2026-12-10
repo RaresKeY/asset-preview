@@ -11,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-from integration import eventually
+from integration import eventually, png
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -108,6 +108,56 @@ class FilesIntegration(unittest.TestCase):
         self.cli("open", self.root / "README.md")
         self.assertEqual(len(self.rpc({"method": "list"})["entries"]), 13)
 
+    @unittest.skipUnless(os.environ.get("ASSET_PREVIEW_FILES_NATIVE"), "Requires native menu input")
+    def test_original_file_dolphin_target(self):
+        from urllib.parse import unquote, urlsplit
+        from integration import XInput, png, video
+        from inspection_fixture import write_fixture
+
+        self.stop()
+        arguments = self.root / "dolphin-args"
+        launcher = self.root / "dolphin"
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$REVEAL_ARGS"\n')
+        launcher.chmod(0o755)
+        self.environment.update(PATH=str(self.root) + os.pathsep + os.environ["PATH"], REVEAL_ARGS=str(arguments))
+        self.start()
+        sources = {"image": self.root / "art #1.png", "video": self.root / "tourné 50%.mp4",
+                   "model": self.root / "model [final].glb"}
+        png(sources["image"])
+        video(sources["video"], duration=1)
+        write_fixture(sources["model"])
+        for key, path in sources.items():
+            self.rpc({"method": "add", "entry": {"id": key, "path": str(path)}})
+        self.rpc({"method": "layout", "layout": "overview"})
+        self.rpc({"method": "show"})
+        input = XInput(self.rpc)
+        self.addCleanup(input.close)
+        def state():
+            return self.rpc({"method": "list"})
+        def reveal_from_menu(path):
+            arguments.unlink(missing_ok=True)
+            eventually(lambda: state()["options_open"])
+            input.press("d")
+            eventually(lambda: not state()["options_open"])
+            eventually(lambda: arguments.exists() and arguments.stat().st_size)
+            option, url = arguments.read_text().splitlines()
+            self.assertEqual(option, "--select")
+            target = urlsplit(url)
+            self.assertEqual((target.scheme, unquote(target.path), target.fragment), ("file", str(path), ""))
+
+        selected = state()["selected"]
+        for key, path in sources.items():
+            tile = next(tile for tile in state()["presentation"]["overview"]["tiles"] if tile["id"] == key)
+            input.motion(tile["x"] + tile["width"] // 2, tile["y"] + tile["height"] // 2)
+            input.xt.XTestFakeButtonEvent(input.display, 3, 1, 0)
+            input.xt.XTestFakeButtonEvent(input.display, 3, 0, 0)
+            input.x.XFlush(input.display)
+            reveal_from_menu(path)
+            self.assertEqual(state()["selected"], selected)
+            self.assertEqual(state()["active"], 0)
+        input.shortcut("f")
+        reveal_from_menu(sources[selected])
+
     def test_06_html_images_reload_and_reenter(self):
         from integration import png
 
@@ -171,6 +221,85 @@ class FilesIntegration(unittest.TestCase):
         self.assertTrue(self.row("comparison")["overlays"]["status"]["visible"])
         self.assertEqual(self.row("comparison")["revisions"], revision)
         self.assertGreater(self.row("comparison")["metrics"]["loads"], 0)
+
+    def test_auto_image_pair_and_text_fallback(self):
+        before, after = self.root / "before.png", self.root / "after.data"
+        png(before, size=48)
+        png(after, size=96)
+        registry = self.state / "previews.json"
+        registry.mkdir()
+        try:
+            with self.assertRaises(RuntimeError):
+                self.rpc({"method": "add", "entry": {"id": "pair", "path": str(after), "before": str(before)}})
+            state = self.rpc({"method": "list"})
+            self.assertEqual(state["entries"], [])
+            self.assertEqual(state["selected"], "")
+        finally:
+            registry.rmdir()
+        self.assertEqual(self.cli("add", after, "--before", before, "--id", "pair", "--ungrouped"), "pair")
+        partner = self.row("pair")["toggle_with"]
+        self.assertEqual(self.row("pair")["kind"], "image")
+        self.assertEqual(self.row(partner)["kind"], "image")
+        self.assertEqual(self.row(partner)["path"], str(before))
+        self.assertEqual(self.row(partner)["toggle_with"], "pair")
+        self.assertNotIn("before", self.row("pair"))
+        snapshot = registry.read_bytes()
+        self.cli("add", after, "--before", before, "--id", "pair", "--ungrouped")
+        self.assertEqual(registry.read_bytes(), snapshot)
+        corrupt = self.root / "corrupt.png"
+        corrupt.write_text("Not image data")
+        with self.assertRaisesRegex(RuntimeError, "two distinct readable raster images"):
+            self.rpc({"method": "add", "entry": {"id": "pair", "path": str(after), "before": str(corrupt)}})
+        self.assertEqual(registry.read_bytes(), snapshot)
+        self.assertEqual(self.cli("add", after, "--id", "standalone", "--ungrouped"), "standalone")
+        self.assertEqual(self.row("standalone")["kind"], "image")
+        text_before, text_after = self.root / "before.txt", self.root / "after.txt"
+        text_before.write_text("Earlier text\n")
+        text_after.write_text("Later text\n")
+        self.cli("add", text_after, "--before", text_before, "--id", "text", "--ungrouped")
+        self.assertEqual(self.row("text")["kind"], "file")
+        self.assertEqual(self.row("text")["before"], str(text_before))
+        self.cli("diff", before, after, "--id", "diff-pair", "--mode", "split", "--ungrouped")
+        self.assertEqual(self.row("diff-pair")["kind"], "image")
+        self.assertNotIn("file_mode", self.row("diff-pair")["settings"])
+        self.stop()
+        self.start()
+        self.assertEqual(self.row(partner)["toggle_with"], "pair")
+
+    def test_legacy_raster_diff_recovers_both_images(self):
+        before, after = self.root / "before.png", self.root / "after.png"
+        before.write_text("Before")
+        after.write_text("After")
+        self.cli("diff", before, after, "--id", "legacy", "--mode", "split", "--project", "review")
+        self.assertEqual(self.row("legacy")["kind"], "file")
+        self.stop()
+        png(before, size=48)
+        png(after, size=96)
+        self.start()
+        recovered = self.row("legacy")
+        partner = recovered["toggle_with"]
+        self.assertEqual(recovered["kind"], "image")
+        self.assertTrue(recovered["selected"])
+        self.assertEqual(self.row(partner)["project"], "review")
+        self.assertNotIn("file_mode", recovered["settings"])
+        if os.environ.get("ASSET_PREVIEW_FILES_NATIVE"):
+            from integration import XInput
+            self.show("legacy")
+            self.assertEqual(self.row("legacy")["metrics"]["width"], 96)
+            self.assertEqual(self.row("legacy")["metrics"]["paint_backend"], "opengl")
+            keyboard = XInput(self.rpc)
+            try:
+                for identifier, width in ((partner, 48), ("legacy", 96)):
+                    keyboard.press("t")
+                    eventually(lambda: self.row(identifier).get("metrics", {}).get("width") == width)
+                    self.assertTrue(self.row(identifier)["selected"])
+            finally:
+                keyboard.close()
+            self.rpc({"method": "layout", "layout": "overview", "project_filter": "review"})
+            def images_ready():
+                overview = self.rpc({"method": "list"})["presentation"]["overview"]
+                return {tile["id"] for tile in overview["tiles"] if tile["thumbnail_ready"]} == {"legacy", partner}
+            eventually(images_ready)
 
     def test_03_missing_patch_validation_and_defaults(self):
         patch = self.root / "future.diff"

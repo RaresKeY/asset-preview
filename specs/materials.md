@@ -55,10 +55,9 @@ Materials retain the shared model/material camera and display preferences and
 
 Verification: material-map save refresh, sample UV/normal appearance, shading
 restoration and renderer/idle checks in `tools/test.sh gpu`.
-The shading-mode restoration check waits for each new successful asynchronous
-load and cleared loading state before capturing; its existing pixel and camera
-tolerances remain unchanged. A fixed capture delay alone does not establish that
-the requested material mode has finished rebuilding.
+The shading-mode restoration check waits for a new presented frame and settled
+worker commands before capturing. It exercises Show Textures from the native
+menu and checks the restored pixels and camera.
 `PreviewIntegration.test_material_sphere_flat_normal_preserves_surface` compares a grid
 of surface pixels using opaque RGBA albedo and a flat normal against an RGB
 unmapped reference in front, right, back, top and isometric views, then requires

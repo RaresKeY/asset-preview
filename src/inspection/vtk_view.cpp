@@ -1,6 +1,9 @@
 #include "vtk_view.h"
 #include "../gl_framebuffer.h"
 #include "vtk_source.h"
+#include "part_images.h"
+#include "part_layout.h"
+#include "../animation_time.h"
 #include "matching.h"
 #include "../model_frame.h"
 #include <QApplication>
@@ -26,21 +29,27 @@
 #include <vtkCommand.h>
 #include <vtkDataAssembly.h>
 #include <vtkExternalOpenGLRenderWindow.h>
-#include <vtkGLTFImporter.h>
+#include <vtkFloatArray.h>
+#include <vtkGenericCell.h>
 #include <vtkLight.h>
 #include <vtkLightCollection.h>
 #include <vtkLightKit.h>
 #include <vtkMapper.h>
 #include <vtkMatrix4x4.h>
 #include <vtkNew.h>
+#include <vtkOpenGLPolyDataMapper.h>
 #include <vtkOpenGLState.h>
 #include <vtkPlane.h>
 #include <vtkPlaneCollection.h>
+#include <vtkPointData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkPolyData.h>
+#include <vtkProp3DCollection.h>
 #include <vtkProperty.h>
 #include <vtkRenderer.h>
 #include <vtkReverseSense.h>
+#include <vtkShaderProgram.h>
+#include <vtkShaderProperty.h>
 #include <vtkSphereSource.h>
 #include <vtkSmartPointer.h>
 #include <vtkTransform.h>
@@ -49,6 +58,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <set>
@@ -150,38 +160,51 @@ struct InspectionVtkView::Scene {
     inspection::Source source;
     vtkSmartPointer<vtkExternalOpenGLRenderWindow> window;
     vtkSmartPointer<vtkRenderer> renderer;
-    vtkSmartPointer<vtkGLTFImporter> importer;
+    vtkSmartPointer<inspection::Importer> importer;
+    QJsonArray clips;
+    QString partImageOwner;
+    inspection::PartImages partImages;
+    int clip=-1;
+    double duration=0,position=0,sample=-1;
+    bool paused=true,eof=false,boundsUpdatePending=false;
     vtkSmartPointer<vtkCellPicker> picker;
     vtkSmartPointer<vtkLightKit> lights;
     std::vector<std::pair<vtkSmartPointer<vtkLight>,double>> authoredLights;
     std::map<QString,std::vector<vtkActor*>> actors;
     std::map<vtkActor*,int> actorSources;
     std::map<vtkActor*,vtkSmartPointer<vtkProperty>> originalProperties;
-    std::map<vtkActor*,vtkSmartPointer<vtkMatrix4x4>> originalMatrices;
+    struct PartTransform {
+        std::array<double,3> translation;
+        vtkSmartPointer<vtkMatrix4x4> exploded;
+    };
+    std::map<vtkActor*,PartTransform> transforms;
     std::map<vtkActor*,vtkSmartPointer<vtkMatrix4x4>> originalWorldMatrices;
     std::map<QString,QColor> colors;
-    std::map<QString,std::array<double,3>> directions, offsets;
-    QJsonObject display{{"part_colors",false},{"explosion",0.0},{"cap_cuts",true}};
+    std::map<QString,std::array<double,3>> explosionOffsets, offsets;
+    QJsonObject display{{"part_colors",true},{"explosion",0.0},{"cap_cuts",true}};
     struct Cap {
         QString id;
         vtkSmartPointer<vtkPolyData> input;
         vtkSmartPointer<vtkActor> actor;
-        bool failed=false;
+        bool hasFaces=false;
     };
     std::vector<Cap> caps;
     std::map<vtkActor*,QString> capTargets;
     bool capsPrepared=false;
     int closedParts=0,openParts=0,capTriangles=0,capBuilds=0;
     std::vector<int> parts;
+    QHash<QString,int> partIndex;
     QSet<QString> hidden;
     std::vector<QSet<QString>> undo;
     QJsonArray cuts;
     std::array<vtkSmartPointer<vtkPlane>,3> planes;
     std::array<bool,3> activeCuts{};
+    float capDepth[3][4]{};
     vtkSmartPointer<vtkPlaneCollection> clippingPlanes;
     QString highlighted;
     std::vector<vtkSmartPointer<vtkActor>> markers;
-    std::map<vtkActor*,std::pair<QString,std::array<double,3>>> markerPositions;
+    struct MarkerTarget { int node; QJsonObject anchor; };
+    std::map<vtkActor*,MarkerTarget> markerPositions;
     QJsonObject home, defaults;
     double bounds[6]{-1,1,-1,1,-1,1};
     int unmapped=0;
@@ -194,10 +217,91 @@ struct InspectionVtkView::Scene {
         return size;
     }
     void clippingRange() { renderer->ResetCameraClippingRange(); }
+
+    void positionMarkers() {
+        vtkNew<vtkGenericCell> cell;
+        for(const auto& [marker,target]:markerPositions) {
+            const auto& node=source.nodes[target.node];
+            const auto id=node.target["id"].toString();
+            const auto& offset=offsets.at(id);
+            const auto point=target.anchor["position_local"].toArray();
+            const auto& sourceActors=importer->nodeActors().at(node.index);
+            auto* source=sourceActors.front().GetPointer();
+            const int primitive=target.anchor["primitive"].toInt(-1);
+            double local[4]{point[0].toDouble(),point[1].toDouble(),point[2].toDouble(),1};
+            if(primitive>=0) {
+                if(size_t(primitive)>=sourceActors.size()) { marker->VisibilityOff(); continue; }
+                source=sourceActors[primitive];
+                const auto cellId=target.anchor["cell"].toInteger(-1);
+                auto* data=source->GetMapper()->GetInput();
+                if(!data || cellId<0 || cellId>=data->GetNumberOfCells()) { marker->VisibilityOff(); continue; }
+                data->GetCell(cellId,cell);
+                const auto count=cell->GetNumberOfPoints();
+                int sub=target.anchor["sub_id"].toInt(-1);
+                const auto parametric=target.anchor["pcoords"].toArray();
+                if(count<1 || count>16384 || sub<0 || sub>std::max<vtkIdType>(0,count-3) || parametric.size()!=3) {
+                    marker->VisibilityOff(); continue;
+                }
+                std::vector<double> weights(size_t(count),0);
+                double coordinate[3]{parametric[0].toDouble(),parametric[1].toDouble(),parametric[2].toDouble()};
+                cell->EvaluateLocation(sub,coordinate,local,weights.data());
+            }
+            double world[4]; originalWorldMatrices.at(source)->MultiplyPoint(local,world);
+            marker->SetPosition(world[0]+offset[0],world[1]+offset[1],world[2]+offset[2]);
+            marker->SetVisibility(!hidden.contains(id));
+        }
+    }
+
+
+    void updateCapDepth() {
+        // Transform each world plane into clip coordinates, then solve for
+        // window depth as an affine function of the pixel position. All caps
+        // on a plane now write identical depth, regardless of tessellation.
+        vtkNew<vtkMatrix4x4> clipToWorld;
+        auto* camera=renderer->GetActiveCamera();
+        vtkMatrix4x4::Invert(camera->GetCompositeProjectionTransformMatrix(renderer->GetTiledAspectRatio(),0,1),clipToWorld);
+        const auto* size=window->GetSize();
+        for(int axis=0;axis<3;++axis) if(activeCuts[axis]) {
+            const double origin=planes[axis]->GetOrigin()[axis];
+            double plane[4];
+            for(int j=0;j<4;++j) plane[j]=clipToWorld->GetElement(axis,j)-origin*clipToWorld->GetElement(3,j);
+            auto& depth=capDepth[axis];
+            depth[3]=0;
+            if(plane[2]==0) continue; // Edge-on planes have no projected area.
+            depth[0]=float(-2*plane[0]/(size[0]*plane[2]));
+            depth[1]=float(-2*plane[1]/(size[1]*plane[2]));
+            depth[2]=float((plane[0]+plane[1]-plane[3])/plane[2]);
+            depth[3]=std::isfinite(depth[0]) && std::isfinite(depth[1]) && std::isfinite(depth[2]);
+        }
+    }
+
+    QString pickedCap(const QString& nearest) const {
+        // The cell picker reports all hits. Match the cap draw order when the
+        // ray hits several caps at the same position, within double roundoff.
+        const auto* point=picker->GetPickPosition();
+        const double scale=std::max({std::abs(point[0]),std::abs(point[1]),std::abs(point[2]),renderer->GetActiveCamera()->GetClippingRange()[1]});
+        const double tolerance=64*std::numeric_limits<double>::epsilon()*scale;
+        auto* props=picker->GetProp3Ds();
+        auto* positions=picker->GetPickedPositions();
+        props->InitTraversal();
+        QString winner=nearest;
+        for(vtkIdType i=0;auto* prop=props->GetNextProp3D();++i) {
+            auto cap=capTargets.find(vtkActor::SafeDownCast(prop));
+            if(cap==capTargets.end() || cap->second<=winner) continue;
+            double candidate[3]; positions->GetPoint(i,candidate);
+            if(std::hypot(candidate[0]-point[0],candidate[1]-point[1],candidate[2]-point[2])<=tolerance) winner=cap->second;
+        }
+        return winner;
+    }
+
     // Prepare cap-only geometry lazily. Exact welding joins duplicated UV and
     // material seams; open/nonmanifold meshes never receive invented interiors.
     void prepareCaps() {
-        capsPrepared=true;
+        // A new pose changes the section inputs. Retain the same actors and
+        // shaders when the set of closed components is unchanged.
+        auto previous=std::move(caps);
+        auto reusable=previous.begin();
+        closedParts=0; openParts=0; capsPrepared=true;
         vtkIdType budget=2000000;
         auto closed=[&](vtkPolyData* data) -> vtkSmartPointer<vtkPolyData> {
             if(!data || data->GetNumberOfPolys()==0 || data->GetNumberOfCells()>500000 || data->GetNumberOfCells()>budget) return {};
@@ -212,12 +316,40 @@ struct InspectionVtkView::Scene {
         auto add=[&](const QString& id,vtkPolyData* data) {
             budget-=data->GetNumberOfCells();
             Cap cap; cap.id=id; cap.input=data;
-            vtkNew<vtkPolyDataMapper> mapper; mapper->ScalarVisibilityOff();
+            while(reusable!=previous.end() && reusable->id<id) ++reusable;
+            if(reusable!=previous.end() && reusable->id==id) {
+                cap.actor=(reusable++)->actor;
+                caps.push_back(std::move(cap));
+                return;
+            }
+            vtkNew<vtkOpenGLPolyDataMapper> mapper; mapper->ScalarVisibilityOff();
+            mapper->MapDataArrayToVertexAttribute("capAxis", "cap_axis", vtkDataObject::FIELD_ASSOCIATION_POINTS, 0);
+            vtkNew<vtkCallbackCommand> uniforms;
+            uniforms->SetClientData(this);
+            uniforms->SetCallback([](vtkObject*,unsigned long,void* client,void* data) {
+                static_cast<vtkShaderProgram*>(data)->SetUniform4fv("capDepth",3,static_cast<Scene*>(client)->capDepth);
+            });
+            mapper->AddObserver(vtkCommand::UpdateShaderEvent,uniforms);
             cap.actor=vtkSmartPointer<vtkActor>::New(); cap.actor->SetMapper(mapper);
+            auto* shader=cap.actor->GetShaderProperty();
+            shader->AddVertexShaderReplacement("//VTK::PositionVC::Dec",true,
+                "//VTK::PositionVC::Dec\nin float capAxis;\nflat out int sectionAxis;\n",false);
+            shader->AddVertexShaderReplacement("//VTK::PositionVC::Impl",true,
+                "//VTK::PositionVC::Impl\nsectionAxis = int(capAxis);\n",false);
+            shader->AddFragmentShaderReplacement("//VTK::PositionVC::Dec",true,
+                "//VTK::PositionVC::Dec\nflat in int sectionAxis;\nuniform vec4 capDepth[3];\n",false);
+            shader->AddFragmentShaderReplacement("//VTK::Depth::Impl",true,R"glsl(
+                vec4 planeDepth = capDepth[sectionAxis];
+                gl_FragDepth = planeDepth.w > 0.0
+                    ? clamp(dot(planeDepth.xyz, vec3(gl_FragCoord.xy, 1.0)), 0.0, 1.0)
+                    : gl_FragCoord.z;
+            )glsl",false);
             cap.actor->GetProperty()->SetInterpolationToFlat(); cap.actor->GetProperty()->LightingOff();
-            cap.actor->UseBoundsOff(); renderer->AddActor(cap.actor); capTargets[cap.actor]=id;
+            cap.actor->UseBoundsOff();
             caps.push_back(std::move(cap));
         };
+        // Draw caps in source target order. With equal depth, the later cap
+        // owns the overlap and retains that priority when selection changes.
         for(const auto& [id,items]:actors) {
             vtkIdType cells=0;
             for(auto* actor:items) if(actor->GetMapper()->GetInput()) cells+=actor->GetMapper()->GetInput()->GetNumberOfCells();
@@ -227,8 +359,11 @@ struct InspectionVtkView::Scene {
             for(auto* actor:items) {
                 auto* data=vtkPolyData::SafeDownCast(actor->GetMapper()->GetInput());
                 if(!data) continue;
+                vtkNew<vtkPolyData> shape;
+                shape->SetPoints(data->GetPoints()); shape->SetPolys(data->GetPolys()); shape->SetStrips(data->GetStrips());
+                shape->SetLines(data->GetLines()); shape->SetVerts(data->GetVerts());
                 vtkNew<vtkTransform> transform; transform->SetMatrix(originalWorldMatrices.at(actor));
-                vtkNew<vtkTransformFilter> world; world->SetTransform(transform); world->SetInputData(data); world->Update();
+                vtkNew<vtkTransformFilter> world; world->SetTransform(transform); world->SetInputData(shape); world->Update();
                 vtkSmartPointer<vtkPolyData> output=vtkPolyData::SafeDownCast(world->GetOutput());
                 // A mirrored instance reverses geometric winding in world
                 // space. Restore it so cavity contours retain their meaning.
@@ -239,8 +374,9 @@ struct InspectionVtkView::Scene {
                 if(output) { primitives.push_back(output); append->AddInputData(output); }
             }
             if(primitives.empty()) { ++openParts; continue; }
-            append->Update();
-            if(auto solid=closed(append->GetOutput())) { add(id,solid); ++closedParts; }
+            if(primitives.size()>1) append->Update();
+            auto* combined=primitives.size()==1?primitives.front().GetPointer():append->GetOutput();
+            if(auto solid=closed(combined)) { add(id,solid); ++closedParts; }
             else {
                 // A part can contain independent closed primitives that touch
                 // at coincident faces. Cap those solids separately.
@@ -249,6 +385,13 @@ struct InspectionVtkView::Scene {
                 if(solids) ++closedParts;
                 if(solids<int(primitives.size())) ++openParts;
             }
+        }
+        const bool sameActors=caps.size()==previous.size() && std::equal(caps.begin(),caps.end(),previous.begin(),
+            [](const Cap& a,const Cap& b) { return a.actor==b.actor; });
+        if(!sameActors) {
+            for(const auto& cap:previous) renderer->RemoveActor(cap.actor);
+            capTargets.clear();
+            for(const auto& cap:caps) { renderer->AddActor(cap.actor); capTargets[cap.actor]=cap.id; }
         }
     }
 
@@ -395,6 +538,7 @@ struct InspectionVtkView::Scene {
         if(exhausted) { actors.clear(); actorSources.clear(); }
         for(int i=0;i<int(source.nodes.size());++i) if(source.nodes[i].primitives>0) {
             parts.push_back(i);
+            partIndex.insert(source.nodes[i].target["id"].toString(),i);
             source.nodes[i].target["mapped"]=actors.contains(source.nodes[i].target["id"].toString());
         }
         unmapped=collection->GetNumberOfItems()-int(actorSources.size());
@@ -402,10 +546,12 @@ struct InspectionVtkView::Scene {
         while(auto* actor=collection->GetNextActor()) {
             vtkNew<vtkProperty> original; copyProperty(original,actor->GetProperty());
             originalProperties[actor]=original;
-            vtkNew<vtkMatrix4x4> matrix,world;
-            if(actor->GetUserMatrix()) matrix->DeepCopy(actor->GetUserMatrix());
+            vtkNew<vtkMatrix4x4> world;
+            auto* user=actor->GetUserMatrix();
+            auto& transform=transforms[actor];
+            for(int i=0;i<3;++i) transform.translation[i]=user?user->GetElement(i,3):0;
             world->DeepCopy(actor->GetMatrix());
-            originalMatrices[actor]=matrix; originalWorldMatrices[actor]=world;
+            originalWorldMatrices[actor]=world;
         }
         return true;
     }
@@ -414,12 +560,16 @@ struct InspectionVtkView::Scene {
 InspectionVtkView::InspectionVtkView(QJsonObject cfg):config(std::move(cfg)) {
     setMinimumSize({100,100}); setCursor(Qt::OpenHandCursor);
     retainedView=config["inspection"].toObject()["view"].toObject();
+    playbackTick.setSingleShot(true);
+    playbackTick.setTimerType(Qt::PreciseTimer);
+    connect(&playbackTick,&QTimer::timeout,this,[this] { if(isExposed()) update(); });
 }
 InspectionVtkView::~InspectionVtkView() {
     if(context()) disconnect(context(),nullptr,this,nullptr);
     cleanup();
 }
 void InspectionVtkView::cleanup() {
+    playbackTick.stop(); playbackClock.invalidate();
     if(scene) {
         retainedView=state();
         if(context()) { makeCurrent(); scene->window->Finalize(); scene.reset(); doneCurrent(); }
@@ -467,11 +617,20 @@ bool InspectionVtkView::load(QString& error) {
         next->window->OpenGLInit();
         next->renderer=vtkSmartPointer<vtkRenderer>::New();
         next->window->AddRenderer(next->renderer);
-        next->importer=vtkSmartPointer<vtkGLTFImporter>::New();
+        next->importer=vtkSmartPointer<inspection::Importer>::New();
+        next->importer->SetImportArmature(false);
         next->importer->SetFileName(path.toUtf8().constData());
         next->importer->SetRenderWindow(next->window);
         if(!next->importer->Update() || next->importer->GetImportedActors()->GetNumberOfItems()==0) { error="glTF importer could not load renderable geometry"; return false; }
         if(!next->map(error)) return false;
+        const auto& asset=next->importer->model();
+        for(size_t i=0;i<std::min(size_t(256),asset.Animations.size());++i) {
+            auto name=QString::fromStdString(asset.Animations[i].Name).left(128);
+            next->clips.append(name.isEmpty()?QString("Clip %1").arg(i+1):name);
+        }
+        if(!asset.Skins.empty() || !asset.Animations.empty() || std::any_of(asset.Meshes.begin(),asset.Meshes.end(),[](const auto& mesh) {
+            return std::any_of(mesh.Primitives.begin(),mesh.Primitives.end(),[](const auto& primitive) { return !primitive.Targets.empty(); });
+        })) next->importer->poseMeshes();
         auto* importedLights=next->importer->GetImportedLights();
         importedLights->InitTraversal();
         while(auto* light=importedLights->GetNextItem()) next->authoredLights.emplace_back(light,light->GetIntensity());
@@ -480,28 +639,25 @@ bool InspectionVtkView::load(QString& error) {
         if(next->bounds[0]>next->bounds[1] || !std::all_of(std::begin(next->bounds),std::end(next->bounds),[](double d) { return std::isfinite(d); })) {
             error="The model has no finite visible bounds"; return false;
         }
-        int colorIndex=0;
         const double extent=next->extent();
+        std::vector<inspection::PartBounds> partBounds;
+        partBounds.reserve(next->actors.size());
         for(const auto& [id,actors]:next->actors) {
-            next->colors[id]=QColor::fromHsvF(std::fmod(.56+colorIndex*.61803398875,1.0),.55,.9);
-            double bounds[6]{1e300,-1e300,1e300,-1e300,1e300,-1e300};
-            for(auto* actor:actors) for(int i=0;i<3;++i) {
-                bounds[i*2]=std::min(bounds[i*2],actor->GetBounds()[i*2]);
-                bounds[i*2+1]=std::max(bounds[i*2+1],actor->GetBounds()[i*2+1]);
+            std::array<double,6> bounds{1e300,-1e300,1e300,-1e300,1e300,-1e300};
+            for(auto* actor:actors) {
+                const auto* actorBounds=actor->GetBounds();
+                for(int i=0;i<3;++i) {
+                    bounds[i*2]=std::min(bounds[i*2],actorBounds[i*2]);
+                    bounds[i*2+1]=std::max(bounds[i*2+1],actorBounds[i*2+1]);
+                }
             }
-            std::array<double,3> direction{};
-            double length=0;
-            for(int i=0;i<3;++i) { direction[i]=(bounds[i*2]+bounds[i*2+1]-next->bounds[i*2]-next->bounds[i*2+1])*.5; length+=direction[i]*direction[i]; }
-            length=std::sqrt(length);
-            if(length==0 || length<extent*.03) {
-                const double y=1-2*(colorIndex+.5)/next->actors.size(),radius=std::sqrt(std::max(0.0,1-y*y));
-                direction={radius*std::cos(colorIndex*2.3999632297),y,radius*std::sin(colorIndex*2.3999632297)};
-                length=1;
-            }
-            for(auto& value:direction) value=value/length*extent*.35;
-            next->directions[id]=direction; next->offsets[id]={0,0,0}; ++colorIndex;
+            partBounds.push_back({id,bounds});
+            next->offsets[id]={0,0,0};
         }
+        if(next->unmapped==0) next->explosionOffsets=inspection::explosionOffsets(partBounds,next->bounds,extent);
+        next->colors=inspection::partColors(partBounds,next->bounds,extent);
         next->picker=vtkSmartPointer<vtkCellPicker>::New();
+        next->picker->GetPickedPositions()->SetDataTypeToDouble();
         next->picker->SetTolerance(0.0005);
         next->picker->PickClippingPlanesOff();
         // Cell picking traverses the existing mapper datasets on demand. No
@@ -509,6 +665,7 @@ bool InspectionVtkView::load(QString& error) {
         const auto saved=scene?state():retainedView;
         auto previous=std::move(scene);
         scene=std::move(next);
+        selected.clear();
         options();
         scene->resetFrame(config["settings"].toObject(),std::max(1,int(width()*devicePixelRatio())),std::max(1,int(height()*devicePixelRatio())));
         const QString priorRevision=saved["revision"].toString();
@@ -523,7 +680,15 @@ bool InspectionVtkView::load(QString& error) {
             applyView(saved,ignored);
             if(saved["camera"].toObject().isEmpty() && validCamera(config["camera"].toObject())) restoreCamera(config["camera"].toObject());
         }
+        if(!scene->clips.isEmpty() && scene->clip<0) {
+            const auto settings=config["settings"].toObject();
+            if(!updatePose(0,settings["animation"].toInt(),error)) {
+                scene->window->Finalize(); scene=std::move(previous); return false;
+            }
+        }
         if(previous) previous->window->Finalize();
+        scene->paused=config["settings"].toObject()["paused"].toBool(true) || scene->duration<=0;
+        restartPlaybackClock();
         ++loads; changed(); update();
         return true;
     } catch(const std::exception& e) { error=QString::fromUtf8(e.what()).left(2048); return false; }
@@ -534,12 +699,115 @@ bool InspectionVtkView::reload(const QJsonObject& cfg,QString& error) {
     makeCurrent(); const bool ok=load(error); doneCurrent(); update(); return ok;
 }
 void InspectionVtkView::settings(const QJsonObject& cfg) {
-    const bool changedFrame=preview::frameChanged(config["settings"].toObject(),cfg["settings"].toObject());
+    const auto old=config["settings"].toObject(), next=cfg["settings"].toObject();
+    const bool changedFrame=preview::frameChanged(old,next);
+    const bool transport=old["animation"]!=next["animation"] || old["paused"]!=next["paused"] || old["loop"]!=next["loop"] ||
+        old["animation_speed"]!=next["animation_speed"] || old["animation_stepped"]!=next["animation_stepped"] ||
+        old["animation_fps"]!=next["animation_fps"] || old["animation_smooth_holds"]!=next["animation_smooth_holds"];
+    if(scene && transport) advancePlayback();
     config=cfg;
     if(!scene) return;
+    if(transport && !scene->clips.isEmpty()) {
+        const int clip=std::clamp(next["animation"].toInt(),0,int(scene->clips.size())-1);
+        const bool paused=next["paused"].toBool(true);
+        const bool restart=clip!=scene->clip || (scene->eof && !paused);
+        if(old["animation_smooth_holds"]!=next["animation_smooth_holds"]) scene->sample=-1;
+        QString error;
+        if(!updatePose(restart?0:scene->position,clip,error)) { if(loaded) loaded(false,error); return; }
+        scene->paused=paused || scene->duration<=0;
+        if(restart) scene->eof=false;
+        restartPlaybackClock();
+    }
     makeCurrent(); options();
     if(changedFrame) scene->resetFrame(config["settings"].toObject(),std::max(1,int(width()*devicePixelRatio())),std::max(1,int(height()*devicePixelRatio())));
     applySelection(); doneCurrent(); update(); rememberCamera();
+}
+bool InspectionVtkView::updatePose(double position,int index,QString& error) {
+    if(!scene || scene->clips.isEmpty()) { error="No seekable animation in this model"; return false; }
+    const int clip=std::clamp(index,0,int(scene->clips.size())-1);
+    const double duration=scene->importer->model().Animations[clip].Duration;
+    if(!std::isfinite(duration) || duration<0) { error="Invalid animation duration"; return false; }
+    position=std::clamp(position,0.0,duration);
+    const auto settings=config["settings"].toObject();
+    const double sample=preview::animationSample(position,duration,settings["animation_stepped"].toBool(),settings["animation_fps"].toInt(12));
+    if(sample!=scene->sample || clip!=scene->clip) {
+        if(!scene->importer->evaluate(clip,sample,settings["animation_smooth_holds"].toBool())) { error="Could not evaluate glTF animation"; return false; }
+        scene->importer->poseMeshes();
+        bool boundsExpanded=false;
+        for(const auto& [id,actors]:scene->actors) for(auto* actor:actors) {
+            auto& base=scene->originalWorldMatrices.at(actor);
+            base->DeepCopy(actor->GetMatrix());
+            auto& transform=scene->transforms.at(actor);
+            const auto offset=scene->offsets.at(id);
+            for(int i=0;i<3;++i) transform.translation[i]=actor->GetUserMatrix()->GetElement(i,3);
+            if(offset!=std::array<double,3>{}) {
+                if(!transform.exploded) transform.exploded=vtkSmartPointer<vtkMatrix4x4>::New();
+                transform.exploded->DeepCopy(actor->GetUserMatrix());
+                for(int i=0;i<3;++i) transform.exploded->SetElement(i,3,transform.translation[i]+offset[i]);
+                actor->SetUserMatrix(transform.exploded);
+            }
+            const auto* bounds=actor->GetBounds();
+            for(int i=0;i<3;++i) {
+                const double low=bounds[2*i]-offset[i], high=bounds[2*i+1]-offset[i];
+                boundsExpanded|=low<scene->bounds[2*i] || high>scene->bounds[2*i+1];
+                scene->bounds[2*i]=std::min(scene->bounds[2*i],low);
+                scene->bounds[2*i+1]=std::max(scene->bounds[2*i+1],high);
+            }
+        }
+        scene->boundsUpdatePending|=boundsExpanded;
+        scene->positionMarkers();
+        scene->capsPrepared=false;
+        applyCaps();
+        scene->clippingRange();
+    }
+    scene->sample=sample; scene->position=position; scene->duration=duration; scene->clip=clip;
+    return true;
+}
+void InspectionVtkView::restartPlaybackClock() {
+    playbackTick.stop(); playbackClock.invalidate();
+    if(!scene || scene->paused || scene->duration<=0 || !isExposed()) return;
+    playbackAnchor=scene->position; playbackClock.start();
+}
+void InspectionVtkView::advancePlayback() {
+    if(!scene || !playbackClock.isValid()) return;
+    const auto settings=config["settings"].toObject();
+    const double at=playbackAnchor+playbackClock.nsecsElapsed()*1e-9*settings["animation_speed"].toDouble(1);
+    const bool end=at>=scene->duration && !settings["loop"].toBool(true);
+    QString error;
+    if(!updatePose(end?scene->duration:std::fmod(at,scene->duration),scene->clip,error) || end) {
+        scene->paused=true; scene->eof=end;
+        restartPlaybackClock();
+        QTimer::singleShot(0,this,[this] {
+            if(scene && scene->paused && playbackSettingsRequested) playbackSettingsRequested({{"paused",true}});
+        });
+    }
+}
+void InspectionVtkView::schedulePlayback() {
+    if(!scene || !playbackClock.isValid() || !isExposed()) return;
+    const auto settings=config["settings"].toObject();
+    const double elapsed=playbackClock.nsecsElapsed()*1e-9;
+    double delay=(std::floor(elapsed*60)+1)/60-elapsed;
+    if(settings["animation_stepped"].toBool()) {
+        const int fps=settings["animation_fps"].toInt(12);
+        const double speed=settings["animation_speed"].toDouble(1);
+        const double at=std::fmod(playbackAnchor+elapsed*speed,scene->duration);
+        const double boundary=std::min(scene->duration,(std::floor(preview::animationFrame(scene->position,fps))+1)/fps);
+        delay=at<scene->position ? 0 : (boundary-at)/speed;
+    }
+    playbackTick.start(int(std::clamp(std::ceil(delay*1000),1.0,10000.0)));
+}
+bool InspectionVtkView::seek(double seconds,QString& error) {
+    if(!scene || scene->duration<=0) { error="No seekable animation in this model"; return false; }
+    if(!std::isfinite(seconds) || seconds<0) { error="Seek requires finite nonnegative seconds"; return false; }
+    if(!updatePose(seconds,scene->clip,error)) return false;
+    scene->eof=false;
+    restartPlaybackClock(); update(); changed();
+    if(playbackChanged) playbackChanged();
+    return true;
+}
+bool InspectionVtkView::stepAnimation(int direction,int fps,QString& error) {
+    if(!scene) { error="No seekable animation in this model"; return false; }
+    return seek(preview::animationStep(scene->position,scene->duration,fps,direction),error);
 }
 void InspectionVtkView::options() {
     if(!scene) return;
@@ -549,8 +817,7 @@ void InspectionVtkView::options() {
     scene->renderer->SetBackgroundAlpha(1.0);
     scene->renderer->GetActiveCamera()->SetParallelProjection(s["orthographic"].toBool());
     for(auto& [actor,original]:scene->originalProperties) { (void)original; styleActor(actor); }
-    // The material reset above also removes the previous highlight.
-    scene->highlighted.clear();
+    scene->highlighted=selected;
     if(!scene->lights && scene->renderer->GetLights()->GetNumberOfItems()==0) {
         scene->lights=vtkSmartPointer<vtkLightKit>::New();
         scene->lights->AddLightsToRenderer(scene->renderer);
@@ -561,7 +828,20 @@ void InspectionVtkView::options() {
 void InspectionVtkView::resizeGL(int w,int h) {
     if(scene) scene->window->SetSize(std::max(1,int(w*devicePixelRatio())),std::max(1,int(h*devicePixelRatio())));
 }
-void InspectionVtkView::paintGL() { paintFrame(defaultFramebufferObject()); }
+void InspectionVtkView::exposeEvent(QExposeEvent* event) {
+    restartPlaybackClock();
+    QOpenGLWindow::exposeEvent(event);
+}
+void InspectionVtkView::paintGL() {
+    advancePlayback();
+    paintFrame(defaultFramebufferObject());
+    schedulePlayback();
+    if(scene && !scene->clips.isEmpty() && (!playbackNotice.isValid() || playbackNotice.elapsed()>=100 || scene->eof)) {
+        playbackNotice.start();
+        if(scene->boundsUpdatePending) { scene->boundsUpdatePending=false; changed(); }
+        if(playbackChanged) playbackChanged();
+    }
+}
 void InspectionVtkView::paintFrame(GLuint framebuffer) {
     ++renders;
     auto* f=context()->functions();
@@ -571,10 +851,25 @@ void InspectionVtkView::paintFrame(GLuint framebuffer) {
     f->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     f->glClearColor(.075f,.09f,.115f,1); f->glClearDepthf(1);
     f->glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
-    if(scene) { QuietVtk quiet; scene->window->GetState()->Reset(); scene->window->Render(); }
+    if(scene) {
+        QuietVtk quiet;
+        auto* state=scene->window->GetState();
+        state->Reset();
+        vtkOpenGLState::ScopedglDepthFunc savedDepth(state);
+        if(scene->capTriangles) {
+            scene->updateCapDepth();
+            state->vtkglDepthFunc(GL_LEQUAL);
+        }
+        scene->window->Render();
+    }
 }
 QImage InspectionVtkView::snapshot() {
     return preview::captureFramebuffer(*this,[this](GLuint framebuffer) { paintFrame(framebuffer); });
+}
+QImage InspectionVtkView::inspectionImage(int index) {
+    if(!scene || selected.isEmpty() || scene->partImageOwner!=selected || index<0 || size_t(index)>=scene->partImages.pages.size()) return {};
+    const auto& page=scene->partImages.pages[index];
+    return page.image?inspection::textureThumbnail(page.image,page.channel):inspection::uvThumbnail(page.mesh,page.uv);
 }
 QJsonObject InspectionVtkView::cameraState() const {
     if(!scene) return {};
@@ -651,6 +946,17 @@ QJsonObject InspectionVtkView::state() const {
             {"transparent_pick","frontmost pickable geometry, transparent surfaces are eligible"},
             {"lighting","authored lights or VTK light kit"},{"picker_index_bytes",0}}}};
     if(!staleSelection.isEmpty()) result["stale_selection"]=staleSelection;
+    if(!selected.isEmpty() && scene->partIndex.contains(selected)) {
+        if(scene->partImageOwner!=selected) {
+            scene->partImageOwner=selected;
+            scene->partImages=inspection::describePart(scene->importer->model(),scene->source.nodes[scene->partIndex.value(selected)].index);
+        }
+        QJsonArray pages;
+        for(const auto& page:scene->partImages.pages) pages.append(page.description);
+        result["part_details"]=QJsonObject{{"triangles",scene->partImages.triangles},{"map_count",scene->partImages.maps},
+            {"uv_sets",scene->partImages.uvSets},{"images",pages}};
+    }
+    if(scene->clip>=0) result["animation_pose"]=QJsonObject{{"clip",scene->clip},{"seconds",scene->position}};
     return result;
 }
 void InspectionVtkView::changed() { if(inspectionEvent) inspectionEvent(state()); }
@@ -659,6 +965,13 @@ QJsonObject InspectionVtkView::metrics() const {
         {"renderer",rendererName},{"backend","vtk-gltf"},{"picker_index_bytes",0}};
     result["triangles"]=scene && scene->source.triangles?QJsonValue(*scene->source.triangles):QJsonValue(QJsonValue::Null);
     if(scene) {
+        if(!scene->clips.isEmpty()) {
+            result["animations"]=scene->clips; result["animation"]=scene->clip;
+            result["position"]=scene->position; result["duration"]=scene->duration;
+            result["sample_position"]=scene->sample; result["paused"]=scene->paused;
+            result["eof"]=scene->eof; result["seekable"]=scene->duration>0;
+            result["animation_timer"]=playbackTick.isActive();
+        }
         result["camera"]=cameraState(); result["parts"]=int(scene->parts.size()); result["unmapped_actors"]=scene->unmapped;
         result["revision"]=scene->source.revision; result["mapping_comparisons"]=scene->mappingComparisons;
         result["mapping_match_steps"]=1000000-scene->mappingStepsRemaining;
@@ -671,7 +984,7 @@ QJsonObject InspectionVtkView::metrics() const {
 }
 void InspectionVtkView::applyVisibility() {
     for(auto& [id,actors]:scene->actors) for(auto* actor:actors) actor->SetVisibility(!scene->hidden.contains(id));
-    for(const auto& [actor,placement]:scene->markerPositions) actor->SetVisibility(!scene->hidden.contains(placement.first));
+    scene->positionMarkers();
     applySelection(); applyCaps(false); scene->clippingRange();
 }
 void InspectionVtkView::applyCuts() {
@@ -716,39 +1029,48 @@ void InspectionVtkView::styleActor(vtkActor* actor) {
     const auto source=scene->actorSources.find(actor);
     const QString id=source==scene->actorSources.end()?QString():scene->source.nodes[source->second].target["id"].toString();
     const bool highlight=!id.isEmpty() && selected==id;
-    if(highlight || scene->display["part_colors"].toBool() || !s["materials"].toBool(true)) {
-        const QColor color=highlight?QColor("#ffbf47"):scene->display["part_colors"].toBool() && scene->colors.contains(id)?scene->colors.at(id):QColor("#a6abb3");
+    const bool partColors=scene->display["part_colors"].toBool();
+    if(highlight || partColors || !s["materials"].toBool(true)) {
+        const QColor color=highlight?QColor("#ffbf47"):partColors && scene->colors.contains(id)?scene->colors.at(id):QColor("#a6abb3");
         p->RemoveAllTextures(); actor->GetMapper()->ScalarVisibilityOff();
         p->SetColor(color.redF(),color.greenF(),color.blueF()); p->SetOpacity(1);
         p->SetInterpolationToPhong(); p->SetAmbient(.25); p->SetDiffuse(.75); p->SetSpecular(.12); p->SetSpecularPower(20);
+        if(partColors && !highlight) { p->SetAmbient(.30); p->SetDiffuse(.62); p->SetSpecular(.035); }
         p->SetMetallic(0); p->SetRoughness(.8); p->SetEmissiveFactor(0,0,0);
         if(highlight) { p->EdgeVisibilityOn(); p->SetEdgeColor(.45,.22,.03); p->SetLineWidth(2); }
     }
 }
-void InspectionVtkView::applyDisplay(bool rebuildCaps) {
-    bool moved=false;
-    for(const auto& [id,actors]:scene->actors) {
-        std::array<double,3> offset=scene->directions.at(id);
-        for(auto& value:offset) value*=scene->display["explosion"].toDouble();
-        if(offset!=scene->offsets.at(id)) {
-            scene->offsets[id]=offset; moved=true;
-            for(auto* actor:actors) {
-                vtkNew<vtkMatrix4x4> matrix; matrix->DeepCopy(scene->originalMatrices.at(actor));
-                for(int i=0;i<3;++i) matrix->SetElement(i,3,matrix->GetElement(i,3)+offset[i]);
-                actor->SetUserMatrix(matrix);
+void InspectionVtkView::applyDisplay(const QJsonObject& previous) {
+    const bool moved=scene->display["explosion"]!=previous["explosion"];
+    const bool colorsChanged=scene->display["part_colors"]!=previous["part_colors"];
+    const bool fillChanged=scene->display["cap_cuts"]!=previous["cap_cuts"];
+    if(moved) {
+        const double explosion=scene->display["explosion"].toDouble();
+        for(const auto& [id,actors]:scene->actors) {
+            std::array<double,3> offset=scene->explosionOffsets.at(id);
+            for(auto& value:offset) value*=explosion;
+            if(offset!=scene->offsets.at(id)) {
+                scene->offsets[id]=offset;
+                for(auto* actor:actors) {
+                    auto& transform=scene->transforms.at(actor);
+                    if(!transform.exploded) {
+                        // Importer matrices may be shared by multiple actors.
+                        transform.exploded=vtkSmartPointer<vtkMatrix4x4>::New();
+                        if(auto* user=actor->GetUserMatrix()) transform.exploded->DeepCopy(user);
+                        actor->SetUserMatrix(transform.exploded);
+                    }
+                    for(int i=0;i<3;++i) transform.exploded->SetElement(i,3,transform.translation[i]+offset[i]);
+                }
             }
         }
+        scene->positionMarkers();
+        scene->clippingRange();
     }
-    for(const auto& [actor,property]:scene->originalProperties) { (void)property; styleActor(actor); }
-    scene->highlighted=selected;
-    // Pins are source-local; keep them with their owning exploded component.
-    for(const auto& [actor,placement]:scene->markerPositions) {
-        auto position=placement.second;
-        if(const auto offset=scene->offsets.find(placement.first);offset!=scene->offsets.end())
-            for(int i=0;i<3;++i) position[i]+=offset->second[i];
-        actor->SetPosition(position.data()); actor->SetVisibility(!scene->hidden.contains(placement.first));
+    if(colorsChanged) {
+        for(const auto& [actor,property]:scene->originalProperties) { (void)property; styleActor(actor); }
+        scene->highlighted=selected;
     }
-    applyCaps(moved || rebuildCaps); scene->clippingRange();
+    if(moved || fillChanged) applyCaps();
 }
 void InspectionVtkView::applyCaps(bool geometry) {
     if(!scene) return;
@@ -760,37 +1082,58 @@ void InspectionVtkView::applyCaps(bool geometry) {
         cap.actor->SetPosition(offset[0],offset[1],offset[2]);
         if(active && geometry) {
             std::array<vtkSmartPointer<vtkPlane>,3> planes;
+            const auto* bounds=cap.input->GetBounds();
+            bool crosses=false, discarded=false;
             for(int i=0;i<3;++i) if(scene->activeCuts[i]) {
+                const double position=scene->planes[i]->GetOrigin()[i]-offset[i];
+                const double low=bounds[2*i], high=bounds[2*i+1];
+                if(position<low || position>high) {
+                    // A non-crossing half-space either keeps this entire solid
+                    // or prevents every other plane from producing a visible cap.
+                    if(scene->planes[i]->GetNormal()[i]>0 ? position>high : position<low) discarded=true;
+                    continue;
+                }
+                crosses=true;
                 auto plane=vtkSmartPointer<vtkPlane>::New();
-                const auto* origin=scene->planes[i]->GetOrigin();
-                plane->SetOrigin(origin[0]-offset[0],origin[1]-offset[1],origin[2]-offset[2]);
-                plane->SetNormal(scene->planes[i]->GetNormal()); planes[i]=plane;
+                double origin[3]{}; origin[i]=position;
+                plane->SetOrigin(origin); plane->SetNormal(scene->planes[i]->GetNormal()); planes[i]=plane;
             }
-            cap.failed=false;
+            cap.hasFaces=false;
+            if(discarded || !crosses) {
+                cap.actor->VisibilityOff();
+                continue;
+            }
+            bool failed=false;
             vtkNew<vtkAppendPolyData> faces;
             // Section each plane against the original closed surface, then
             // clip that face by the remaining half-spaces. This avoids
             // retriangulating previously generated caps at plane intersections.
             for(int i=0;i<3;++i) if(planes[i]) {
                 vtkNew<vtkCutter> cutter; cutter->SetInputData(cap.input); cutter->SetCutFunction(planes[i]);
+                cutter->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
                 vtkNew<vtkContourTriangulator> triangulator; triangulator->SetInputConnection(cutter->GetOutputPort());
                 triangulator->Update();
-                if(triangulator->GetTriangulationError()) { cap.failed=true; continue; }
+                if(triangulator->GetTriangulationError()) { failed=true; continue; }
                 vtkSmartPointer<vtkPolyData> face=triangulator->GetOutput();
                 for(int j=0;j<3;++j) if(j!=i && planes[j]) {
                     vtkNew<vtkClipPolyData> clip; clip->SetInputData(face); clip->SetClipFunction(planes[j]);
+                    clip->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
                     clip->Update(); face=clip->GetOutput();
                 }
+                vtkNew<vtkFloatArray> axis;
+                axis->SetName("cap_axis");
+                axis->SetNumberOfValues(face->GetNumberOfPoints());
+                axis->FillValue(float(i));
+                face->GetPointData()->AddArray(axis);
                 faces->AddInputData(face);
             }
             ++scene->capBuilds;
-            if(faces->GetNumberOfInputConnections(0)) {
+            if(!failed && faces->GetNumberOfInputConnections(0)) {
                 faces->Update(); vtkPolyDataMapper::SafeDownCast(cap.actor->GetMapper())->SetInputData(faces->GetOutput());
-            } else {
-                vtkNew<vtkPolyData> empty; vtkPolyDataMapper::SafeDownCast(cap.actor->GetMapper())->SetInputData(empty);
+                cap.hasFaces=faces->GetOutput()->GetNumberOfCells()>0;
             }
         }
-        const bool visible=active && !scene->hidden.contains(cap.id) && !cap.failed;
+        const bool visible=active && !scene->hidden.contains(cap.id) && cap.hasFaces;
         cap.actor->SetVisibility(visible);
         const QColor color=selected==cap.id?QColor("#ffbf47"):scene->colors.at(cap.id);
         cap.actor->GetProperty()->SetColor(color.redF(),color.greenF(),color.blueF());
@@ -824,11 +1167,20 @@ QJsonObject InspectionVtkView::pick(double x,double y,QString& error) {
         if(auto found=scene->actorSources.find(actor);found!=scene->actorSources.end()) {
             selectedTarget=scene->source.nodes[found->second].target;
             selected=selectedTarget["id"].toString();
-            selectedTarget["anchor"]=QJsonObject{{"kind","surface_point"},{"position_local",triple(scene->picker->GetMapperPosition())},
+            QJsonObject anchor{{"kind","surface_point"},{"position_local",triple(scene->picker->GetMapperPosition())},
                 {"normal_local",triple(scene->picker->GetMapperNormal())}};
+            const auto& sourceActors=scene->importer->nodeActors().at(scene->source.nodes[found->second].index);
+            if(scene->clip>=0 && scene->picker->GetCellId()>=0) {
+                for(size_t i=0;i<sourceActors.size();++i) if(sourceActors[i]==actor) {
+                    anchor["primitive"]=int(i); anchor["cell"]=qint64(scene->picker->GetCellId());
+                    anchor["sub_id"]=scene->picker->GetSubId(); anchor["pcoords"]=triple(scene->picker->GetPCoords());
+                    break;
+                }
+            }
+            selectedTarget["anchor"]=anchor;
         } else if(auto cap=scene->capTargets.find(actor);cap!=scene->capTargets.end()) {
-            selected=cap->second;
-            for(int index:scene->parts) if(scene->source.nodes[index].target["id"].toString()==selected) selectedTarget=scene->source.nodes[index].target;
+            selected=scene->pickedCap(cap->second);
+            selectedTarget=scene->source.nodes[scene->partIndex.value(selected)].target;
         } else selectedTarget={{"mapped",false},{"name","Source identity unavailable"},{"position_world",triple(scene->picker->GetPickPosition())}};
     }
     applySelection(); update(); changed(); return state();
@@ -864,18 +1216,36 @@ bool InspectionVtkView::applyView(const QJsonObject& view,QString& error) {
         !boundedVector3(anchor["normal_local"]) || !std::isfinite(normalLength) || normalLength<1e-18 || anchor["kind"].toString()!="surface_point")) {
         error="Invalid inspection surface anchor"; return false;
     }
+    if(anchor.contains("primitive") && (!boundedVector3(anchor["pcoords"]) || anchor["primitive"].toInt(-1)<0 ||
+        anchor["cell"].toInteger(-1)<0 || anchor["sub_id"].toInt(-1)<0)) {
+        error="Invalid inspection triangle anchor"; return false;
+    }
+    if(view.contains("animation_pose")) {
+        const auto pose=view["animation_pose"].toObject();
+        const int clip=pose["clip"].toInt(-1);
+        const double seconds=pose["seconds"].toDouble(-1);
+        if(!pose["clip"].isDouble() || pose["clip"].toDouble()!=clip || !pose["seconds"].isDouble() ||
+            clip<0 || clip>=scene->clips.size() || seconds<0 || !std::isfinite(seconds)) { error="Invalid inspection animation pose"; return false; }
+        if(!updatePose(seconds,clip,error)) return false;
+        restartPlaybackClock();
+    }
     if(view.contains("orthographic")) {
         auto settings=config["settings"].toObject(); settings["orthographic"]=view["orthographic"];
         config["settings"]=settings;
         scene->renderer->GetActiveCamera()->SetParallelProjection(view["orthographic"].toBool());
     }
     scene->cuts=normalizedCuts; scene->hidden=hiddenSet; selected=nextSelected; selectedTarget={};
-    if(!selected.isEmpty()) for(int index:scene->parts) if(scene->source.nodes[index].target["id"].toString()==selected) { selectedTarget=scene->source.nodes[index].target; break; }
-    if(!selected.isEmpty() && priorSelection["id"].toString()==selected && !anchor.isEmpty())
-        selectedTarget["anchor"]=QJsonObject{{"kind","surface_point"},{"position_local",anchor["position_local"]},{"normal_local",anchor["normal_local"]}};
+    if(!selected.isEmpty()) selectedTarget=scene->source.nodes[scene->partIndex.value(selected)].target;
+    if(!selected.isEmpty() && priorSelection["id"].toString()==selected && !anchor.isEmpty()) {
+        QJsonObject resolved;
+        for(const auto* key:{"kind","position_local","normal_local","primitive","cell","sub_id","pcoords"})
+            if(anchor.contains(key)) resolved[key]=anchor[key];
+        selectedTarget["anchor"]=resolved;
+    }
+    const auto previousDisplay=scene->display;
     const auto display=view["display"].toObject();
     for(auto it=display.begin();it!=display.end();++it) scene->display[it.key()]=it.value();
-    applyDisplay(); applyCuts(); applyVisibility(); if(!camera.isEmpty()) restoreCamera(camera);
+    applyDisplay(previousDisplay); applyCuts(); applyVisibility(); if(!camera.isEmpty()) restoreCamera(camera);
     return true;
 }
 QJsonObject InspectionVtkView::inspect(const QJsonObject& request,QString& error) {
@@ -911,17 +1281,14 @@ QJsonObject InspectionVtkView::inspect(const QJsonObject& request,QString& error
         if(!validDisplay(request["display"],error)) return {};
         const auto display=request["display"].toObject();
         if(display["explosion"].toDouble()>0 && scene->unmapped) { error="Part explosion requires complete source identity mapping"; return {}; }
-        bool geometry=false;
-        for(auto it=display.begin();it!=display.end();++it) {
-            geometry=geometry || (it.key()=="cap_cuts" && it.value()!=scene->display[it.key()]);
-            scene->display[it.key()]=it.value();
-        }
-        applyDisplay(geometry);
+        const auto previousDisplay=scene->display;
+        for(auto it=display.begin();it!=display.end();++it) scene->display[it.key()]=it.value();
+        applyDisplay(previousDisplay);
     } else if(action=="select") {
         const QString id=targetId(request["target"]);
         if(!id.isEmpty() && !scene->actors.contains(id)) { error="Target identity is unavailable in this model revision"; return {}; }
         selected=id; selectedTarget={}; staleSelection.clear();
-        for(int index:scene->parts) if(scene->source.nodes[index].target["id"].toString()==id) { selectedTarget=scene->source.nodes[index].target; break; }
+        if(!id.isEmpty()) selectedTarget=scene->source.nodes[scene->partIndex.value(id)].target;
         applySelection();
     } else if(action=="hide" || action=="show" || action=="isolate") {
         const QString id=request.contains("target")?targetId(request["target"]):selected;
@@ -953,16 +1320,15 @@ QJsonObject InspectionVtkView::inspect(const QJsonObject& request,QString& error
     } else if(action=="markers") {
         const auto items=request["items"].toArray();
         if(items.size()>200) { error="At most 200 viewport markers are supported"; return {}; }
-        std::vector<std::pair<const inspection::SourceNode*,QJsonArray>> anchors;
+        std::vector<Scene::MarkerTarget> anchors;
         for(const auto& value:items) {
           const auto targets=value.toObject()["targets"].toArray();
           if(targets.size()>16) { error="Each viewport marker may refer to at most 16 targets"; return {}; }
           for(const auto& target:targets) {
             const auto t=target.toObject(),anchor=t["anchor"].toObject();
             if(!vector3(anchor["position_local"])) continue;
-            for(int index:scene->parts) if(scene->source.nodes[index].target["id"]==t["id"]) {
-                anchors.emplace_back(&scene->source.nodes[index],anchor["position_local"].toArray()); break;
-            }
+            auto node=scene->partIndex.constFind(t["id"].toString());
+            if(node!=scene->partIndex.cend()) anchors.push_back({node.value(),anchor});
             if(anchors.size()>200) { error="At most 200 viewport pin anchors are supported"; return {}; }
           }
         }
@@ -971,17 +1337,13 @@ QJsonObject InspectionVtkView::inspect(const QJsonObject& request,QString& error
         double extent=0; for(int i=0;i<3;++i) extent=std::max(extent,scene->bounds[i*2+1]-scene->bounds[i*2]);
         vtkNew<vtkSphereSource> sphere; sphere->SetRadius(std::max(extent*.006,1e-5)); sphere->SetThetaResolution(10); sphere->SetPhiResolution(8); sphere->Update();
         vtkNew<vtkPolyDataMapper> mapper; mapper->SetInputData(sphere->GetOutput());
-        for(const auto& [node,point]:anchors) {
-            double world[3]{}; for(int i=0;i<3;++i) { world[i]=node->world[i*4+3]; for(int j=0;j<3;++j) world[i]+=node->world[i*4+j]*point[j].toDouble(); }
-            vtkNew<vtkActor> actor; actor->SetMapper(mapper); actor->SetPosition(world); actor->PickableOff(); actor->UseBoundsOff();
-            const auto id=node->target["id"].toString();
-            scene->markerPositions[actor]={id,{world[0],world[1],world[2]}};
-            if(const auto offset=scene->offsets.find(id);offset!=scene->offsets.end())
-                actor->SetPosition(world[0]+offset->second[0],world[1]+offset->second[1],world[2]+offset->second[2]);
-            actor->SetVisibility(!scene->hidden.contains(id));
+        for(const auto& target:anchors) {
+            vtkNew<vtkActor> actor; actor->SetMapper(mapper); actor->PickableOff(); actor->UseBoundsOff();
+            scene->markerPositions[actor]=target;
             actor->GetProperty()->SetColor(1,.65,.15); actor->GetProperty()->SetAmbient(1); actor->GetProperty()->SetDiffuse(0);
             scene->renderer->AddActor(actor); scene->markers.push_back(actor);
         }
+        scene->positionMarkers();
     } else { error="Unknown inspection action"; return {}; }
     update();
     if(action!="markers") changed();

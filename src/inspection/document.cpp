@@ -213,6 +213,12 @@ void validateTarget(const QJsonObject& target) {
             vectorValue(anchor["position_local"], "target.anchor.position_local");
         if (anchor.contains("normal_local"))
             vectorValue(anchor["normal_local"], "target.anchor.normal_local", true);
+        if (anchor.contains("primitive")) {
+            integerValue(anchor["primitive"], "target.anchor.primitive", 0, 4095);
+            integerValue(anchor["cell"], "target.anchor.cell", 0, std::numeric_limits<int>::max());
+            integerValue(anchor["sub_id"], "target.anchor.sub_id", 0, std::numeric_limits<int>::max());
+            vectorValue(anchor["pcoords"], "target.anchor.pcoords");
+        }
         if (kind == "surface_point" && !anchor.contains("position_local"))
             fail("Surface-point anchor requires position_local");
     }
@@ -226,6 +232,13 @@ void targetReferences(const QJsonValue& value, const QString& field, int maximum
 }
 
 void validateView(const QJsonObject& view) {
+    if(view.contains("animation_pose")) {
+        const auto pose=objectValue(view["animation_pose"],"view.animation_pose");
+        integerValue(pose["clip"],"view.animation_pose.clip",0,255);
+        const auto seconds=pose["seconds"];
+        if(!seconds.isDouble() || !std::isfinite(seconds.toDouble()) || seconds.toDouble()<0)
+            fail("Invalid view animation time");
+    }
     if (view.contains("camera")) {
         const auto camera = objectValue(view["camera"], "view.camera");
         for (const auto* key : {"position", "focal", "up"})

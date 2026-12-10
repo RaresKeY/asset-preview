@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Fixtures drive the viewer as a user. Agent-specific cases mark their own sender.
+unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CODEX_SESSION_ID CLAUDECODE ASSET_PREVIEW_AGENT
 preview_project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 preview_test_mode="${1:-functional}"
 if (( $# )); then shift; fi
@@ -27,10 +29,14 @@ case "$preview_test_mode" in
             -o "$preview_test_directory/selection-check" "${preview_qt_flags[@]}"
         if [[ "$preview_test_mode" == selection-gpu ]]; then
             "$preview_project_root/tools/offscreen.sh" env ASSET_PREVIEW_GPU_TEST=1 "$preview_test_directory/selection-check"
+            "$preview_project_root/tools/offscreen.sh" env ASSET_PREVIEW_SELECTION_GPU=1 python "$preview_project_root/tests/selection_integration.py" "$@"
         else
             QT_QPA_PLATFORM=offscreen "$preview_test_directory/selection-check"
+            QT_QPA_PLATFORM=offscreen python "$preview_project_root/tests/selection_integration.py" "$@"
         fi
-        QT_QPA_PLATFORM=offscreen python "$preview_project_root/tests/selection_integration.py" "$@"
+        ;;
+    notifications-gpu)
+        exec "$preview_project_root/tools/offscreen.sh" env ASSET_PREVIEW_FILES_NATIVE=1 python "$preview_project_root/tests/agent_notifications.py" "$@"
         ;;
     files|files-gpu)
         preview_test_directory="$(mktemp -d /tmp/asset-preview-files.XXXXXX)"
@@ -133,6 +139,7 @@ case "$preview_test_mode" in
             -o "$preview_test_directory/diagnostics-check" "${preview_qt_flags[@]}"
         "$preview_test_directory/diagnostics-check"
         ;;
+    agy-sidebar-gpu) exec "$preview_project_root/tools/offscreen.sh" env ASSET_PREVIEW_FILES_NATIVE=1 python "$preview_project_root/tests/agy_sidebar_integration.py" "$@" ;;
     terminal-gpu) exec "$preview_project_root/tools/offscreen.sh" python "$preview_project_root/tests/terminal_environment_integration.py" "$@" ;;
     backend-compatibility) python "$preview_project_root/tests/backend_compatibility.py" "$@" ;;
     rebuild-activation) python "$preview_project_root/tests/rebuild_activation.py" "$@" ;;
@@ -270,5 +277,5 @@ case "$preview_test_mode" in
     optimization-gpu) exec "$preview_project_root/tools/offscreen.sh" env ASSET_PREVIEW_GPU_TEST=1 python "$preview_project_root/tests/optimization_integration.py" "$@" ;;
     functional) QT_QPA_PLATFORM=offscreen python "$preview_project_root/tests/integration.py" "$@" ;;
     gpu) exec "$preview_project_root/tools/offscreen.sh" env ASSET_PREVIEW_GPU_TEST=1 python "$preview_project_root/tests/integration.py" "$@" ;;
-    *) printf 'Usage: %s [functional|topology-gpu|four-view-gpu|gallery|gallery-gpu|files|files-gpu|thumbnail-queue|content-thumbnails|content-thumbnails-gpu|thumbnail-publication-gpu|model-reload-publication-gpu|wayland-gpu|overview-paint|overview-paint-wayland|overview-dispatch|async-loading|async-loading-gpu|model-snapshot-gpu|model-interaction-gpu|responsiveness|responsiveness-gpu|crash-logging|gpu|projects|projects-gpu|overview|overview-gpu|preview-cache|cache-diagnostics|terminal-gpu|backend-compatibility|rebuild-activation|references-gpu|compact-gpu|reference-media-gpu|codex-origin|material-model|audio-waveform|animation|animation-gpu|video-controls|metadata|texture-preview|gltf-import|gltf-image-decode-gpu|placement|inspection-document|inspection-cli|inspection-matching|inspection-panel|packaged|theme|theme-gpu|optimization|optimization-gpu] [unittest arguments]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [functional|notifications-gpu|topology-gpu|four-view-gpu|gallery|gallery-gpu|files|files-gpu|thumbnail-queue|content-thumbnails|content-thumbnails-gpu|thumbnail-publication-gpu|model-reload-publication-gpu|wayland-gpu|overview-paint|overview-paint-wayland|overview-dispatch|async-loading|async-loading-gpu|model-snapshot-gpu|model-interaction-gpu|responsiveness|responsiveness-gpu|crash-logging|gpu|projects|projects-gpu|overview|overview-gpu|preview-cache|cache-diagnostics|terminal-gpu|agy-sidebar-gpu|backend-compatibility|rebuild-activation|references-gpu|compact-gpu|reference-media-gpu|codex-origin|material-model|audio-waveform|animation|animation-gpu|video-controls|metadata|texture-preview|gltf-import|gltf-image-decode-gpu|placement|inspection-document|inspection-cli|inspection-matching|inspection-panel|packaged|theme|theme-gpu|optimization|optimization-gpu] [unittest arguments]\n' "$0" >&2; exit 2 ;;
 esac

@@ -28,8 +28,9 @@ preview="${ASSET_PREVIEW_PROJECT:-$HOME/workspace/asset-preview}/bin/asset-previ
 "$preview" project list --json
 ```
 
-`add` and `material` normally choose the sent view as the project's current
-preview, including an unchanged reconnection. Use `--no-current` for supporting
+With the default view protection, agent sends and `project current` put the
+requested preview in the user's notification list. With protection switched off,
+`add` and `material` choose the sent view as the project's current preview. Use `--no-current` for supporting
 views so a batch of diagnostics does not replace the intended main output.
 The first member of an empty project becomes its current preview. Ordinary
 output watching refreshes the chosen view; file timestamps do not choose a
@@ -66,8 +67,8 @@ Legacy ungrouped entries remain accessible through Overview and share a fallback
 pane in Projects.
 
 The user's layout/filter is separate from agent publication. Do not send layout,
-select, zoom or gui commands merely to publish a current preview. If already
-watching Projects, the user sees that project's pane update; other project panes,
+select, zoom or gui commands merely to publish a current preview. With protection off, a user already
+watching Projects sees that project's pane update; other project panes,
 window placement and focus remain in place. Hiding/minimizing suspends all panes.
 Read `status --json`: `projects[].current`, membership, active flags and successful
 revisions establish what was chosen and what actually loaded.

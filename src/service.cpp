@@ -1,13 +1,18 @@
 #include "animation_time.h"
+#include "inspection/part_previews.h"
 #include "crash_log.h"
 #include "registry_limits.h"
 #include "codex_panel.h"
+#include "agy_conversation.h"
 #include "reference_editor.h"
 #include <QDockWidget>
 #include "service.h"
+#include "incoming_previews.h"
+#include <QScopedValueRollback>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLineEdit>
+#include <QBuffer>
 #include <QtOpenGLWidgets/QOpenGLWidget>
 #include "native_overlay.h"
 #include "loading_label.h"
@@ -88,22 +93,34 @@
 #include <QTime>
 #include <QUrl>
 #include <QUuid>
+#include "platform_compat.h"
 #include <algorithm>
 #include <csignal>
+#ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
 
 namespace {
-constexpr qsizetype MaxMessage = 1024 * 1024;
+constexpr qsizetype MaxMessage = 10 * 1024 * 1024;
+constexpr qsizetype MaxCloseActions = 32;
 using preview::MaxPreviewRegistrations;
+using preview::MaxProjects;
 QJsonObject runtimeTiming;
 QJsonObject success(QJsonObject data = {}) { data.insert("ok", true); return data; }
 QJsonObject failure(const QString& error) { return {{"ok", false}, {"error", error}}; }
 QJsonObject previewLimitReached() {
     return failure(QStringLiteral("Preview limit reached (%1)").arg(MaxPreviewRegistrations));
+}
+QString projectLimitMessage() {
+    return QStringLiteral("Project limit reached (%1)").arg(MaxProjects);
+}
+QJsonObject projectLimitReached() {
+    return failure(projectLimitMessage());
 }
 QString compactTriangleCount(qint64 count) {
     const QLocale locale;
@@ -117,10 +134,7 @@ QString compactTriangleCount(qint64 count) {
     return locale.toString(value,'f',value==std::floor(value)?0:1)+QLatin1Char(suffixes[unit]);
 }
 QString stamp(const QString& path) {
-    struct stat s{};
-    if (::stat(QFile::encodeName(path).constData(), &s)) return "missing";
-    return QString("%1:%2:%3:%4:%5:%6:%7:%8").arg(s.st_dev).arg(s.st_ino).arg(s.st_size)
-        .arg(s.st_mtim.tv_sec).arg(s.st_mtim.tv_nsec).arg(s.st_ctim.tv_sec).arg(s.st_ctim.tv_nsec).arg(s.st_mode);
+    return preview::fileStamp(path);
 }
 bool imagePath(const QString& path) {
     static const QSet<QString> formats{"png","jpg","jpeg","webp","bmp","tif","tiff","svg","exr","hdr"};
@@ -133,6 +147,41 @@ bool videoPath(const QString& path) {
 bool audioPath(const QString& path) {
     static const QSet<QString> formats{"wav","wave","mp3","flac","ogg","oga","opus","m4a","aac","aiff","aif","wma","ape"};
     return formats.contains(QFileInfo(path).suffix().toLower());
+}
+bool rasterHeader(const QString& path) {
+    if (!QFileInfo(path).isFile()) return false;
+#ifdef _WIN32
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+#else
+    const int fd=::open(QFile::encodeName(path).constData(),O_RDONLY|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return false;
+    const auto closeFile=qScopeGuard([fd] { ::close(fd); });
+    struct stat status{};
+    if (::fstat(fd,&status)!=0 || !S_ISREG(status.st_mode)) return false;
+    QFile file;
+    if (!file.open(fd,QIODevice::ReadOnly)) return false;
+#endif
+    auto header=file.read(4096);
+    QBuffer buffer(&header);
+    buffer.open(QIODevice::ReadOnly);
+    static const QSet<QByteArray> formats{"png","jpeg","webp","bmp","tiff","exr","hdr"};
+    return formats.contains(QImageReader::imageFormat(&buffer).toLower());
+}
+QString inferKind(const QString& path) {
+    if (path.endsWith(".selection.json",Qt::CaseInsensitive)) return "selection";
+    if (path.endsWith(".ptex",Qt::CaseInsensitive) || path.endsWith(".materialgraph.json",Qt::CaseInsensitive)) return "graph";
+    if (audioPath(path)) return "audio";
+    if (videoPath(path)) return "video";
+    if (imagePath(path) || rasterHeader(path)) return "image";
+    return FilePreview::isTextPath(path)?"file":"model";
+}
+bool rasterComparisonInput(const QString& path,bool allowMissing) {
+    return rasterHeader(path) || (allowMissing && !QFileInfo::exists(path) &&
+        imagePath(path) && QFileInfo(path).suffix().compare("svg",Qt::CaseInsensitive)!=0);
+}
+QString beforeImageId(const QString& id) {
+    return "before-"+QString::fromLatin1(preview::sha256(id.toUtf8()).toHex().left(32));
 }
 bool playbackKind(const QString& kind) { return kind=="video" || kind=="audio"; }
 QJsonArray droppedFiles(const QMimeData* mime) {
@@ -231,7 +280,12 @@ public:
             playback=new VideoControls(this,kind=="audio");
             if (kind=="audio") playback->setStyleSheet(style);
         }
-        if (kind=="model") { animation=new AnimationControls(this); setNativeOverlay(animation,native); animation->hide(); }
+        if (kind=="model") {
+            animation=new AnimationControls(this);
+            dockAnimation=native && QGuiApplication::platformName().startsWith("wayland");
+            setNativeOverlay(animation,native && !dockAnimation);
+            animation->hide();
+        }
         idle.setSingleShot(true); idle.setInterval(700);
         connect(&idle,&QTimer::timeout,this,[this] {
             if (!videoReady || !isVisible() || QGuiApplication::mouseButtons()!=Qt::NoButton ||
@@ -306,6 +360,15 @@ public:
         const bool available=!metrics["animations"].toArray().isEmpty();
         if (animationAvailable!=available) { animationAvailable=available; updateOverlays(); place(); }
     }
+    void setPartPreviews(const QString& key,const QString& summary,const QJsonArray& pages,std::function<QImage(int)> fetch) {
+        if(!partPreviews && summary.isEmpty()) return;
+        if(!partPreviews) {
+            partPreviews=new preview::PartPreviews(this);
+            setNativeOverlay(partPreviews,header->testAttribute(Qt::WA_NativeWindow));
+            partPreviews->hide();
+        }
+        partPreviews->setContent(key,summary,pages,std::move(fetch)); place();
+    }
     void setFullscreen(bool value) {
         setFrameShape(value?QFrame::NoFrame:QFrame::StyledPanel);
         if (playback) playback->setFullscreen(value);
@@ -357,6 +420,7 @@ public:
                 {"native_project_pane",nativeProjectPane},
                 {"visible",item.second->isVisible()},{"loading",item.second->property("loading").toBool()}};
         }
+        if(partPreviews) result["part_maps"]=partPreviews->describe(window);
         QJsonArray panes;
         for(auto* label:fourLabels)panes.append(QJsonObject{{"label",label->text()},{"visible",label->isVisible()}});
         result["axis_panes"]=panes;
@@ -367,7 +431,8 @@ public:
         for(auto* label:fourLabels)if(label->isVisible())painter.drawPixmap(label->mapTo(window,QPoint()),label->grab());
         if(presentation.integratedHeader) return;
         for (auto* widget: {static_cast<QWidget*>(header),static_cast<QWidget*>(controls),static_cast<QWidget*>(footer),
-                           static_cast<QWidget*>(triangles),static_cast<QWidget*>(playback),static_cast<QWidget*>(animation)})
+                           static_cast<QWidget*>(triangles),static_cast<QWidget*>(playback),static_cast<QWidget*>(animation),
+                           static_cast<QWidget*>(partPreviews)})
             if (widget && widget->isVisible()) {
                 const auto origin=widget->mapTo(window,QPoint());
                 painter.save();
@@ -450,19 +515,29 @@ private:
             playback->setGeometry(inset,std::max(inset,height()-inset-barHeight),badgeWidth,barHeight);
             playback->layout()->activate();
         }
+        int transportHeight=0;
         if (animation && animationAvailable) {
             animation->setCondensed(height()<145);
             const int barHeight=animation->sizeHint().height();
             animation->setGeometry(inset,std::max(inset,height()-inset-barHeight),badgeWidth,barHeight);
+
             animation->layout()->activate();
             triangleTop=std::max(inset,animation->y()-28);
+            if (dockAnimation) transportHeight=barHeight+2*inset;
         }
+        // Keep the Wayland OpenGL subsurface above the raster transport.
+        if(content->contentsMargins().bottom()!=transportHeight) content->setContentsMargins(0,0,0,transportHeight);
         // This is a native window. Moving it to the static-model position and
         // then above the transport flashes both locations on playback reflow.
         triangles->setGeometry(inset,triangleTop,std::min(badgeWidth,triangles->sizeHint().width()),24);
         // Readout changes request layout while playing. Existing overlays keep
         // their stacking order; cycling native siblings to the top adds churn.
+        if(partPreviews) {
+            const int top=inset+headerHeight+4+(footer->isHidden()?0:footer->height()+4);
+            partPreviews->placeAt(width()-inset,triangleTop-4,badgeWidth,triangleTop-4-top);
+        }
         if(restack) {
+            if(partPreviews && partPreviews->isVisible()) partPreviews->raise();
             for(auto* label:fourLabels)label->raise();
             header->raise(); controls->raise(); footer->raise(); triangles->raise();
             if(playback)playback->raise();
@@ -472,13 +547,14 @@ private:
     QString fullTitle, fullPath, statusText, triangleText;
     PreviewPresentation presentation;
     QFrame *header, *controls;
+    preview::PartPreviews* partPreviews=nullptr;
     QLabel *name, *triangles;
     QList<QLabel*> fourLabels;
     QVBoxLayout* content;
     bool video=false, videoReady=false, paused=false, idleHidden=false, keyboardControls=false;
     bool idleTransition=false;
     bool inFullscreen=false, awaitingFullscreenInput=false;
-    bool animationAvailable=false;
+    bool animationAvailable=false, dockAnimation=false;
     QPoint pointerPosition=QCursor::pos();
     QTimer idle;
     QWindow* nativeSurface=nullptr;
@@ -486,7 +562,22 @@ private:
 };
 }
 
-Service::Service(QString sock, QString state) : socketPath(std::move(sock)), statePath(std::move(state)) {
+void PreviewWindow::refreshPartPreviews(const QString& id,const QJsonObject& state) {
+    const auto entry=service->entries.value(id);
+    if(!entry || !entry->card || !entry->view) return;
+    const QString key=state["revision"].toString()+state["dependency_revision"].toString()+state["selected"].toString();
+    const auto details=state["part_details"].toObject();
+    const auto summary=details.isEmpty()?QString():QString("%1 tris · %2 maps")
+        .arg(QLocale().toString(details["triangles"].toInteger())).arg(details["map_count"].toInt());
+    static_cast<PreviewCard*>(entry->card)->setPartPreviews(key,summary,details["images"].toArray(),[this,id](int index) {
+        const auto current=service->entries.value(id);
+        return current && current->view?current->view->inspectionImage(index):QImage{};
+    });
+}
+
+Service::Service(QString sock, QString state, QString runtime)
+    : socketPath(std::move(sock)), statePath(std::move(state)),
+      runtimePath(runtime.isEmpty()?(preview::isNamedPipePath(socketPath)?statePath:QFileInfo(socketPath).absolutePath()):std::move(runtime)) {
     cache.setDiagnosticsDirectory(statePath);
     projectPreloadDelay.setSingleShot(true); projectPreloadDelay.setInterval(250);
     connect(&projectPreloadDelay,&QTimer::timeout,this,[this] { preloadReturnTarget(true); });
@@ -509,9 +600,17 @@ Service::Service(QString sock, QString state) : socketPath(std::move(sock)), sta
                 if (!socket->canReadLine()) return;
                 socket->setProperty("answered", true);
                 QJsonParseError error;
-                auto doc = QJsonDocument::fromJson(socket->readLine(MaxMessage), &error);
+                auto doc = QJsonDocument::fromJson(socket->readLine(MaxMessage + 1), &error);
+                auto message=doc.object();
+                // Keep the live messaging capability out of the registry, notifications and diagnostics.
+                const auto channel=message.take("agy_channel").toObject();
                 auto response = error.error == QJsonParseError::NoError && doc.isObject()
-                    ? request(doc.object()) : failure("Invalid JSON object");
+                    ? request(message,incomingAgentRequest(socket,message)) : failure("Invalid JSON object");
+                const auto method=message["method"].toString();
+                if (response["ok"].toBool() && !channel.isEmpty() && (method=="add" || method=="show" || method=="open")) {
+                    const auto source=method=="add"?message["entry"].toObject():message;
+                    agyChannels.remember(source["agy"].toObject()["conversation_id"].toString(),channel);
+                }
                 socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n');
                 socket->disconnectFromServer();
             });
@@ -528,7 +627,7 @@ bool Service::eventFilter(QObject* watched, QEvent* event) {
 bool Service::start(QString& error) {
     QElapsedTimer clock; clock.start();
     bool prunedProjects=false;
-    thumbnailDirectory=preview::prepareThumbnailJobs(QFileInfo(socketPath).absolutePath());
+    thumbnailDirectory=preview::prepareThumbnailJobs(runtimePath);
     QFile state(statePath + "/previews.json");
     if (state.exists()) {
         if (!state.open(QIODevice::ReadOnly) || state.size() > preview::MaxRegistryBytes) { error="Cannot read preview state"; return false; }
@@ -555,12 +654,19 @@ bool Service::start(QString& error) {
             const auto invalid=validate(config,true);
             if (!invalid.isEmpty()) { error="Invalid saved preferences: "+invalid; return false; }
         }
-        for (const auto& row : doc.object()["entries"].toArray()) {
+        const auto savedEntries=doc.object()["entries"].toArray();
+        QSet<QString> savedIds;
+        for (const auto& row:savedEntries) savedIds.insert(row.toObject()["id"].toString());
+        auto pairSlots=MaxPreviewRegistrations-savedEntries.size();
+        for (const auto& row:savedEntries) {
             auto config=row.toObject();
             // Older shortcut lookups inserted a null partner into unpaired registrations.
             if (config.value("toggle_with").isNull()) config.remove("toggle_with");
-            auto result=add(config, true);
+            const bool recoverPair=pairSlots>0 && config["kind"]=="file" && config.contains("before") &&
+                !savedIds.contains(beforeImageId(config["id"].toString()));
+            auto result=add(config,true,true,{},false,recoverPair);
             if (!result["ok"].toBool()) { error="Invalid saved preview: " + result["error"].toString(); return false; }
+            if (result.contains("before_id")) --pairSlots;
         }
         layout=doc.object()["layout"].toString("overview");
         if (layout != "single" && layout != "grid" && layout != "overview" && layout != "projects" && layout != "gallery") { error="Invalid saved layout"; return false; }
@@ -568,7 +674,7 @@ bool Service::start(QString& error) {
         if (gridSize<2 || gridSize>4 || (doc.object().contains("grid_size") && doc.object()["grid_size"].toDouble()!=gridSize)) { error="Invalid saved grid size"; return false; }
         const auto state=doc.object();
         if (state.contains("projects") && !state["projects"].isArray()) { error="Invalid saved projects"; return false; }
-        if (state["projects"].toArray().size()>256) { error="Project limit reached (256)"; return false; }
+        if (state["projects"].toArray().size()>MaxProjects) { error=projectLimitMessage(); return false; }
         for (const auto& value:state["projects"].toArray()) {
             const auto project=value.toObject(); const auto id=project["id"].toString();
             static const QRegularExpression valid("^[A-Za-z0-9_-]{1,64}$");
@@ -586,7 +692,7 @@ bool Service::start(QString& error) {
         for (const auto& id:order) {
             const auto project=entries[id]->config.value("project").toString();
             if (!project.isEmpty() && !projects.contains(project)) {
-                if (projects.size()>=256) { error="Project limit reached (256)"; return false; }
+                if (projects.size()>=MaxProjects) { error=projectLimitMessage(); return false; }
                 projects[project]=QJsonObject{{"label",project},{"current",id}}; projectOrder.append(project);
             }
         }
@@ -600,11 +706,20 @@ bool Service::start(QString& error) {
         if ((state.contains("group_projects") && !state["group_projects"].isBool()) ||
             (state.contains("project_filter") && !state["project_filter"].isString())) { error="Invalid saved project filters"; return false; }
         groupByProject=state["group_projects"].toBool(true); projectFilterId=state["project_filter"].toString();
+        if (state.contains("overview_unviewed_only") && !state["overview_unviewed_only"].isBool()) { error="Invalid saved unviewed filter"; return false; }
+        if (state.contains("overview_incoming_only") && !state["overview_incoming_only"].isBool()) { error="Invalid saved incoming filter"; return false; }
+        overviewUnviewedOnly=state["overview_unviewed_only"].toBool();
+        overviewIncomingOnly=state["overview_incoming_only"].toBool();
+        if (overviewUnviewedOnly && overviewIncomingOnly) { error="Invalid saved overview filters"; return false; }
         if (!projectFilterId.isEmpty() && projectFilterId!="@ungrouped" && !projects.contains(projectFilterId)) { error="Unknown saved project filter"; return false; }
         projectGridSize=state["project_grid_size"].toInt(0);
         if ((state.contains("project_grid_size") && (!state["project_grid_size"].isDouble() || state["project_grid_size"].toDouble()!=projectGridSize)) ||
             (projectGridSize!=0 && (projectGridSize<2 || projectGridSize>4))) { error="Invalid saved project grid size"; return false; }
-        selected=doc.object()["selected"].toString();
+        selected=state["selected"].toString(order.value(0));
+        newestUngrouped=projectCurrent({});
+        ungroupedCurrent=state["ungrouped_current"].toString(newestUngrouped);
+        if(!entries.contains(ungroupedCurrent) || !entries[ungroupedCurrent]->config.value("project").toString().isEmpty())
+            ungroupedCurrent=newestUngrouped;
         if (doc.object().contains("comparison")) {
             if (!doc.object()["comparison"].isArray()) { error="Invalid saved comparison"; return false; }
             for (const auto& id:doc.object()["comparison"].toArray()) {
@@ -620,21 +735,26 @@ bool Service::start(QString& error) {
         // Older registries retained empty groups forever. Waiting groups now
         // belong to the creating session, so restore only populated projects.
         QSet<QString> populated;
-        for(const auto& id:projectOrder)if(!projectCurrent(id).isEmpty()) {
-            populated.insert(id); populated.insert(projects.value(id).toObject()["parent"].toString());
+        for (const auto& id : order) {
+            const auto project = entries[id]->config.value("project").toString();
+            if (!project.isEmpty()) {
+                populated.insert(project);
+                populated.insert(projects.value(project).toObject()["parent"].toString());
+            }
         }
         for(const auto& id:QStringList(projectOrder)) if(!populated.contains(id)) {
             projects.remove(id); projectOrder.removeAll(id); prunedProjects=true;
             if(projectFilterId==id)projectFilterId.clear();
         }
     }
-    if (!entries.contains(selected)) selected=order.value(0);
+    if (!selected.isEmpty() && !entries.contains(selected)) selected=order.value(0);
     if(prunedProjects) {
         try { save(); }
         catch(const std::exception& e) { error=QString("Cannot prune old projects: ")+e.what(); return false; }
     }
     if (entries.contains(selected) && entries[selected]->config.value("inspection").toObject()["enabled"].toBool()) inspectionId=selected;
     runtimeTiming["restore_ms"]=clock.nsecsElapsed()/1e6;
+    loadIncoming();
     Theme::apply(theme);
     QLocalServer::removeServer(socketPath);
     if (!server.listen(socketPath)) { error=server.errorString(); return false; }
@@ -643,15 +763,28 @@ bool Service::start(QString& error) {
 }
 void Service::save() {
     QJsonArray rows;
-    for (const auto& id : order) rows.append(entries[id]->config);
+    QHash<QString,QString> lastMembers;
+    QSet<QString> memberIds;
+    memberIds.reserve(order.size());
+    for (const auto& id : order) {
+        const auto& config = entries[id]->config;
+        rows.append(config);
+        lastMembers[config.value("project").toString()] = id;
+        memberIds.insert(id);
+    }
+    auto currentFor = [&](const QString& project) -> QString {
+        const auto current = projects.value(project).toObject()["current"].toString();
+        if (memberIds.contains(current) && entries[current]->config.value("project").toString() == project) return current;
+        return lastMembers.value(project);
+    };
     QJsonArray projectState;
     QJsonObject nextProjects; QStringList nextProjectOrder;
     QSet<QString> persistedProjects;
     QSet<QString> parentsWithMembers;
-    for(const auto& id:projectOrder)if(!projectCurrent(id).isEmpty())
+    for(const auto& id:projectOrder)if(!currentFor(id).isEmpty())
         parentsWithMembers.insert(projects.value(id).toObject()["parent"].toString());
     for(const auto& id:projectOrder) {
-        auto metadata=projects.value(id).toObject(); const auto current=projectCurrent(id);
+        auto metadata=projects.value(id).toObject(); const auto current=currentFor(id);
         // Membership comes from order, since bulk close persists before tearing
         // down live entries. Keep never-populated waiting groups only in RAM.
         if(current.isEmpty() && !metadata["current"].toString().isEmpty() && !parentsWithMembers.contains(id))continue;
@@ -667,30 +800,38 @@ void Service::save() {
     QSaveFile file(statePath + "/previews.json");
     if (!file.open(QIODevice::WriteOnly)) throw std::runtime_error(file.errorString().toStdString());
     file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
-    const QJsonDocument document(QJsonObject{{"version",1},{"entries",rows},{"selected",selected},{"layout",layout},{"grid_size",gridSize},{"preferences",preferences},
+    // Ungrouped has no project record. Keep its current pane through background sends and later unrelated saves.
+    const auto latest=currentFor({});
+    auto ungrouped=ungroupedCurrent;
+    if((!backgroundPublication && latest!=newestUngrouped) || !memberIds.contains(ungrouped) ||
+       !entries[ungrouped]->config.value("project").toString().isEmpty())ungrouped=latest;
+    const QJsonDocument document(QJsonObject{{"version",1},{"ungrouped_current",ungrouped},{"entries",rows},{"selected",selected},{"layout",layout},{"grid_size",gridSize},{"preferences",preferences},
         {"comparison",QJsonArray::fromStringList(comparison)},{"camera_sync",cameraSync},{"theme",theme},{"close_behavior",closeBehavior},
-        {"projects",projectState},{"project_grid_size",projectGridSize},{"group_projects",groupByProject},{"project_filter",savedFilter}});
+        {"projects",projectState},{"project_grid_size",projectGridSize},{"group_projects",groupByProject},{"project_filter",savedFilter},
+        {"overview_unviewed_only",overviewUnviewedOnly},{"overview_incoming_only",overviewIncomingOnly}});
     auto data=document.toJson();
     if (data.size()>preview::MaxRegistryBytes) data=document.toJson(QJsonDocument::Compact);
     if (data.size()>preview::MaxRegistryBytes) throw std::runtime_error("Preview registry exceeds its saved size limit");
     if (file.write(data) != data.size() || !file.commit()) throw std::runtime_error("Cannot save preview registry");
     // Publish cleanup and fallback pointers only after the atomic write succeeds.
     projects=nextProjects; projectOrder=nextProjectOrder; projectFilterId=nextFilter;
+    newestUngrouped=latest; ungroupedCurrent=ungrouped;
 }
 QString Service::validate(QJsonObject& c, bool restore) {
     if (QJsonDocument(c).toJson(QJsonDocument::Compact).size()>8192) return "Preview configuration exceeds 8 KiB";
-    if (c.contains("codex")) {
-        const auto error=validateCodexOrigin(c["codex"]); if (!error.isEmpty()) return error;
-    }
+    if (restore && c.contains("viewed") && !c["viewed"].isBool()) return "Invalid saved viewed status";
+    if (const auto error=validateAgentOrigin(c); !error.isEmpty()) return error;
+    if (c.contains("agy_channel")) return "agy_channel belongs on the request, outside the saved entry";
+    static const QRegularExpression validId("^[A-Za-z0-9_-]{1,64}$");
     if (c.contains("project") && (!c.value("project").isString() ||
-        (!c.value("project").toString().isEmpty() && !QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(c.value("project").toString()).hasMatch())))
+        (!c.value("project").toString().isEmpty() && !validId.match(c.value("project").toString()).hasMatch())))
         return "Project ID must use 1..64 letters, digits, underscores or hyphens";
     QString path=c["path"].toString();
     if (path.isEmpty() || !QFileInfo(path).isAbsolute()) return "An absolute output file path is required";
     if (!restore && QFileInfo(path).isDir()) return "Output must be a file";
     c["path"]=absolute(path);
     QString kind=c["kind"].toString("auto");
-    if (kind == "auto") kind=path.endsWith(".selection.json",Qt::CaseInsensitive)?"selection":path.endsWith(".ptex",Qt::CaseInsensitive) || path.endsWith(".materialgraph.json",Qt::CaseInsensitive)?"graph":audioPath(path)?"audio":videoPath(path)?"video":imagePath(path)?"image":FilePreview::isTextPath(path)?"file":"model";
+    if (kind=="auto") kind=c.contains("before")?QStringLiteral("file"):inferKind(path);
     if (kind != "image" && kind != "model" && kind != "material" && kind != "video" && kind != "audio" && kind != "graph" && kind != "file" && kind != "selection") return "Kind must be image, model, material, video, audio, graph, file or selection";
     if (c.contains("decisions")) {
         const auto target=c["decisions"].toString();
@@ -747,11 +888,11 @@ QString Service::validate(QJsonObject& c, bool restore) {
     }
     QString id=c["id"].toString();
     if (id.isEmpty()) id=QUuid::createUuid().toString(QUuid::Id128).left(12);
-    if (!QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(id).hasMatch()) return "ID must use letters, digits, underscores or dashes (max 64)";
+    if (!validId.match(id).hasMatch()) return "ID must use letters, digits, underscores or dashes (max 64)";
     c["id"]=id;
     if (c.contains("toggle_with")) {
         const auto partner=c["toggle_with"].toString();
-        if (kind!="image" || partner==id || !QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(partner).hasMatch())
+        if (kind!="image" || partner==id || !validId.match(partner).hasMatch())
             return "toggle_with requires the ID of a different image preview";
     }
     QString label=c["label"].toString(QFileInfo(path).fileName());
@@ -795,7 +936,7 @@ QString Service::validate(QJsonObject& c, bool restore) {
         if(!settings.contains("four_view"))settings.insert("four_view",settings.value("quad_view"));
         settings.remove("quad_view");
     }
-    const QSet<QString> known{"edge_topology","four_view","grid","axes","edges","orthographic","nearest","light","background","shape","roughness","metallic","materials","textures","texture_quality","ovoxel_mode","lock_horizon","up_axis","front_axis","lighting","paused","muted","loop","triangles","animation","animation_speed","animation_stepped","animation_fps","preview_model","preview_shape","file_mode","file_wrap","file_context"};
+    const QSet<QString> known{"edge_topology","four_view","grid","axes","edges","orthographic","nearest","light","background","shape","roughness","metallic","materials","textures","texture_quality","ovoxel_mode","lock_horizon","up_axis","front_axis","lighting","paused","muted","loop","triangles","animation","animation_speed","animation_stepped","animation_fps","animation_smooth_holds","preview_model","preview_shape","file_mode","file_wrap","file_context"};
     for (auto i=settings.begin();i!=settings.end();++i) {
         if (!known.contains(i.key())) return "Unknown setting: " + i.key();
         if(i.key()=="edge_topology") {
@@ -833,10 +974,13 @@ QString Service::validate(QJsonObject& c, bool restore) {
         else if (i.key()=="animation_stepped") {
             if (kind!="model" || !i.value().isBool()) return "Stepped animation requires a model and boolean";
         }
+        else if (i.key()=="animation_smooth_holds") {
+            if (kind!="model" || !i.value().isBool()) return "Interpolate holds requires a model and boolean";
+        }
         else if (i.key()=="animation_speed") {
             const double speed=i.value().toDouble();
-            if (kind!="model" || !i.value().isDouble() || !std::isfinite(speed) || speed<.1 || speed>4)
-                return "Animation speed requires a model and a value from 0.1 to 4";
+            if (kind!="model" || !i.value().isDouble() || !std::isfinite(speed) || speed<preview::MinAnimationSpeed || speed>preview::MaxAnimationSpeed)
+                return "Animation speed requires a model and a value from 0.001 to 16";
         }
         else if (i.key()=="background") { if (!QSet<QString>{"dark","light","checker"}.contains(i.value().toString())) return "Invalid background"; }
         else if (i.key()=="shape") { if (!QSet<QString>{"sphere","cube","plane"}.contains(i.value().toString())) return "Invalid material shape"; }
@@ -864,22 +1008,68 @@ QString Service::validate(QJsonObject& c, bool restore) {
     c["timeout"]=c.value("timeout").toDouble(120);
     return {};
 }
-QJsonObject Service::add(QJsonObject config, bool restore, bool makeCurrent, const QString& projectLabel,bool projectMetadataChanged) {
+QJsonObject Service::add(QJsonObject config, bool restore, bool makeCurrent, const QString& projectLabel,bool projectMetadataChanged,bool recoverPair) {
     const auto previousProjects=projects; const auto previousProjectOrder=projectOrder;
     bool committed=restore;
     const auto projectRollback=qScopeGuard([&] { if (!committed) { projects=previousProjects; projectOrder=previousProjectOrder; } });
     const auto oldComparison=comparison;
+    const auto oldSelected=selected;
+    if (!restore) config.remove("viewed");
+    QString beforePath;
+    const auto requestedKind=config.value("kind").toString("auto");
+    const bool textPair=requestedKind=="file";
+    if (config.contains("before") && (requestedKind=="auto" || requestedKind=="image" ||
+        (textPair && (!restore || recoverPair)))) {
+        const auto after=config.value("path").toString();
+        const auto before=config.value("before").toString();
+        if (before.size()>4096 || !QFileInfo(before).isAbsolute()) return failure("Before requires an absolute file path");
+        if (QFileInfo(after).isAbsolute()) {
+            const bool afterRaster=rasterComparisonInput(after,!textPair);
+            const bool beforeRaster=rasterComparisonInput(before,!textPair);
+            if (afterRaster && beforeRaster && absolute(after)!=absolute(before)) {
+                if (textPair) {
+                    const auto invalid=validate(config,restore);
+                    if (!invalid.isEmpty()) return failure(invalid);
+                    auto settings=config.value("settings").toObject();
+                    for (const auto* key:{"file_mode","file_wrap","file_context"}) settings.remove(key);
+                    config["settings"]=settings;
+                }
+                if (config.contains("toggle_with")) return failure("Choose either before or toggle_with for an image pair");
+                beforePath=absolute(before);
+                config.remove("before");
+                config["kind"]="image";
+            } else if (!textPair && (requestedKind=="image" || afterRaster || beforeRaster ||
+                       (imagePath(after) && !FilePreview::isTextPath(after)) ||
+                       (imagePath(before) && !FilePreview::isTextPath(before)))) {
+                return failure("An image pair requires two distinct readable raster images");
+            }
+        }
+    }
     const QString error=validate(config,restore);
     if (!error.isEmpty()) return failure(error);
     const QString id=config["id"].toString();
+    const auto partnerId=beforePath.isEmpty()?QString():beforeImageId(id);
+    if (!partnerId.isEmpty()) config["toggle_with"]=partnerId;
     if (!entries.contains(id) && entries.size()>=MaxPreviewRegistrations) return previewLimitReached();
     auto prior=entries.value(id);
     const bool existing=bool(prior);
     QJsonObject old=prior?prior->config:QJsonObject{};
+    if(backgroundPublication && prior && protectsEntry(id)) {
+        if(config["path"]!=old["path"] || config["kind"]!=old["kind"] || config.value("before")!=old.value("before") ||
+           (config.contains("project") && config["project"]!=old.value("project")))
+            return failure("This preview is in use. Send the new source with a separate preview ID.");
+        for(const auto* field:{"camera","image_view","settings","inspection"}) {
+            if(old.contains(field))config[field]=old[field]; else config.remove(field);
+        }
+    }
     if (!restore && config.value("inspection").toObject()["enabled"].toBool() && inspectionId!=id)
         return failure("Use inspect open to enter inspection before reconnecting an enabled registration");
     if (!restore) {
-        if (!config.contains("codex") && old.contains("codex")) config["codex"]=old["codex"];
+        if (old.value("viewed").toBool() && old["path"]==config["path"] && old["kind"]==config["kind"] &&
+            old.value("before")==config.value("before")) config["viewed"]=true;
+        if (!config.contains("codex") && !config.contains("agy")) {
+            for (const auto* key:{"codex","agy"}) if (old.contains(key)) config[key]=old[key];
+        }
         if (!config.contains("project") && old.contains("project")) config["project"]=old.value("project");
         auto settings=preferences.value(preferenceGroup(config["kind"].toString())).toObject();
         // Reconnecting the same asset keeps its inspection choices. Explicit
@@ -899,29 +1089,77 @@ QJsonObject Service::add(QJsonObject config, bool restore, bool makeCurrent, con
         if (!invalid.isEmpty()) return failure(invalid);
     }
     const auto project=config.value("project").toString();
+    const auto partner=entries.value(partnerId);
+    const auto oldPartner=partner?partner->config:QJsonObject{};
+    QJsonObject partnerConfig;
+    if (!partnerId.isEmpty()) {
+        if (partnerId==id || (partner && (oldPartner["kind"]!="image" || oldPartner["toggle_with"]!=id)))
+            return failure("Image pair ID is already in use");
+        if (entries.size()+(!existing)+(!partner)>MaxPreviewRegistrations) return previewLimitReached();
+        if (oldPartner["path"]==beforePath) partnerConfig=oldPartner;
+        else {
+            partnerConfig["settings"]=preferences.value("image").toObject();
+            partnerConfig["label"]=QFileInfo(beforePath).fileName().left(200);
+        }
+        partnerConfig["id"]=partnerId;
+        partnerConfig["kind"]="image";
+        partnerConfig["path"]=beforePath;
+        partnerConfig["toggle_with"]=id;
+        for (const auto* key:{"project","codex","agy"}) {
+            if (config.contains(key)) partnerConfig[key]=config.value(key); else partnerConfig.remove(key);
+        }
+        const auto invalid=validate(partnerConfig,restore);
+        if (!invalid.isEmpty()) return failure(invalid);
+        if (backgroundPublication && partner && protectsEntry(partnerId) &&
+            (oldPartner["path"]!=partnerConfig["path"] || oldPartner.value("project")!=partnerConfig.value("project")))
+            return failure("The before image is in use. Send the pair with a separate preview ID.");
+    }
     if (!restore && !project.isEmpty()) {
-        if (!projects.contains(project) && projects.size()>=256) return failure("Project limit reached (256)");
+        if (!projects.contains(project) && projects.size()>=MaxProjects) return projectLimitReached();
         auto metadata=projects.value(project).toObject();
         if (!projects.contains(project)) { metadata["label"]=project; projectOrder.append(project); }
         if (!projectLabel.isEmpty()) metadata["label"]=projectLabel;
         if (makeCurrent || metadata["current"].toString().isEmpty()) metadata["current"]=id;
         projects[project]=metadata;
     }
+    const bool partnerChanged=!partnerId.isEmpty() && partnerConfig!=oldPartner;
+    // Publish both image registrations in the same registry write. Keep the
+    // existing before view alive until saving succeeds.
+    if (partnerChanged) {
+        if (partner) partner->config=partnerConfig;
+        else {
+            auto entry=std::make_shared<Entry>(); entry->config=partnerConfig;
+            entries.insert(partnerId,entry); order.append(partnerId);
+        }
+    }
+    const auto rollbackPartner=qScopeGuard([&] {
+        if (committed || !partnerChanged) return;
+        if (partner) partner->config=oldPartner;
+        else { entries.remove(partnerId); order.removeAll(partnerId); }
+    });
     const bool projectChanged=projectMetadataChanged || projects!=previousProjects;
+    QJsonObject response{{"id",id}};
+    if (!partnerId.isEmpty()) response["before_id"]=partnerId;
+    auto refreshPartner=[&] {
+        if (partner && partnerChanged && oldPartner["path"]!=beforePath) deactivate(partnerId);
+    };
     auto unchanged=[&]() {
-        if (projectChanged) save();
+        if (projectChanged || partnerChanged) save();
         committed=true;
-        if (projectChanged) reconcile();
-        return success({{"id",id}});
+        refreshPartner();
+        if (projectChanged || partnerChanged) reconcile();
+        return success(response);
     };
     if (!restore && prior && config!=old) {
         auto oldContent=old, nextContent=config;
-        for (const auto& key:{"codex","project"}) { oldContent.remove(key); nextContent.remove(key); }
+        for (const auto& key:{"codex","agy","project"}) { oldContent.remove(key); nextContent.remove(key); }
         if (oldContent==nextContent) {
             prior->config=config;
             try { save(); } catch (...) { prior->config=old; throw; }
-            committed=true; if (projectChanged || old.value("project")!=config.value("project")) reconcile();
-            return success({{"id",id}});
+            committed=true;
+            refreshPartner();
+            if (projectChanged || partnerChanged || old.value("project")!=config.value("project")) reconcile();
+            return success(response);
         }
     }
     if (!restore && prior && config==old) {
@@ -947,17 +1185,18 @@ QJsonObject Service::add(QJsonObject config, bool restore, bool makeCurrent, con
     prior->config=config;
     if (comparison.contains(id) && (comparisonGroup(config).isEmpty() ||
         comparisonGroup(config)!=comparisonGroup(entries[comparison[id==comparison.first()?1:0]]->config))) comparison.clear();
-    if (selected.isEmpty()) selected=id;
+    if (selected.isEmpty() && !backgroundPublication) selected=id;
     if (!restore) {
         try { save(); }
         catch (const std::exception& e) {
             comparison=oldComparison;
             if (existing) prior->config=old;
-            else { entries.remove(id); order.removeAll(id); if (selected==id) selected=order.value(0); }
+            else { entries.remove(id); order.removeAll(id); selected=oldSelected; }
             return failure(e.what());
         }
         committed=true;
         if (existing) deactivate(id);
+        refreshPartner();
         if (existing && preview::frameChanged(old["settings"].toObject(),config["settings"].toObject())) prior->inspectionView.remove("camera");
         if (old.value("inspection").toObject().value("review")!=config.value("inspection").toObject().value("review")) {
             prior->reviewDocument={}; prior->reviewDigest.clear(); prior->reviewStamp.clear();
@@ -968,10 +1207,11 @@ QJsonObject Service::add(QJsonObject config, bool restore, bool makeCurrent, con
         reconcile();
         if(existing && window)window->refreshOverview();
     }
-    return success({{"id",id}});
+    return success(response);
 }
 QJsonObject Service::describe(const Entry& e) const {
     QJsonObject result=e.config;
+    result["viewed"]=e.config.value("viewed").toBool();
     result["selected"]=e.config["id"].toString()==selected;
     result["active"]=e.active; result["status"]=e.status;
     result["builds"]=e.builds; result["revisions"]=e.revisions;
@@ -1035,15 +1275,19 @@ QJsonObject Service::select(const QString& id,bool updateViews,bool single,bool 
     const auto previous=selected; selected=id;
     const auto previousLayout=layout;
     const auto previousFilter=projectFilterId;
+    const auto previousIncomingOnly=overviewIncomingOnly;
     if (single) layout="single";
     // A single preview must remain reachable by its picker and arrows, even
-    // when it was opened from outside the current category.
-    if (layout=="single" && !overviewOrder().contains(id)) projectFilterId.clear();
+    // when it was opened from outside the current category or incoming filter.
+    if (layout=="single" && !overviewOrder().contains(id)) {
+        projectFilterId.clear();
+        if (!overviewOrder().contains(id)) overviewIncomingOnly=false;
+    }
     const auto oldComparison=comparison;
     if (single || (!comparison.isEmpty() && !comparison.contains(id))) comparison.clear();
     if (promote) { auto metadata=oldProject.toObject(); metadata["current"]=id; projects[project]=metadata; }
     try { save(); } catch (...) {
-        selected=previous; layout=previousLayout; projectFilterId=previousFilter; comparison=oldComparison; inspectionId=oldInspectionId;
+        selected=previous; layout=previousLayout; projectFilterId=previousFilter; overviewIncomingOnly=previousIncomingOnly; comparison=oldComparison; inspectionId=oldInspectionId;
         if (promote) projects[project]=oldProject;
         if (inspected) inspected->config=inspectedConfig;
         throw;
@@ -1066,7 +1310,111 @@ QJsonObject Service::select(const QString& id,bool updateViews,bool single,bool 
     }
     return success();
 }
-QJsonObject Service::request(const QJsonObject& r) {
+qsizetype Service::closedPreviewCount() const {
+    qsizetype count=0;
+    for (const auto& action:closeHistory) count+=action.entries.size();
+    return count;
+}
+
+void Service::rememberClose(const QStringList& oldOrder, const QString& oldSelected,
+                            const QJsonObject& oldProjects, const QStringList& oldProjectOrder) {
+    CloseAction action{{},oldSelected,oldProjects,oldProjectOrder};
+    const QSet<QString> surviving(order.cbegin(),order.cend());
+    for (qsizetype index=0; index<oldOrder.size(); ++index) {
+        const auto& id=oldOrder[index];
+        if (!surviving.contains(id)) action.entries.append({entries.value(id)->config,index});
+    }
+    if (action.entries.isEmpty()) return;
+    closeHistory.append(std::move(action));
+    auto count=closedPreviewCount();
+    // Evict whole actions so even a full registry can be closed and reopened together.
+    while (closeHistory.size()>MaxCloseActions || count>MaxPreviewRegistrations) {
+        count-=closeHistory.first().entries.size();
+        closeHistory.removeFirst();
+    }
+}
+
+QJsonObject Service::reopenClosed() {
+    if (!inspectionId.isEmpty()) return failure("Return to Preview before reopening another asset");
+    while (!closeHistory.isEmpty()) {
+        const auto& action=closeHistory.last();
+        QList<ClosedEntry> restoring;
+        QSet<QString> missingProjects;
+        QStringList ids;
+        QString inspected;
+        for (auto closed:action.entries) {
+            const auto id=closed.config["id"].toString();
+            if (entries.contains(id)) continue;
+            if (const auto invalid=validate(closed.config,true); !invalid.isEmpty()) return failure(invalid);
+            const auto project=closed.config.value("project").toString();
+            if (!project.isEmpty() && !projects.contains(project)) {
+                missingProjects.insert(project);
+                const auto parent=action.projects.value(project).toObject()["parent"].toString();
+                if (!parent.isEmpty() && !projects.contains(parent)) missingProjects.insert(parent);
+            }
+            if (closed.config.value("inspection").toObject()["enabled"].toBool()) inspected=id;
+            ids.append(id);
+            restoring.append(std::move(closed));
+        }
+        if (restoring.isEmpty()) {
+            closeHistory.removeLast();
+            continue;
+        }
+        if (entries.size()+restoring.size()>MaxPreviewRegistrations) return previewLimitReached();
+        if (projects.size()+missingProjects.size()>MaxProjects) return projectLimitReached();
+
+        const auto oldOrder=order, oldComparison=comparison, oldProjectOrder=projectOrder;
+        const auto oldSelected=selected;
+        const auto oldProjects=projects;
+        auto rollback=qScopeGuard([&] {
+            projects=oldProjects; projectOrder=oldProjectOrder;
+            for (const auto& id:ids) entries.remove(id);
+            order=oldOrder; selected=oldSelected; comparison=oldComparison;
+        });
+        for (qsizetype index=0; index<action.projectOrder.size(); ++index) {
+            const auto& project=action.projectOrder[index];
+            if (!missingProjects.contains(project)) continue;
+            projects[project]=action.projects.value(project);
+            projectOrder.insert(std::min(index,projectOrder.size()),project);
+        }
+        for (const auto& project:missingProjects) {
+            const auto metadata=projects.value(project).toObject();
+            if (metadata.contains("parent")) {
+                const auto invalid=validateProjectParent(project,metadata["parent"]);
+                if (!invalid.isEmpty()) return failure(invalid);
+            }
+        }
+        for (qsizetype index=0; index<restoring.size(); ++index) {
+            const auto& closed=restoring[index];
+            const auto& id=ids[index];
+            auto entry=std::make_shared<Entry>();
+            entry->config=closed.config;
+            entries[id]=entry;
+            order.insert(std::min(closed.index,order.size()),id);
+        }
+        selected=ids.contains(action.selected)?action.selected:ids.last();
+        if (!inspected.isEmpty()) selected=inspected;
+        comparison.clear();
+        save();
+        rollback.dismiss();
+        inspectionId=inspected;
+        closeHistory.removeLast();
+        const QSet<QString> restoredSet(ids.cbegin(),ids.cend());
+        selectionHistory.removeIf([&restoredSet](const QString& id) { return restoredSet.contains(id); });
+        if (!oldSelected.isEmpty()) {
+            selectionHistory.removeAll(oldSelected);
+            selectionHistory.append(oldSelected);
+        }
+        reconcile();
+        return success({{"id",selected},{"ids",QJsonArray::fromStringList(ids)}});
+    }
+    if (window) window->navigation();
+    return failure("No closed previews to reopen");
+}
+
+QJsonObject Service::request(const QJsonObject& r,bool agent) {
+    const bool protect=agent && protectView;
+    QScopedValueRollback<bool> publication(backgroundPublication,backgroundPublication || protect);
     const auto rememberCrashContext = [this,&r] {
         QJsonArray previews;
         for (const auto& key:order) {
@@ -1084,22 +1432,42 @@ QJsonObject Service::request(const QJsonObject& r) {
     const auto crashContextGuard=qScopeGuard(rememberCrashContext);
     try {
         const QString method=r["method"].toString(), id=r["id"].toString();
-        if (r.contains("codex")) {
-            const auto error=validateCodexOrigin(r["codex"]); if (!error.isEmpty()) return failure(error);
-        }
+        if (const auto error=validateAgentOrigin(r); !error.isEmpty()) return failure(error);
         if (method=="ping") return success({{"pid",qint64(QCoreApplication::applicationPid())},{"protocol",1},{"platform",QGuiApplication::platformName()}});
         if (method=="list") {
             QJsonArray rows; int active=0;
             for (const auto& key:order) { rows.append(describe(*entries[key])); active+=entries[key]->active; }
             return success({{"entries",rows},{"selected",selected},{"layout",layout},{"active",active},{"grid_size",gridSize},
                 {"presentation",window?window->presentation():QJsonObject{}},{"performance",runtimeTiming},{"cache",cache.metrics()},
+                {"protect_agent_view",protectView},{"incoming",incoming},
                 {"projects",projectRows()},{"project_grid_size",projectGridSize},{"group_projects",groupByProject},{"project_filter",projectFilterId},
+                {"overview_unviewed_only",overviewUnviewedOnly},{"overview_incoming_only",overviewIncomingOnly},
                 {"window_visible",bool(window && window->isVisible())},{"watched_files",watcher.files().size()},
                 {"watched_directories",watcher.directories().size()},{"pid",qint64(QCoreApplication::applicationPid())},
                  {"platform",QGuiApplication::platformName()},{"options_open",bool(QApplication::activePopupWidget())},{"preferences",preferences},
                  {"theme",theme},{"effective_theme",Theme::effective()},{"close_behavior",closeBehavior},
                  {"close_target",closeTarget(selected)},{"preload",preloader.metrics()},
-                 {"comparison",QJsonArray::fromStringList(comparison)},{"camera_sync",cameraSync},{"closed_count",closedEntries.size()}});
+                 {"comparison",QJsonArray::fromStringList(comparison)},{"camera_sync",cameraSync},{"closed_count",closedPreviewCount()}});
+        }
+        const auto held=[] { return failure("The viewer is keeping the current view. Manage it in Asset Preview."); };
+        if (protect) {
+            if (method=="show") return success({{"deferred",true}});
+            if (method=="hide" || method=="agent" || method=="codex" || method=="close_all" || method=="reopen" ||
+                (method=="quit" && !r["restarting"].toBool()) ||
+                (method=="restart_state" && r["action"]=="restore" && window && window->isVisible()) ||
+                (method=="theme" && r.contains("mode")) || (method=="annotations" && r["action"]=="restore")) return held();
+            auto removesVisibleContent=[&](const QString& target) {
+                if(protectsEntry(target))return true;
+                if(layout!="grid" || !comparison.isEmpty() || !window || !window->isVisible())return false;
+                const int index=order.indexOf(target), page=order.indexOf(selected)/pageSize();
+                return index>=0 && index<page*pageSize();
+            };
+            if(method=="remove" && removesVisibleContent(id))return held();
+            if ((method=="settings" || method=="seek" || method=="camera_view" ||
+                 method=="animation_step" || method=="reload") && protectsEntry(id)) return held();
+            if (method=="remove_many") for(const auto& target:r["ids"].toArray())
+                if(removesVisibleContent(target.toString()))return held();
+            if (method=="inspect" && r["action"]!="open" && r["action"]!="state" && r["action"]!="parts") return held();
         }
         if (method=="cache") {
             const auto action=r["action"].toString("stats");
@@ -1143,7 +1511,7 @@ QJsonObject Service::request(const QJsonObject& r) {
             if (patch.contains("four_view") || patch.contains("quad_view") || patch.contains("edge_topology")) return failure("4 View and edge topology are per-preview settings");
             if (patch.contains("front_axis")) return failure("Front axis is a per-model source setting");
             if (patch.contains("ovoxel_mode")) return failure("O-Voxel view is a per-model setting");
-            if (patch.contains("animation") || patch.contains("animation_speed") || patch.contains("animation_stepped") || patch.contains("animation_fps")) return failure("Animation transport choices are per-model settings");
+            if (patch.contains("animation") || patch.contains("animation_speed") || patch.contains("animation_stepped") || patch.contains("animation_fps") || patch.contains("animation_smooth_holds")) return failure("Animation transport choices are per-model settings");
             for (auto i=patch.begin();i!=patch.end();++i) remembered[i.key()]=i.value();
             QJsonObject config{{"path",statePath+"/preference-validation"},{"kind",group=="3d"?"model":group},{"settings",remembered}};
             const auto error=validate(config); if (!error.isEmpty()) return failure(error);
@@ -1162,21 +1530,26 @@ QJsonObject Service::request(const QJsonObject& r) {
                 const auto invalid=validateProjectParent(id,r["parent"]);
                 if(!invalid.isEmpty())return failure(invalid);
             }
+            if (protect && action=="remove" && id==projectFilterId) return held();
             if (action=="remove") {
                 if (!projects.contains(id)) return failure("Unknown project");
                 for (const auto& entry:entries) if (entry->config.value("project")==id) return failure("Remove a project's previews before removing the project");
                 for(const auto& value:projects)if(value.toObject()["parent"]==id)return failure("Remove or move the project's groups first");
-            } else if (!projects.contains(id) && projects.size()>=256) return failure("Project limit reached (256)");
+            } else if (!projects.contains(id) && projects.size()>=MaxProjects) return projectLimitReached();
             const auto oldProjects=projects; const auto oldOrder=projectOrder; const auto oldFilter=projectFilterId;
             if (action=="remove") { projects.remove(id); projectOrder.removeAll(id); if (projectFilterId==id) projectFilterId.clear(); }
             else {
                 auto metadata=projects.value(id).toObject();
                 if (!projects.contains(id)) { metadata={{"label",id},{"current",""}}; projectOrder.append(id); }
-                for (const auto& key:{"label","current","parent"}) if (r.contains(key)) metadata[key]=r[key];
+                for (const auto& key:{"label","current","parent"}) if (r.contains(key) && !(protect && QString(key)=="current")) metadata[key]=r[key];
                 projects[id]=metadata;
             }
             try { save(); } catch (...) { projects=oldProjects; projectOrder=oldOrder; projectFilterId=oldFilter; throw; }
-            reconcile(); return success({{"id",id},{"projects",projectRows()}});
+            reconcile();
+            auto result=protect && r.contains("current") ? notifyFiles({r["current"]}) : success();
+            result["id"]=id;
+            result["projects"]=projectRows();
+            return result;
         }
         if (method=="add") {
             if (r.contains("make_current") && !r["make_current"].isBool()) return failure("make_current must be boolean");
@@ -1191,7 +1564,7 @@ QJsonObject Service::request(const QJsonObject& r) {
                 if(!r["parent_project"].isString() || !QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(parent).hasMatch() || group.isEmpty())return failure("A parent project requires valid project and group IDs");
                 if(r.contains("parent_project_label") && (!r["parent_project_label"].isString() || r["parent_project_label"].toString().trimmed().isEmpty() || r["parent_project_label"].toString().size()>256))return failure("Invalid parent project label");
                 const int needed=(!projects.contains(parent)?1:0)+(!projects.contains(group)?1:0);
-                if(projects.size()+needed>256)return failure("Project limit reached (256)");
+                if(projects.size()+needed>MaxProjects)return projectLimitReached();
                 if(!projects.contains(parent)) { projects[parent]=QJsonObject{{"label",parent},{"current",""}}; projectOrder.append(parent); }
                 const auto invalid=validateProjectParent(group,parent);
                 if(!invalid.isEmpty())return failure(invalid);
@@ -1201,49 +1574,22 @@ QJsonObject Service::request(const QJsonObject& r) {
                 if(!projects.contains(group)) { projects[group]=QJsonObject{{"label",group},{"current",""}}; projectOrder.append(group); }
                 metadata=projects.value(group).toObject(); metadata["parent"]=parent; projects[group]=metadata;
             } else if(r.contains("parent_project_label"))return failure("parent_project_label requires parent_project");
-            auto result=add(r["entry"].toObject(),false,r["make_current"].toBool(true),r["project_label"].toString(),projects!=oldProjects);
-            committed=result["ok"].toBool(); return result;
+            auto result=add(r["entry"].toObject(),false,!protect && r["make_current"].toBool(true),r["project_label"].toString(),projects!=oldProjects);
+            committed=result["ok"].toBool();
+            if (protect && committed) {
+                auto notice=notifyFiles({result["id"]});
+                notice["id"]=result["id"];
+                if (result.contains("before_id")) notice["before_id"]=result["before_id"];
+                return notice;
+            }
+            return result;
         }
-        if (method=="inspect") return inspectionRequest(r);
+        if (method=="inspect") return inspectionRequest(r,protect);
         if (method=="annotations") return annotationRequest(r);
         if (method=="restart_state") return restartRequest(r);
-        if (method=="reopen") {
-            if (!inspectionId.isEmpty()) return failure("Return to Preview before reopening another asset");
-            if (closedEntries.isEmpty()) return failure("No closed previews to reopen");
-            if (entries.size()>=MaxPreviewRegistrations) return previewLimitReached();
-            auto closed=closedEntries.last(); auto config=closed.config;
-            const auto invalid=validate(config,true); if (!invalid.isEmpty()) return failure(invalid);
-            const auto reopenId=config["id"].toString();
-            if (entries.contains(reopenId)) { closedEntries.removeLast(); return request(r); }
-            const auto oldOrder=order; const auto oldSelected=selected; const auto oldComparison=comparison;
-            const auto oldProjects=projects; const auto oldProjectOrder=projectOrder;
-            const auto project=config.value("project").toString();
-            if (!project.isEmpty() && !projects.contains(project)) {
-                auto metadata=closed.project;
-                const auto parent=metadata.value("parent").toString();
-                if(projects.size()+1+(!parent.isEmpty() && !projects.contains(parent)?1:0)>256)return failure("Project limit reached (256)");
-                if(!parent.isEmpty() && !projects.contains(parent)) {
-                    auto parentMetadata=closed.parent;
-                    if(parentMetadata.isEmpty())parentMetadata["label"]=parent;
-                    parentMetadata["current"]=""; projects[parent]=parentMetadata;
-                    projectOrder.insert(closed.parentIndex<0?int(projectOrder.size()):std::clamp(closed.parentIndex,0,int(projectOrder.size())),parent);
-                }
-                const auto invalid=validateProjectParent(project,parent);
-                if(!invalid.isEmpty()) { projects=oldProjects; projectOrder=oldProjectOrder; return failure(invalid); }
-                if(metadata.isEmpty())metadata["label"]=project;
-                metadata["current"]=reopenId; projects[project]=metadata;
-                projectOrder.insert(closed.projectIndex<0?int(projectOrder.size()):std::clamp(closed.projectIndex,0,int(projectOrder.size())),project);
-            }
-            auto entry=std::make_shared<Entry>(); entry->config=config; entries[reopenId]=entry;
-            order.insert(std::clamp(closed.index,0,int(order.size())),reopenId); selected=reopenId; comparison.clear();
-            try { save(); } catch (...) { projects=oldProjects; projectOrder=oldProjectOrder; entries.remove(reopenId); order=oldOrder; selected=oldSelected; comparison=oldComparison; throw; }
-            if (config.value("inspection").toObject()["enabled"].toBool()) inspectionId=reopenId;
-            closedEntries.removeLast(); selectionHistory.removeAll(reopenId);
-            if (!oldSelected.isEmpty()) { selectionHistory.removeAll(oldSelected); selectionHistory.append(oldSelected); }
-            reconcile(); return success({{"id",reopenId}});
-        }
+        if (method=="reopen") return reopenClosed();
         if (method=="compare") {
-            if (!inspectionId.isEmpty()) return failure("Return to Preview before starting a comparison");
+            if (!protect && !inspectionId.isEmpty()) return failure("Return to Preview before starting a comparison");
             QStringList ids=comparison;
             if (r.contains("ids")) {
                 if (!r["ids"].isArray()) return failure("Comparison IDs must be an array");
@@ -1257,6 +1603,10 @@ QJsonObject Service::request(const QJsonObject& r) {
                 if (!ids.isEmpty() && ids.size()!=2) return failure("Comparison requires two previews");
             }
             if (r.contains("camera_sync") && !r["camera_sync"].isBool()) return failure("camera_sync must be boolean");
+            if (protect) {
+                if (ids.size()!=2) return held();
+                return notifyIncoming({{"method","compare"},{"ids",QJsonArray::fromStringList(ids)},{"camera_sync",r["camera_sync"].toBool(cameraSync)}});
+            }
             const auto oldIds=comparison; const auto oldSelected=selected; const bool oldSync=cameraSync;
             comparison=ids; cameraSync=r["camera_sync"].toBool(cameraSync);
             if (!ids.isEmpty() && !ids.contains(selected)) selected=ids.first();
@@ -1270,14 +1620,7 @@ QJsonObject Service::request(const QJsonObject& r) {
             const auto oldProjects=projects; const auto oldProjectOrder=projectOrder;
             order.clear(); selected.clear(); comparison.clear(); projects={}; projectOrder.clear();
             try { save(); } catch (...) { order=previousOrder; selected=previousSelected; comparison=oldComparison; projects=oldProjects; projectOrder=oldProjectOrder; throw; }
-            auto remember=[&](const QString& id) {
-                const auto project=entries[id]->config.value("project").toString();
-                const auto metadata=oldProjects.value(project).toObject(); const auto parent=metadata.value("parent").toString();
-                closedEntries.append({entries[id]->config,int(previousOrder.indexOf(id)),metadata,int(oldProjectOrder.indexOf(project)),oldProjects[parent].toObject(),int(oldProjectOrder.indexOf(parent))});
-            };
-            for (const auto& id:previousOrder) if (id!=previousSelected) remember(id);
-            if (entries.contains(previousSelected)) remember(previousSelected);
-            while (closedEntries.size()>32) closedEntries.removeFirst();
+            rememberClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
             selectionHistory.clear();
             inspectionId.clear();
             // Persist first so failed saves leave running previews intact.
@@ -1295,33 +1638,23 @@ QJsonObject Service::request(const QJsonObject& r) {
             const auto previousOrder=order, previousComparison=comparison;
             const auto previousSelected=selected;
             const auto oldProjects=projects; const auto oldProjectOrder=projectOrder;
-            for (const auto& id:ids) order.removeAll(id);
+            order.removeIf([&ids](const QString& id) { return ids.contains(id); });
             if (ids.contains(selected)) {
                 selected.clear();
+                const QSet<QString> surviving(order.cbegin(),order.cend());
                 if (closeBehavior=="last") for (auto it=selectionHistory.crbegin();it!=selectionHistory.crend();++it)
-                    if (order.contains(*it)) { selected=*it; break; }
+                    if (surviving.contains(*it)) { selected=*it; break; }
                 const int index=previousOrder.indexOf(previousSelected);
                 for (int i=index-1;selected.isEmpty() && i>=0;--i)
-                    if (order.contains(previousOrder[i])) selected=previousOrder[i];
+                    if (surviving.contains(previousOrder[i])) selected=previousOrder[i];
                 if (selected.isEmpty()) selected=order.value(0);
             }
             if (std::any_of(comparison.cbegin(),comparison.cend(),[&ids](const QString& id) { return ids.contains(id); })) comparison.clear();
             try { save(); } catch (...) { order=previousOrder; selected=previousSelected; comparison=previousComparison; throw; }
-            // Remember positions in removal order so reverse-order reopening
-            // restores the original ordering, including the active entry.
-            QStringList closing;
-            for (const auto& id:previousOrder) if (ids.contains(id) && id!=previousSelected) closing.append(id);
-            if (ids.contains(previousSelected)) closing.append(previousSelected);
-            auto remaining=previousOrder;
-            for (const auto& id:closing) {
-                const auto project=entries[id]->config.value("project").toString();
-                const auto metadata=oldProjects.value(project).toObject(); const auto parent=metadata.value("parent").toString();
-                closedEntries.append({entries[id]->config,int(remaining.indexOf(id)),metadata,int(oldProjectOrder.indexOf(project)),oldProjects[parent].toObject(),int(oldProjectOrder.indexOf(parent))}); remaining.removeAll(id);
-                selectionHistory.removeAll(id);
-            }
-            while (closedEntries.size()>32) closedEntries.removeFirst();
+            rememberClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
+            selectionHistory.removeIf([&ids](const QString& id) { return ids.contains(id); });
             selectionHistory.removeAll(selected);
-            for (const auto& id:closing) { deactivate(id); entries.remove(id); }
+            for (const auto& id:previousOrder) if (ids.contains(id)) { deactivate(id); entries.remove(id); }
             if (ids.contains(inspectionId)) inspectionId.clear();
             if (order.isEmpty()) cache.clear(false,"close_all");
             reconcile(); return success();
@@ -1348,7 +1681,7 @@ QJsonObject Service::request(const QJsonObject& r) {
                 paths.append(path);
                 if (!byPath.contains(path)) {
                     QJsonObject config{{"path",path}};
-                    if (r.contains("codex")) config["codex"]=r["codex"];
+                    for (const auto* key:{"codex","agy"}) if (r.contains(key)) config[key]=r[key];
                     auto error=validate(config);
                     if (!error.isEmpty()) return failure(error);
                     config["settings"]=preferences.value(preferenceGroup(config["kind"].toString())).toObject();
@@ -1365,25 +1698,46 @@ QJsonObject Service::request(const QJsonObject& r) {
             QJsonArray ids;
             QStringList added;
             const auto previousOrder=order;
+            QMap<QString,QJsonObject> previousConfigs;
+            auto rollback=[&] {
+                for (auto it=previousConfigs.begin();it!=previousConfigs.end();++it) entries[it.key()]->config=it.value();
+                for (const auto& id:added) entries.remove(id);
+                order=previousOrder;
+            };
+            const auto caller=agentOrigin(r);
             for (const auto& path:paths) {
                 const auto id=byPath[path];
                 if (!entries.contains(id)) {
                     auto entry=std::make_shared<Entry>(); entry->config=candidates[path];
                     entries.insert(id,entry); order.append(id); added.append(id);
+                } else if (!caller.isEmpty() && agentOrigin(entries[id]->config)!=caller) {
+                    auto updated=entries[id]->config;
+                    updated.remove("codex"); updated.remove("agy");
+                    updated[r.contains("agy")?"agy":"codex"]=caller;
+                    if (QJsonDocument(updated).toJson(QJsonDocument::Compact).size()>8192) {
+                        rollback();
+                        return failure("Preview configuration exceeds 8 KiB");
+                    }
+                    previousConfigs.insert(id,entries[id]->config);
+                    entries[id]->config=updated;
                 }
                 ids.append(id);
             }
-            auto rollback=[&] { for(const auto& id:added) entries.remove(id); order=previousOrder; };
-            const bool changedSelection=!ids.isEmpty() && selected!=ids.last().toString();
+            const bool changedSelection=!protect && !ids.isEmpty() && selected!=ids.last().toString();
             try {
                 if (changedSelection) {
                     // Selection publishes the complete staged registry once,
                     // before it changes any live views or generator ownership.
                     const auto result=select(ids.last().toString(),false);
                     if (!result["ok"].toBool()) { rollback(); return result; }
-                } else if(!added.isEmpty()) save();
+                } else if(!added.isEmpty() || !previousConfigs.isEmpty()) save();
             } catch(...) { rollback(); throw; }
-            if (r.contains("codex")) codexOrigin=r["codex"].toObject();
+            if (protect) {
+                if (!added.isEmpty())reconcile();
+                auto result=notifyFiles(ids); result["ids"]=ids;
+                return result;
+            }
+            if (!agentOrigin(r).isEmpty()) fallbackAgentOrigin=agentOrigin(r);
             if(window && window->isVisible()) {
                 window->present();
                 if(!added.isEmpty() || changedSelection) reconcile();
@@ -1393,16 +1747,16 @@ QJsonObject Service::request(const QJsonObject& r) {
             }
             return success({{"ids",ids}});
         }
-        if (method=="codex") {
-            if (!window || !window->isVisible()) return failure("Open Preview before using its Codex sidebar");
+        if (method=="codex" || method=="agent") {
+            if (!window || !window->isVisible()) return failure("Open Preview before using its Agent sidebar");
             const auto action=r["action"].toString();
             if (action=="open") window->openCodex();
             else if (action=="collapse") window->collapseCodex();
-            else return failure("Codex action must be open or collapse");
+            else return failure("Agent action must be open or collapse");
             return success();
         }
         if (method=="show") {
-            if (r.contains("codex")) codexOrigin=r["codex"].toObject();
+            if (!agentOrigin(r).isEmpty()) fallbackAgentOrigin=agentOrigin(r);
             if (!window) window=std::make_unique<PreviewWindow>(this);
             window->present(); reconcile(); return success();
         }
@@ -1420,10 +1774,21 @@ QJsonObject Service::request(const QJsonObject& r) {
             const int size=r["grid_size"].toInt(gridSize);
             if (r.contains("grid_size") && (!r["grid_size"].isDouble() || r["grid_size"].toDouble()!=size || size<2 || size>4)) return failure("Grid size must be 2, 3 or 4");
             if (r.contains("group_projects") && !r["group_projects"].isBool()) return failure("group_projects must be boolean");
+            if (r.contains("overview_unviewed_only") && !r["overview_unviewed_only"].isBool()) return failure("overview_unviewed_only must be boolean");
+            if (r.contains("overview_incoming_only") && !r["overview_incoming_only"].isBool()) return failure("overview_incoming_only must be boolean");
+            if (r["overview_unviewed_only"].toBool() && r["overview_incoming_only"].toBool()) return failure("overview_unviewed_only and overview_incoming_only cannot both be enabled");
+            if (r.contains("selected") && (!r["selected"].isString() || (!r["selected"].toString().isEmpty() && !entries.contains(r["selected"].toString())))) return failure("Unknown preview: " + r["selected"].toString());
             if (r.contains("project_filter") && (!r["project_filter"].isString() || (!r["project_filter"].toString().isEmpty() && r["project_filter"]!="@ungrouped" && !projects.contains(r["project_filter"].toString())))) return failure("Unknown project filter");
             const int projectSize=r["project_grid_size"].toInt(projectGridSize);
             if (r.contains("project_grid_size") && (!r["project_grid_size"].isDouble() || r["project_grid_size"].toDouble()!=projectSize || (projectSize!=0 && (projectSize<2 || projectSize>4)))) return failure("Project grid size must be 0 (auto), 2, 3 or 4");
+            if(protect) {
+                QJsonObject target{{"method","layout"},{"layout",next}};
+                for(const auto* key:{"grid_size","group_projects","project_filter","project_grid_size","overview_unviewed_only","overview_incoming_only","selected"})
+                    if(r.contains(key))target[key]=r[key];
+                return notifyIncoming(target);
+            }
             const auto oldProjectSize=projectGridSize; const auto oldFilter=projectFilterId; const auto oldGrouping=groupByProject;
+            const auto oldUnviewedOnly=overviewUnviewedOnly; const auto oldIncomingOnly=overviewIncomingOnly;
             const auto previous=layout; const auto previousSize=gridSize; const auto previousSelected=selected;
             const auto oldComparison=comparison;
             const auto oldInspectionId=inspectionId;
@@ -1436,13 +1801,29 @@ QJsonObject Service::request(const QJsonObject& r) {
             }
             layout=next; gridSize=size; projectGridSize=projectSize;
             groupByProject=r["group_projects"].toBool(groupByProject); projectFilterId=r["project_filter"].toString(projectFilterId);
+            if (r.contains("overview_unviewed_only")) {
+                overviewUnviewedOnly=r["overview_unviewed_only"].toBool();
+                if (overviewUnviewedOnly) overviewIncomingOnly=false;
+            }
+            if (r.contains("overview_incoming_only")) {
+                overviewIncomingOnly=r["overview_incoming_only"].toBool();
+                if (overviewIncomingOnly) overviewUnviewedOnly=false;
+            }
+            if (r.contains("selected")) selected=r["selected"].toString();
             // Entering Single may reveal a selection outside the old filter,
             // but an explicitly supplied filter is the caller's current intent.
-            if(next=="single" && !r.contains("project_filter") && entries.contains(selected) && !overviewOrder().contains(selected))projectFilterId.clear();
+            if(next=="single" && entries.contains(selected) && !overviewOrder().contains(selected)) {
+                if(!r.contains("project_filter"))projectFilterId.clear();
+                if(!r.contains("overview_incoming_only") && !overviewOrder().contains(selected))overviewIncomingOnly=false;
+            }
+            if(next=="single" && r.contains("overview_incoming_only") && overviewIncomingOnly && !r.contains("selected")) {
+                const auto ids=overviewOrder(); if(!ids.contains(selected) && !ids.isEmpty())selected=ids.first();
+            }
             if (r.contains("layout") || r.contains("grid_size")) comparison.clear();
             if(next=="gallery") { const auto ids=overviewOrder(); if(!ids.contains(selected))selected=ids.isEmpty()?QString():ids.first(); }
             try { save(); } catch (...) {
                 projectGridSize=oldProjectSize; projectFilterId=oldFilter; groupByProject=oldGrouping;
+                overviewUnviewedOnly=oldUnviewedOnly; overviewIncomingOnly=oldIncomingOnly;
                 layout=previous; gridSize=previousSize; selected=previousSelected; comparison=oldComparison; inspectionId=oldInspectionId;
                 if (inspected) inspected->config=inspectedConfig;
                 throw;
@@ -1462,30 +1843,30 @@ QJsonObject Service::request(const QJsonObject& r) {
         if (method=="remove") {
             const auto previousOrder=order; const auto previousSelected=selected;
             const auto oldComparison=comparison;
-            const int index=order.indexOf(id);
-            const auto project=e->config.value("project").toString();
-            const auto projectMetadata=projects.value(project).toObject(); const int projectIndex=projectOrder.indexOf(project);
-            const auto parent=projectMetadata.value("parent").toString(); const auto parentMetadata=projects.value(parent).toObject(); const int parentIndex=projectOrder.indexOf(parent);
+            const auto oldProjects=projects; const auto oldProjectOrder=projectOrder;
             const auto destination=selected==id?closeTarget(id):selected;
-            entries.remove(id); order.removeAll(id);
+            order.removeAll(id);
             if (comparison.contains(id)) comparison.clear();
             selected=destination;
             try { save(); } catch (...) {
-                entries[id]=e; order=previousOrder; selected=previousSelected; comparison=oldComparison; throw;
+                order=previousOrder; selected=previousSelected; comparison=oldComparison; throw;
             }
-            closedEntries.append({e->config,index,projectMetadata,projectIndex,parentMetadata,parentIndex}); if (closedEntries.size()>32) closedEntries.removeFirst();
+            rememberClose(previousOrder,previousSelected,oldProjects,oldProjectOrder);
             selectionHistory.removeAll(id);
             selectionHistory.removeAll(selected);
-            // Keep live views intact until the removal has been persisted.
-            entries[id]=e; deactivate(id); entries.remove(id);
+            deactivate(id); entries.remove(id);
             if (inspectionId==id) inspectionId.clear();
             reconcile(); return success();
         }
         if (method=="select") {
             if (r.contains("make_current") && !r["make_current"].isBool()) return failure("make_current must be boolean");
+            if(protect) {
+                if(r["make_current"].toBool() && e->config.value("project").toString().isEmpty())return failure("Current preview must belong to a project");
+                return notifyFiles({id});
+            }
             return select(id,true,false,r["make_current"].toBool());
         }
-        if (method=="zoom") return select(id,true,true);
+        if (method=="zoom") return protect?notifyFiles({id}):select(id,true,true);
         if (method=="reload") {
             if (e->active) {
                 if (e->view) e->view->reuseCachedPayload=false;
@@ -1530,8 +1911,6 @@ QJsonObject Service::request(const QJsonObject& r) {
                 if (!clips.isEmpty() && patch["animation"].toInt(-1)>=clips.size()) return failure("Animation clip is not available in this model");
             }
             if (inspectionId==id && (patch.contains("four_view") || patch.contains("edge_topology")))return failure("Return to Preview to change 4 View or edge topology");
-            if (inspectionId==id && (patch.contains("animation") || patch.contains("animation_speed") || patch.contains("animation_stepped") || patch.contains("animation_fps") || patch.contains("paused") || patch.contains("loop")))
-                return failure("Return to Preview to control animations; component inspection is static");
             for (auto i=patch.begin();i!=patch.end();++i) settings[i.key()]=i.value();
             config["settings"]=settings; QString error=validate(config);
             if (!error.isEmpty()) return failure(error);
@@ -1543,7 +1922,7 @@ QJsonObject Service::request(const QJsonObject& r) {
             auto remembered=preferences.value(group).toObject();
             for (auto i=patch.begin();i!=patch.end();++i) {
                 const bool animationSetting=config["kind"]=="model" &&
-                    (i.key()=="animation" || i.key()=="animation_speed" || i.key()=="animation_stepped" || i.key()=="animation_fps" || i.key()=="paused" || i.key()=="loop");
+                    (i.key()=="animation" || i.key()=="animation_speed" || i.key()=="animation_stepped" || i.key()=="animation_fps" || i.key()=="animation_smooth_holds" || i.key()=="paused" || i.key()=="loop");
                 if (i.key()!="front_axis" && i.key()!="ovoxel_mode" && i.key()!="four_view" && i.key()!="edge_topology" && !animationSetting) remembered[i.key()]=i.value();
             }
             preferences[group]=remembered;
@@ -1647,6 +2026,19 @@ void Service::recordPublication(Entry& entry) {
             if (entry.stamps.contains(i.key()) && !sources.contains(i.key())) entry.stamps[i.key()]=i.value();
     }
     entry.pendingOutputs={};
+    markViewedIfReady(entry);
+}
+void Service::markViewedIfReady(Entry& entry) {
+    if (layout!="single" || !comparison.isEmpty() || !inspectionId.isEmpty() || entry.config.value("viewed").toBool() ||
+        entry.config["id"].toString()!=selected || !entry.active || !window || window->isMinimized() ||
+        !entry.surface || !entry.surface->isVisible() || !entry.view || entry.view->loading() ||
+        entry.view->metrics()["loads"].toInt()<1) return;
+    entry.config["viewed"]=true;
+    try { save(); }
+    catch (const std::exception& error) {
+        entry.config.remove("viewed");
+        window->reportError(QString::fromUtf8(error.what()));
+    }
 }
 void Service::watchers() {
     QSet<QString> files, dirs;
@@ -1671,9 +2063,8 @@ void Service::watchers() {
         // Warming watches registered source files/parents, never recursively scans.
         // Dependency watches belong only to visible or currently running jobs.
         for (const auto& id:order) watchPath(entries[id]->config["path"].toString());
-        auto watched=window->overviewIds(); watched.append(window->thumbnailWorkingIds()); watched.removeDuplicates();
-        for (const auto& id:watched) {
-            const auto e=entries.value(id); if (!e) continue;
+        for (const auto& id:window->thumbnailWatchIds()) {
+            const auto e=window->thumbnailEntry(id); if (!e) continue;
             QStringList paths=e->thumbnailDependencies;
             paths.prepend(e->config["path"].toString());
             for (const auto& p:paths) watchPath(p);
@@ -1735,6 +2126,10 @@ void Service::reload(const QString& id) {
     e->pendingOutputs=outputStamps(*e);
     auto config=e->config;
     if (config.value("inspection").toObject()["enabled"].toBool()) config=inspectionConfig(*e);
+    else if(e->previewResumeTime.isDouble()) {
+        config["_animation_start"]=e->previewResumeTime;
+        e->previewResumeTime=QJsonValue();
+    }
     if (e->view->reload(config,error)) {
         recordPublication(*e);
         if (e->view->loading()) { status(*e,building?"Building · loading "+e->config["kind"].toString():"Loading · "+e->config["kind"].toString()); return; }
@@ -1759,10 +2154,16 @@ void Service::stopBuilder(Entry& e) {
         disconnect(e.process.get(),nullptr,this,nullptr);
         const auto pid=e.process->property("groupPid").toLongLong();
         if (pid>0) {
+#ifdef _WIN32
+            e.process->terminate();
+            e.process->waitForFinished(150);
+            if (e.process->state()!=QProcess::NotRunning) { e.process->kill(); e.process->waitForFinished(150); }
+#else
             ::kill(-pid,SIGTERM);
             e.process->waitForFinished(150);
             ::kill(-pid,SIGKILL);
             if (e.process->state()!=QProcess::NotRunning) { e.process->kill(); e.process->waitForFinished(150); }
+#endif
         }
         e.process.reset();
     }
@@ -1791,7 +2192,9 @@ void Service::build(const QString& id) {
         p->setProcessEnvironment(generatorEnv);
     }
     p->setWorkingDirectory(e->config["cwd"].toString()); p->setProcessChannelMode(QProcess::MergedChannels);
+#ifndef _WIN32
     p->setChildProcessModifier([] { if (::setsid()<0) _exit(126); });
+#endif
     QStringList arguments; for (int i=1;i<args.size();++i) arguments.append(args[i].toString());
     connect(p,&QProcess::readyReadStandardOutput,this,[this,id] {
         auto e=entries.value(id); if (!e || !e->process) return;
@@ -1807,7 +2210,12 @@ void Service::build(const QString& id) {
         e->deadline->stop();
         // Retire descendants too, even if a generator exits before them.
         const auto pid=e->process->property("groupPid").toLongLong();
-        if (pid>0) { ::kill(-pid,SIGTERM); ::kill(-pid,SIGKILL); e->process->setProperty("groupPid",0); }
+        if (pid>0) {
+#ifndef _WIN32
+            ::kill(-pid,SIGTERM); ::kill(-pid,SIGKILL);
+#endif
+            e->process->setProperty("groupPid",0);
+        }
         e->log=(e->log+QString::fromUtf8(e->process->readAllStandardOutput())).right(16384);
         if (e->rerun) { e->rerun=false; QTimer::singleShot(0,this,[this,id] { build(id); }); return; }
         if (code==0 && exit==QProcess::NormalExit) {
@@ -1917,7 +2325,8 @@ void Service::deactivate(const QString& id) {
 QString Service::thumbnailKey(Entry& entry) {
     const auto path=entry.config["path"].toString();
     const auto kind=entry.config["kind"].toString();
-    const auto source=preview::sourceCacheKey(kind=="file" || kind=="video"?"overview-content-v1":"overview-v2",path);
+    const auto source=preview::sourceCacheKey(entry.config["selection_thumbnail"].toBool()?"selection-model-v1":
+        kind=="file" || kind=="video"?"overview-content-v1":"overview-v2",path);
     if (source.isEmpty()) return {};
     // OBJ texture membership can change without touching the OBJ itself.
     // Refresh that bounded manifest before fingerprinting a background result.
@@ -2039,10 +2448,18 @@ QString Service::validateProjectParent(const QString& id,const QJsonValue& value
     return {};
 }
 QStringList Service::orderedProjects() const {
+    QHash<QString,QStringList> children;
+    QStringList roots;
+    for(const auto& id:projectOrder) {
+        const auto parent=projects.value(id).toObject()["parent"].toString();
+        if(parent.isEmpty())roots.append(id);
+        else children[parent].append(id);
+    }
     QStringList result;
-    for(const auto& id:projectOrder)if(projects.value(id).toObject()["parent"].toString().isEmpty()) {
+    result.reserve(projectOrder.size());
+    for(const auto& id:roots) {
         result.append(id);
-        for(const auto& child:projectOrder)if(projects.value(child).toObject()["parent"]==id)result.append(child);
+        result.append(children.value(id));
     }
     return result;
 }
@@ -2060,7 +2477,7 @@ QJsonArray Service::projectRows() const {
         lastMembers[project]=asset; members.insert(asset);
     }
     auto append=[&](const QString& id,const QString& label) {
-        auto current=projects.value(id).toObject()["current"].toString();
+        auto current=id.isEmpty()?ungroupedCurrent:projects.value(id).toObject()["current"].toString();
         if(!members.contains(current) || entries[current]->config.value("project").toString()!=id) current=lastMembers.value(id);
         const auto parent=projects.value(id).toObject()["parent"].toString();
         result.append(QJsonObject{{"id",id},{"label",label},{"current",current},{"entries",groups.value(id)},
@@ -2071,6 +2488,7 @@ QJsonArray Service::projectRows() const {
     return result;
 }
 QStringList Service::overviewOrder() const {
+    const auto source=overviewIncomingOnly?incomingEntryIds():order;
     QStringList result;
     auto accepts=[&](const QString& id) {
         const auto project=entries[id]->config.value("project").toString();
@@ -2078,13 +2496,15 @@ QStringList Service::overviewOrder() const {
     };
     if (groupByProject) {
         QHash<QString,QStringList> groups;
-        for(const auto& id:order) if(accepts(id)) groups[entries[id]->config.value("project").toString()].append(id);
+        for(const auto& id:source) if(accepts(id)) groups[entries[id]->config.value("project").toString()].append(id);
         for(const auto& project:orderedProjects()) result.append(groups.value(project));
         result.append(groups.value({}));
-    } else for (const auto& id:order) if (accepts(id)) result.append(id);
+    } else for (const auto& id:source) if (accepts(id)) result.append(id);
     return result;
 }
 void Service::reconcile() {
+    QScopedValueRollback<bool> reconcileGuard(reconciling,true);
+    pruneIncoming();
     QElapsedTimer clock; clock.start(); qint64 previous=0; QJsonObject phases;
     auto phase=[&](const char* name) { const auto now=clock.nsecsElapsed(); phases[name]=(now-previous)/1e6; previous=now; };
     QStringList visible;
@@ -2097,7 +2517,7 @@ void Service::reconcile() {
         else if (!comparison.isEmpty()) visible=comparison;
         else if (projectMode) {}
         else if (layout=="gallery") { if(overviewOrder().contains(selected))visible={selected}; }
-        else { int i=std::max(0,int(order.indexOf(selected)));
+        else if (!selected.isEmpty()) { int i=std::max(0,int(order.indexOf(selected)));
             const int count=pageSize(); visible=order.mid((i/count)*count,count); }
     }
     phase("prepare_ms");
@@ -2120,7 +2540,11 @@ void Service::reconcile() {
     if (created && !comparison.isEmpty() && entries.value(selected) && comparisonGroup(entries[selected]->config)=="image") syncCamera(selected);
     phase("activate_ms");
     QStringList published; for(const auto& id:visible)if(entries[id]->active)published.append(id);
-    if (window) { window->arrange(published); phase("arrange_ms"); window->navigation(); phase("navigation_ms"); window->refreshInspection(); }
+    if (window) {
+        window->arrange(published); phase("arrange_ms");
+        if (const auto entry=entries.value(selected)) markViewedIfReady(*entry);
+        window->navigation(); phase("navigation_ms"); window->refreshInspection();
+    }
     if (!window || !window->isVisible() || window->isMinimized()) {
         // Clear also cancels captures that finish after a later Show.
         ++thumbnailEpoch; cache.clear(false,"hidden");
@@ -2144,12 +2568,15 @@ QJsonObject Service::navigate(int delta) {
     if (!comparison.isEmpty()) return success();
     const auto navigationOrder=(layout=="overview" || layout=="single" || layout=="gallery")?overviewOrder():order;
     if (navigationOrder.isEmpty()) return success();
-    int index=std::max(0,int(navigationOrder.indexOf(selected)));
+    const int raw=int(navigationOrder.indexOf(selected));
+    int index=std::max(0,raw);
     if (layout=="grid" && !(window && window->isolatesPreview())) {
         const int page=index/pageSize();
         const int target=std::clamp(page+delta,0,int(navigationOrder.size()-1)/pageSize());
         if (target==page) return success();
         index=target*pageSize();
+    } else if (raw<0) {
+        index=delta>0?0:int(navigationOrder.size())-1;
     } else {
         const int target=std::clamp(index+delta,0,int(navigationOrder.size())-1);
         if (target==index) return success();
@@ -2190,6 +2617,8 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
         if(!opened["ok"].toBool()) reportError(opened["error"].toString());
     });
     file->addSeparator();
+    addOriginalFileActions(file);
+    file->addSeparator();
     saveAction=action(file,"Save &Screenshot","document-save",QKeySequence("Ctrl+Shift+S"),[this] { saveScreenshot(service->selected); });
     copyAction=action(file,"&Copy Image / Frame","edit-copy",QKeySequence("Ctrl+Shift+C"),[this] { saveScreenshot(service->selected,true); });
     action(file,"Copy View Screenshot","edit-copy",{},[this] {
@@ -2207,7 +2636,7 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
     file->addSeparator();
     closeAction=action(file,"&Close Preview","window-close",QKeySequence::Close,[this,command] { command({{"method","remove"},{"id",service->selected}}); });
     closeSelectedAction=action(file,"Close &Selected Previews","window-close",{},[this] { closeMarked(); });
-    reopenAction=action(file,"&Reopen Closed Preview","edit-undo",QKeySequence("Ctrl+Shift+T"),[command] { command({{"method","reopen"}}); });
+    reopenAction=action(file,"&Undo Close","edit-undo",QKeySequence("Ctrl+Shift+T"),[command] { command({{"method","reopen"}}); });
     auto* closeAllAction=action(file,"Close &All Previews","window-close",{},[command] { command({{"method","close_all"}}); });
     connect(file,&QMenu::aboutToShow,this,[this,closeAllAction] { closeAllAction->setEnabled(!service->order.isEmpty()); });
     file->addSeparator();
@@ -2219,9 +2648,10 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
     connect(explorerToggle,&QToolButton::toggled,explorerAction,&QAction::setChecked);
     action(view,"Project Previews","view-grid",QKeySequence("Ctrl+9"),[invoke] { invoke({{"method","layout"},{"layout","projects"}}); });
     action(view,"Image Gallery","view-preview",QKeySequence("Ctrl+8"),[invoke] { invoke({{"method","layout"},{"layout","gallery"}}); });
+    action(view,"Incoming Previews","notifications",{},[this] { openAllIncoming(); });
     action(view,"All Open Previews","view-grid",QKeySequence("Ctrl+0"),[invoke] { invoke({{"method","layout"},{"layout","overview"}}); });
     action(view,"Clear Image and Thumbnail Cache","edit-clear",{},[invoke] { invoke({{"method","cache"},{"action","clear"}}); });
-    action(view,"Codex Sidebar","utilities-terminal",QKeySequence("Ctrl+Shift+K"),[this] {
+    action(view,"Agent Sidebar","utilities-terminal",QKeySequence("Ctrl+Shift+K"),[this] {
         if (codexDock && codexDock->isVisible()) collapseCodex(); else openCodex();
     });
     fullscreenAction=action(view,"&Full Screen","view-fullscreen",QKeySequence("F11"),[this] { toggleFullscreen(); });
@@ -2321,6 +2751,15 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
                 }
             });
         }
+        settings->addSeparator();
+        auto* protect=settings->addAction("Keep my view when a&gents send previews");
+        protect->setCheckable(true); protect->setChecked(service->protectView);
+        connect(protect,&QAction::triggered,this,[this,protect](bool enabled) {
+            QSettings prefs(service->statePath+"/window.ini",QSettings::IniFormat);
+            prefs.setValue("protect_agent_view",enabled); prefs.sync();
+            if(prefs.status()!=QSettings::NoError) { protect->setChecked(service->protectView); reportError("Could not save the agent view preference"); return; }
+            service->protectView=enabled;
+        });
         settings->addSeparator(); settings->addSection("Defaults for New Previews");
         for (const auto& group:QStringList{"image","video","audio","3d"}) {
             auto* defaults=settings->addMenu(group=="3d"?"&3D / Materials":group=="image"?"&Images":group=="audio"?"&Audio / Music":"&Videos");
@@ -2332,7 +2771,7 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
     });
     auto* help=menuBar()->addMenu("&Help");
     action(help,"&Keyboard Shortcuts","help-contents",QKeySequence::HelpContents,[this] {
-        QMessageBox::information(this,"Keyboard Shortcuts","Point at a preview to target its shortcuts and menus.\nOutside previews, the last active preview stays the target.\n\nOpen assets: Ctrl+O\nSelect previews: checkbox / Ctrl+click\nSelect range: Shift+click · Add range: Ctrl+Shift+click\nClose checked previews: Close selected in toolbar / File menu\nOverview: Ctrl+Space toggles selection\nClose preview: Ctrl+W\nReopen closed preview: Ctrl+Shift+T\nPrevious / next: Left / Right\nFull screen: F11 · Exit: Esc or F11\nVideo full screen: double click\nFit image / 3D / graph: F\nFiles: Alt+Z soft wrap · Ctrl+F find\nReset camera: Ctrl+Home\nEdges: E · Triangle count: M (3D)\nPerspective / orthographic: 5 or Numpad 5\n4 View: Ctrl+Alt+Q (3D Preview)\nCamera: 1 front · 3 right · 7 top · 9 isometric\nCtrl+1 / 3 / 7: opposite view · Numpad supported\nSave screenshot: Ctrl+Shift+S\nCopy screenshot: Ctrl+Shift+C\nReload / rebuild: Ctrl+R\nAudio/video: Space pause · M mute · Home restart\nAudio/video seek: Shift+Left / Right\n3D animation: Space pause · Home restart · Shift+Left / Right seek");
+        QMessageBox::information(this,"Keyboard Shortcuts","Point at a preview to target its shortcuts and menus.\nOutside previews, the last active preview stays the target.\n\nOpen assets: Ctrl+O\nSelect previews: checkbox / Ctrl+click\nSelect range: Shift+click · Add range: Ctrl+Shift+click\nClose checked previews: Close selected in toolbar / File menu\nOverview: Ctrl+F search · Enter opens first match · Esc clears search\nOverview: Ctrl+Space toggles selection\nClose preview: Ctrl+W\nReopen closed preview: Ctrl+Shift+T\nPrevious / next: Left / Right\nFull screen: F11 · Exit: Esc or F11\nVideo full screen: double click\nFit image / 3D / graph: F\nFiles: Alt+Z soft wrap · Ctrl+F find\nReset camera: Ctrl+Home\nEdges: E · Triangle count: M (3D)\nPerspective / orthographic: 5 or Numpad 5\n4 View: Ctrl+Alt+Q (3D Preview)\nCamera: 1 front · 3 right · 7 top · 9 isometric\nCtrl+1 / 3 / 7: opposite view · Numpad supported\nSave screenshot: Ctrl+Shift+S\nCopy screenshot: Ctrl+Shift+C\nReload / rebuild: Ctrl+R\nAudio/video: Space pause · M mute · Home restart\nAudio/video seek: Shift+Left / Right\n3D animation: Space pause · Home restart · Shift+Left / Right seek");
     });
     action(help,"&About Asset Preview","help-about",{},[this] { QMessageBox::about(this,"About Asset Preview","Asset Preview\nLive images, audio, models, videos and baked materials.\nMIT licensed. Dependencies retain their own licenses."); });
 }
@@ -2376,16 +2815,16 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     inspectionMode=new QComboBox; inspectionMode->setObjectName("inspectionMode");
     inspectionMode->addItem("Preview","preview"); inspectionMode->addItem("Part mode","parts"); inspectionMode->addItem("Cut mode","cuts");
     inspectionMode->setMinimumHeight(32); inspectionMode->setAccessibleName("3D preview mode");
-    inspectionMode->setToolTip("Switch between the ordinary preview, component selection and planar cuts (static GLB/glTF)");
+    inspectionMode->setToolTip("Switch between the ordinary preview, component selection and planar cuts (GLB/glTF)");
     connect(inspectionMode,&QComboBox::activated,this,&PreviewWindow::switchInspectionMode);
     syncButton=new QCheckBox("Sync camera"); syncButton->setToolTip("Link orbit, pan and zoom in both comparison views"); syncButton->hide();
     position=new QLabel; position->setMinimumWidth(65); position->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
     controls->addWidget(explorerToggle); controls->addWidget(previous); controls->addWidget(selection,1); controls->addWidget(next); controls->addWidget(position);
-    auto* codexButton=new QToolButton; codexButton->setText("Codex ›"); codexButton->setObjectName("codexToggle"); codexButton->setAutoRaise(true);
-    codexButton->setToolTip("Open / collapse the originating Codex conversation (Ctrl+Shift+K)");
+    auto* codexButton=new QToolButton; codexButton->setText("Agent ›"); codexButton->setObjectName("codexToggle"); codexButton->setAutoRaise(true);
+    codexButton->setToolTip("Open / collapse the originating agent conversation (Ctrl+Shift+K)");
     connect(codexButton,&QToolButton::clicked,this,[this] { if(codexDock && codexDock->isVisible()) collapseCodex(); else openCodex(); });
     auto* referenceButton=new QToolButton; referenceButton->setText("Reference"); referenceButton->setObjectName("referenceView"); referenceButton->setAutoRaise(true);
-    referenceButton->setToolTip("Capture what you are looking at, annotate it and attach it to Codex (Ctrl+Shift+A)");
+    referenceButton->setToolTip("Capture what you are looking at, annotate it and attach it to the agent draft (Ctrl+Shift+A)");
     connect(referenceButton,&QToolButton::clicked,this,[this] { reference(); });
     controls->addWidget(referenceButton); controls->addWidget(codexButton);
     controls->addWidget(density); controls->addWidget(inspectionMode); controls->addWidget(syncButton); controls->addWidget(addButton); controls->addWidget(closeAllButton);
@@ -2397,18 +2836,30 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     projectTools=new QWidget(central); auto* projectBar=new QHBoxLayout(projectTools);
     projectBar->setContentsMargins(0,0,0,0); projectBar->setSpacing(8);
     groupProjects=new QCheckBox("Group by project",projectTools); groupProjects->setObjectName("groupProjects");
+    unviewedOnly=new QCheckBox("New only",projectTools); unviewedOnly->setObjectName("unviewedOnly");
+    unviewedOnly->setToolTip("Show only items you haven’t opened in Single (exclusive with Incoming only)");
+    incomingOnly=new QCheckBox("Incoming only",projectTools); incomingOnly->setObjectName("incomingOnly");
+    incomingOnly->setToolTip("Show only incoming previews from agents in order (exclusive with New only)");
+    dismissIncoming=new QToolButton(projectTools); dismissIncoming->setObjectName("dismissIncoming");
+    dismissIncoming->setText("Dismiss all"); dismissIncoming->setAutoRaise(true);
+    dismissIncoming->setToolTip("Dismiss all incoming preview notifications; keep files");
     projectFilter=new QComboBox(projectTools); projectFilter->setObjectName("projectFilter"); projectFilter->setAccessibleName("Filter by project");
-    projectFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); projectFilter->setMinimumContentsLength(12);
-    projectFilter->setMaximumWidth(280);
+    projectFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); projectFilter->setMinimumContentsLength(8);
+    projectFilter->setMinimumWidth(85); projectFilter->setMaximumWidth(280);
     projectDensity=new QComboBox(projectTools); projectDensity->setObjectName("projectDensity"); projectDensity->setAccessibleName("Project grid size");
     projectDensity->addItems({"Auto grid","2×2","3×3","4×4"});
-    projectBar->addWidget(groupProjects); projectBar->addWidget(projectFilter); projectBar->addStretch(); projectBar->addWidget(projectDensity);
+    projectBar->addWidget(groupProjects); projectBar->addWidget(projectFilter,1); projectBar->addWidget(unviewedOnly);
+    projectBar->addWidget(incomingOnly); projectBar->addWidget(dismissIncoming);
+    projectBar->addStretch(1); projectBar->addWidget(projectDensity);
     vertical->addWidget(projectTools);
     auto updateProjectLayout=[this](QJsonObject request) {
         request["method"]="layout"; const auto result=service->request(request);
         if (!result["ok"].toBool()) { reportError(result["error"].toString()); navigation(); }
     };
     connect(groupProjects,&QCheckBox::toggled,this,[updateProjectLayout](bool enabled) { updateProjectLayout({{"group_projects",enabled}}); });
+    connect(unviewedOnly,&QCheckBox::toggled,this,[updateProjectLayout](bool enabled) { updateProjectLayout({{"overview_unviewed_only",enabled}}); });
+    connect(incomingOnly,&QCheckBox::toggled,this,[updateProjectLayout](bool enabled) { updateProjectLayout({{"overview_incoming_only",enabled}}); });
+    connect(dismissIncoming,&QToolButton::clicked,this,[this] { dismissAllIncoming(); });
     connect(projectFilter,&QComboBox::activated,this,[this,updateProjectLayout](int i) { updateProjectLayout({{"project_filter",projectFilter->itemData(i).toString()}}); });
     connect(projectDensity,&QComboBox::activated,this,[updateProjectLayout](int i) { updateProjectLayout({{"project_grid_size",i==0?0:i+1}}); });
     projectGrid=new ProjectGrid(canvas); projectGrid->hide();
@@ -2423,19 +2874,62 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     galleryBody=new QWidget(gallerySplitter); galleryBody->setMinimumWidth(240);
     galleryLayout=new QVBoxLayout(galleryBody); galleryLayout->setContentsMargins(0,0,0,0);
     overview=new OverviewGrid(&service->cache,service->thumbnailDirectory,canvas); overview->hide();
-    overview->keyFor=[this](const QString& id) { const auto e=service->entries.value(id); return e?service->thumbnailKey(*e):QString(); };
+    overviewSearch=new QLineEdit(central);
+    overviewSearch->setObjectName("overviewSearch");
+    overviewSearch->setAccessibleName("Search previews");
+    overviewSearch->setPlaceholderText("Search previews…");
+    overviewSearch->setToolTip("Search by name, ID, path, type, project or group (Ctrl+F)");
+    overviewSearch->setClearButtonEnabled(true);
+    overviewSearch->setMinimumHeight(32);
+    overviewSearch->installEventFilter(this);
+    vertical->addWidget(overviewSearch);
+    overviewSearch->hide();
+    QWidget::setTabOrder(overviewSearch,overview);
+    findOverview=new QShortcut(QKeySequence::Find,this);
+    findOverview->setEnabled(false);
+    connect(findOverview,&QShortcut::activated,this,[this] {
+        overviewSearch->setFocus(Qt::ShortcutFocusReason);
+        overviewSearch->selectAll();
+    });
+    connect(overviewSearch,&QLineEdit::textChanged,this,[this](const QString& text) {
+        overview->setSearchText(text,service->selected);
+        updateOverviewCount();
+        if (overview->viewportChanged) overview->viewportChanged();
+    });
+    connect(overviewSearch,&QLineEdit::returnPressed,this,[this] {
+        if (overview->searching() && overview->itemCount()) overview->activated(overview->firstId());
+    });
+    overview->keyFor=[this](const QString& id) {
+        if (auto model=inlineModels.find(id);model!=inlineModels.end())
+            return model->key=service->thumbnailKey(*model->entry);
+        const auto e=service->entries.value(id);
+        return e?service->thumbnailKey(*e):QString();
+    };
     overview->configFor=[this](const QString& id) {
         QJsonObject config;
-        if (const auto entry=service->entries.value(id))
-            for (const auto* name:{"path","kind","settings","camera","maps","sample_model"})
+        if (const auto entry=thumbnailEntry(id))
+            for (const auto* name:{"path","kind","settings","camera","maps","sample_model","selection_thumbnail"})
                 if (entry->config.contains(name)) config[name]=entry->config[name];
         return config;
     };
-    overview->thumbnailChanged=[this](const QString&) { if(comparisonGrid)comparisonGrid->refresh(); };
+    overview->thumbnailChanged=[this](const QString& id) {
+        if (auto model=inlineModels.find(id);model!=inlineModels.end()) {
+            const auto image=service->cache.peekThumbnail(model->key);
+            for (const auto& entry:service->entries)
+                if (entry->view && entry->config["kind"]=="selection")
+                    static_cast<SelectionView*>(entry->view)->setModelThumbnail(id,image);
+        } else if(comparisonGrid)comparisonGrid->refresh();
+    };
     overview->activated=[this](const QString& id) {
         markAnchor=id;
+        if (overviewSearch->isVisible() && overview->searching())
+            overviewSearchReturn=OverviewSearchReturn{id,service->projectFilterId,service->groupByProject,
+                service->overviewUnviewedOnly,service->overviewIncomingOnly,overviewSearch->hasFocus()};
         const auto result=service->request({{"method",service->layout=="gallery"?"select":"zoom"},{"id",id}});
-        if (!result["ok"].toBool()) reportError(result["error"].toString());
+        if (!result["ok"].toBool()) {
+            overviewSearchReturn.reset();
+            reportError(result["error"].toString());
+        }
         else if (service->layout!="gallery") if (const auto e=service->entries.value(id);e && e->surface) e->surface->setFocus(Qt::OtherFocusReason);
     };
     overview->selected=[this](const QString& id) { selectCard(id); };
@@ -2452,6 +2946,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     };
     overview->marked=[this](const QString& id,Qt::KeyboardModifiers modifiers) { markCard(id,modifiers); };
     overview->organizeRequested=[this](const QString& id,const QPoint& position) { organizeProject(id,position); };
+    overview->fileMenuRequested=[this](const QString& id,const QPoint& position) { showOriginalFileMenu(id,position); };
     overview->viewportChanged=[this] {
         if(thumbnailWatchScheduled)return;
         thumbnailWatchScheduled=true;
@@ -2468,7 +2963,11 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     explorer->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(explorer,&QWidget::customContextMenuRequested,this,[this](const QPoint& position) {
         const auto* item=explorer->itemAt(position);
-        if(item && item->data(0,Qt::UserRole+1).toBool())organizeProject(item->data(0,Qt::UserRole).toString(),explorer->viewport()->mapToGlobal(position));
+        if(!item)return;
+        const auto id=item->data(0,Qt::UserRole).toString();
+        const auto global=explorer->viewport()->mapToGlobal(position);
+        if(item->data(0,Qt::UserRole+1).toBool())organizeProject(id,global);
+        else showOriginalFileMenu(id,global);
     });
     explorerSplitter->addWidget(central); explorerSplitter->setStretchFactor(0,0); explorerSplitter->setStretchFactor(1,1);
     explorer->hide(); setCentralWidget(explorerSplitter);
@@ -2524,7 +3023,15 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
             return;
         }
         if (overviewVisible()) {
+            if (service->layout=="overview") {
+                overview->setFocus(Qt::ShortcutFocusReason);
+                overview->moveSelection(delta);
+                return;
+            }
+            if (!(delta<0?previous:next)->isEnabled()) return;
+            canvas->setFocus(Qt::OtherFocusReason);
             const auto result=service->navigate(delta); overview->select(service->selected,true);
+            activateWindow();
             if (!result["ok"].toBool()) reportError(result["error"].toString());
             return;
         }
@@ -2576,14 +3083,35 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         if (!result["ok"].toBool()) reportError(result["error"].toString());
     });
     setupMenus(addButton);
+    setupIncomingButton();
     auto* back=new QShortcut(QKeySequence("Esc"),this); back->setAutoRepeat(false);
     connect(back,&QShortcut::activated,this,[this] {
         if (isFullScreen()) { leaveFullscreen(); return; }
-        if (service->layout=="overview" && service->groupByProject && service->projectFilterId.isEmpty() &&
+        if (overviewSearch->isVisible() && !overviewSearch->text().isEmpty()) {
+            overviewSearch->clear();
+            overviewSearch->setFocus(Qt::ShortcutFocusReason);
+            return;
+        }
+        const bool leavingFilteredOverview=overviewSearch->isVisible() && (service->overviewUnviewedOnly || service->overviewIncomingOnly);
+        if (service->layout=="overview" && service->groupByProject && service->projectFilterId.isEmpty() && !leavingFilteredOverview &&
             service->inspectionId.isEmpty() && service->comparison.isEmpty()) return;
         canvas->setFocus(Qt::OtherFocusReason);
-        const auto result=service->request({{"method","layout"},{"layout","overview"},
-            {"group_projects",true},{"project_filter",""}});
+        QJsonObject request{{"method","layout"},{"layout","overview"},{"group_projects",true},{"project_filter",""}};
+        if (leavingFilteredOverview) {
+            request["overview_unviewed_only"]=false;
+            request["overview_incoming_only"]=false;
+        } else if (service->layout=="gallery" && service->overviewIncomingOnly) {
+            request["overview_incoming_only"]=false;
+        }
+        if (overviewSearchReturn) {
+            const auto& state=*overviewSearchReturn;
+            request["group_projects"]=state.grouped;
+            request["overview_unviewed_only"]=state.unviewedOnly;
+            request["overview_incoming_only"]=state.incomingOnly;
+            if (state.projectFilter=="@ungrouped" || service->projects.contains(state.projectFilter))
+                request["project_filter"]=state.projectFilter;
+        }
+        const auto result=service->request(request);
         if (!result["ok"].toBool()) reportError(result["error"].toString());
     });
     fullscreenNotice=new FullscreenNotice(canvas);
@@ -2792,7 +3320,8 @@ void PreviewWindow::refreshComparisonPicker() {
         const auto project=config["project"].toString();
         const auto projectLabel=service->projects.value(project).toObject()["label"].toString(project.isEmpty()?"Ungrouped":project);
         if(!query.isEmpty() && !(config["label"].toString()+"\n"+config["path"].toString()+"\n"+projectLabel).contains(query,Qt::CaseInsensitive))continue;
-        choices.append({id,config["label"].toString(),config["path"].toString(),config["kind"].toString(),project,projectLabel});
+        choices.append({id,config["label"].toString(),config["path"].toString(),config["kind"].toString(),project,projectLabel,
+                        {},{},config.value("viewed").toBool()});
     }
     comparisonGrid->setItems(std::move(choices),comparisonGrid->selectedId());
     overview->selectionDemand(comparisonGrid->visibleIds(),true);
@@ -2837,9 +3366,11 @@ QJsonObject PreviewWindow::presentation() const {
     const auto modePosition=inspectionMode->mapTo(const_cast<PreviewWindow*>(this),QPoint());
     QStringList markedIds;
     for (const auto& id:service->order) if (marked.contains(id)) markedIds.append(id);
+    const auto sidebar=codexPanel?codexPanel->describe(const_cast<PreviewWindow*>(this)):QJsonObject{};
     const auto closePosition=closeAllButton->mapTo(const_cast<PreviewWindow*>(this),QPoint());
     return {{"fullscreen",isFullScreen()},{"single_preview",isolatesPreview()},
         {"explorer",explorerPresentation()},
+        {"incoming_button",QJsonObject{{"x",incomingButton->mapTo(this,QPoint()).x()},{"y",incomingButton->mapTo(this,QPoint()).y()},{"width",incomingButton->width()},{"height",incomingButton->height()}}},
         {"selection_control",QJsonObject{{"id",selection->currentData().toString()},{"text",selection->currentText()},
             {"visible",selection->isVisible()},{"tooltip",selection->toolTip()}}},
         {"comparison_picker",picker},
@@ -2849,13 +3380,22 @@ QJsonObject PreviewWindow::presentation() const {
         {"x",x()},{"y",y()},{"width",width()},{"height",height()},
         {"active",isActiveWindow()},{"exposed",windowHandle() && windowHandle()->isExposed()},
         {"menu_visible",menuBar()->isVisible()},{"overview",overview->describe(const_cast<PreviewWindow*>(this))},
+        {"unviewed_filter",QJsonObject{{"x",unviewedOnly->mapTo(this,QPoint()).x()},{"y",unviewedOnly->mapTo(this,QPoint()).y()},
+            {"width",unviewedOnly->width()},{"height",unviewedOnly->height()},{"visible",unviewedOnly->isVisible()},
+            {"checked",unviewedOnly->isChecked()}}},
+        {"incoming_filter",QJsonObject{{"x",incomingOnly->mapTo(this,QPoint()).x()},{"y",incomingOnly->mapTo(this,QPoint()).y()},
+            {"width",incomingOnly->width()},{"height",incomingOnly->height()},{"visible",incomingOnly->isVisible()},
+            {"checked",incomingOnly->isChecked()}}},
+        {"dismiss_incoming",QJsonObject{{"x",dismissIncoming->mapTo(this,QPoint()).x()},{"y",dismissIncoming->mapTo(this,QPoint()).y()},
+            {"width",dismissIncoming->width()},{"height",dismissIncoming->height()},{"visible",dismissIncoming->isVisible()},
+            {"enabled",dismissIncoming->isEnabled()}}},
         {"projects",projectGrid->describe(const_cast<PreviewWindow*>(this))},
         {"gallery",QJsonObject{{"visible",gallerySplitter->isVisible()},{"selected",service->selected},{"sidebar_width",overview->width()}}},
         {"toolbar_visible",findChild<QToolBar*>("previewToolbar")->isVisible()},
         {"inspection_mode",inspectionMode->currentData().toString()},
         {"mode_control",QJsonObject{{"x",modePosition.x()},{"y",modePosition.y()},{"width",inspectionMode->width()},
             {"height",inspectionMode->height()},{"visible",inspectionMode->isVisible()},{"enabled",inspectionMode->isEnabled()}}},
-        {"codex",codexPanel?codexPanel->describe(const_cast<PreviewWindow*>(this)):QJsonObject{}},
+        {"agent",sidebar},{"codex",sidebar},
         {"codex_fraction",codexFraction},
         {"reference_controls",referenceControls()},
         {"notice",fullscreenNotice->describe(const_cast<PreviewWindow*>(this))}};
@@ -2866,6 +3406,13 @@ QJsonObject PreviewWindow::referenceControls() const {
         if (auto* widget=findChild<QWidget*>(name)) {
             auto at=widget->mapTo(const_cast<PreviewWindow*>(this),QPoint());
             controls[name]=QJsonObject{{"x",at.x()},{"y",at.y()},{"width",widget->width()},{"height",widget->height()},{"visible",widget->isVisible()}};
+        }
+    }
+    for (const auto* name:{"agyDraft","agySend"}) {
+        for (auto* widget:findChildren<QWidget*>(name)) if (widget->isVisible()) {
+            const auto at=widget->mapTo(this,QPoint());
+            controls[name]=QJsonObject{{"x",at.x()},{"y",at.y()},{"width",widget->width()},{"height",widget->height()},{"enabled",widget->isEnabled()}};
+            break;
         }
     }
     if (auto* editor=findChild<QDialog*>("referenceEditor")) {
@@ -2941,13 +3488,14 @@ void PreviewWindow::navigation() {
     selection->setCurrentIndex(pickerOrder.indexOf(service->selected));
     const auto currentEntry=service->entries.value(service->selected);
     selection->setToolTip(currentEntry?selection->currentText()+"\n"+currentEntry->config["path"].toString():QString());
-    const int i=std::max(0,int(navigationOrder.indexOf(service->selected))), n=navigationOrder.size();
+    const int raw=int(navigationOrder.indexOf(service->selected)), n=navigationOrder.size();
+    const int i=std::max(0,raw);
     const int count=service->pageSize();
-    previous->setEnabled(n>0 && i/count>0);
-    next->setEnabled(n>0 && (i/count+1)*count<n);
-    closeAllButton->setEnabled(n>0);
+    previous->setEnabled(n>0 && (raw<0 || i/count>0));
+    next->setEnabled(n>0 && (raw<0 || (i/count+1)*count<n));
+    closeAllButton->setEnabled(!service->order.isEmpty());
     refreshMarked();
-    closeAction->setEnabled(n>0); reopenAction->setEnabled(!service->closedEntries.isEmpty() && service->inspectionId.isEmpty());
+    closeAction->setEnabled(service->entries.contains(service->selected)); reopenAction->setEnabled(!service->closeHistory.isEmpty() && service->inspectionId.isEmpty());
     const auto selected=service->entries.value(service->selected);
     const bool ready=selected && selected->active && selected->view && selected->view->metrics()["loads"].toInt()>0;
     saveAction->setEnabled(ready);
@@ -2964,7 +3512,13 @@ void PreviewWindow::navigation() {
     const bool projectLayout=service->layout=="projects", overviewLayout=service->layout=="overview", galleryLayoutActive=service->layout=="gallery";
     projectTools->setVisible((projectLayout || overviewLayout || galleryLayoutActive) && service->inspectionId.isEmpty() && service->comparison.isEmpty() && !isolatesPreview());
     groupProjects->setVisible(overviewLayout || galleryLayoutActive); projectDensity->setVisible(projectLayout);
+    unviewedOnly->setVisible(overviewLayout);
+    incomingOnly->setVisible(overviewLayout || galleryLayoutActive);
+    dismissIncoming->setVisible((overviewLayout || galleryLayoutActive) && service->overviewIncomingOnly && !service->incoming.isEmpty());
+    dismissIncoming->setText(width()<640?"Dismiss":"Dismiss all");
     { QSignalBlocker b(groupProjects); groupProjects->setChecked(service->groupByProject); }
+    { QSignalBlocker b(unviewedOnly); unviewedOnly->setChecked(service->overviewUnviewedOnly); }
+    { QSignalBlocker b(incomingOnly); incomingOnly->setChecked(service->overviewIncomingOnly); }
     { QSignalBlocker b(projectDensity); projectDensity->setCurrentIndex(service->projectGridSize==0?0:service->projectGridSize-1); }
     { QSignalBlocker b(projectFilter);
       const auto ids=service->orderedProjects();
@@ -2992,7 +3546,7 @@ void PreviewWindow::navigation() {
         const bool model=selected && selected->config["kind"]=="model";
         const auto suffix=model?QFileInfo(selected->config["path"].toString()).suffix().toLower():QString();
         const bool supported=model && (suffix=="glb" || suffix=="gltf") && ASSET_PREVIEW_HAS_INSPECTION &&
-            QFileInfo::exists(QCoreApplication::applicationDirPath()+"/asset-preview-inspection.so");
+            QFileInfo::exists(preview::backendModulePath("inspection"));
         const bool inspected=model && service->inspectionId==service->selected;
         const QSignalBlocker blocker(inspectionMode);
         inspectionMode->setVisible(model && !overviewVisible());
@@ -3000,7 +3554,7 @@ void PreviewWindow::navigation() {
         auto* choices=qobject_cast<QStandardItemModel*>(inspectionMode->model());
         choices->item(1)->setEnabled(supported); choices->item(2)->setEnabled(supported);
         inspectionMode->setToolTip(supported?"Preview: ordinary view · Part mode: select, hide and isolate · Cut mode: X/Y/Z sections":
-            "Part and cut modes require a static GLB/glTF model and the optional inspection backend");
+            "Part and cut modes require a GLB/glTF model and the optional inspection backend");
         inspectionMode->setCurrentIndex(inspected?(selected->inspectionTool=="cuts"?2:1):0);
     }
     {
@@ -3014,17 +3568,20 @@ void PreviewWindow::navigation() {
     if (projectLayout && service->inspectionId.isEmpty() && service->comparison.isEmpty() && !isolatesPreview()) {
         previous->setEnabled(false); next->setEnabled(false); position->setText(QString("%1 projects").arg(projectGrid->count())); return;
     }
-    if(galleryLayoutActive) overview->select(service->selected,true);
+    if(galleryLayoutActive && !service->backgroundPublication) overview->select(service->selected,true);
     if (service->layout=="overview" && overviewVisible()) {
-        previous->setEnabled(false); next->setEnabled(false); position->setText(QString("%1 open").arg(service->overviewOrder().size()));
-        overview->select(service->selected); return;
+        previous->setEnabled(false); next->setEnabled(false); updateOverviewCount(); return;
     }
     if (!service->comparison.isEmpty()) { previous->setEnabled(false); next->setEnabled(false); position->setText("Compare"); return; }
     if (!service->inspectionId.isEmpty()) {
         previous->setEnabled(false); next->setEnabled(false); density->setEnabled(false);
         position->setText("Inspect 3D"); return;
     }
-    position->setText(n==0?"0 / 0":(service->layout=="single" || galleryLayoutActive)?QString("%1 / %2").arg(i+1).arg(n):QString("%1–%2 / %3").arg((i/count)*count+1).arg(std::min((i/count+1)*count,n)).arg(n));
+    position->setText(n==0?"0 / 0":(service->layout=="single" || galleryLayoutActive)?(raw<0?QString("— / %1").arg(n):QString("%1 / %2").arg(i+1).arg(n)):QString("%1–%2 / %3").arg((i/count)*count+1).arg(std::min((i/count+1)*count,n)).arg(n));
+}
+void PreviewWindow::updateOverviewCount() {
+    const QString label=overview->searching()?"%1 found":service->overviewUnviewedOnly?"%1 new":service->overviewIncomingOnly?"%1 incoming":"%1 open";
+    position->setText(label.arg(overview->itemCount()));
 }
 void PreviewWindow::switchInspectionMode(int index) {
     const auto entry=service->entries.value(service->selected);
@@ -3073,6 +3630,16 @@ void PreviewWindow::arrange(const QStringList& ids) {
     }
     overview->setCompact(showGallery);
     const bool showOverview=service->layout=="overview" && service->inspectionId.isEmpty() && service->comparison.isEmpty();
+    const bool enteringOverview=showOverview && overviewSearch->isHidden();
+    const auto returningSearch=enteringOverview?std::exchange(overviewSearchReturn,std::nullopt):std::nullopt;
+    overviewSearch->setVisible(showOverview);
+    findOverview->setEnabled(showOverview);
+    // Keep the search and grid scroll anchor intact during a visit to a result.
+    // Gallery shares the grid, so switching layouts ends the return path.
+    if (!showOverview && (service->layout!="single" || !overviewSearchReturn)) {
+        overviewSearchReturn.reset();
+        overviewSearch->clear();
+    }
     overview->setVisible(showOverview || showGallery);
     if (showOverview || showGallery) {
         QList<OverviewGrid::Item> items;
@@ -3081,9 +3648,14 @@ void PreviewWindow::arrange(const QStringList& ids) {
             items.append({id,c["label"].toString(),c["path"].toString(),c["kind"].toString(),project,
                 project.isEmpty()?"Ungrouped":service->projects.value(project).toObject()["label"].toString(),
                 service->projects.value(project).toObject()["parent"].toString(),
-                service->projects.value(service->projects.value(project).toObject()["parent"].toString()).toObject()["label"].toString()});
+                service->projects.value(service->projects.value(project).toObject()["parent"].toString()).toObject()["label"].toString(),
+                c.value("viewed").toBool()});
         }
-        overview->setItems(std::move(items),service->selected,service->groupByProject);
+        const bool editingQuery=overviewSearch->hasFocus() && overview->searching();
+        const auto target=returningSearch?returningSearch->resultId:editingQuery?QString():service->selected;
+        overview->setItems(std::move(items),target,service->groupByProject,
+                           showOverview && service->overviewUnviewedOnly,
+                           service->overviewIncomingOnly);
         grid->addWidget(showGallery?static_cast<QWidget*>(gallerySplitter):overview,0,0); grid->setRowStretch(0,1); grid->setColumnStretch(0,1);
         if(showGallery) {
             for(const auto& id:ids) {
@@ -3091,8 +3663,12 @@ void PreviewWindow::arrange(const QStringList& ids) {
                 if(card->parentWidget()!=galleryBody)card->setParent(galleryBody);
                 galleryLayout->addWidget(card); card->show();
             }
-            if(ids.isEmpty()) { auto* empty=new QLabel("Select a preview",galleryBody); empty->setProperty("empty",true); empty->setAlignment(Qt::AlignCenter); galleryLayout->addWidget(empty); }
-        } else overview->setFocus(Qt::OtherFocusReason);
+            if(ids.isEmpty()) { auto* empty=new QLabel(service->overviewIncomingOnly && service->overviewOrder().isEmpty()?"No incoming previews":"Select a preview",galleryBody); empty->setProperty("empty",true); empty->setAlignment(Qt::AlignCenter); galleryLayout->addWidget(empty); }
+        } else if (enteringOverview) {
+            QWidget* focus=returningSearch && !returningSearch->focusSearch?static_cast<QWidget*>(overview):overviewSearch;
+            focus->setFocus(Qt::OtherFocusReason);
+        }
+        else if (!service->backgroundPublication && !overviewSearch->hasFocus() && !unviewedOnly->hasFocus() && !incomingOnly->hasFocus() && !terminalFocus()) overview->setFocus(Qt::OtherFocusReason);
     } else if (showProjects) {
         grid->addWidget(projectGrid,0,0); grid->setRowStretch(0,1); grid->setColumnStretch(0,1);
         for (const auto& id:ids) {
@@ -3163,6 +3739,7 @@ void PreviewWindow::createCard(Entry& e) {
     else if(e.config["kind"]=="selection") {
         auto* selection=new SelectionView(e.card); e.view=selection; widget=selection;
         selection->setCardWidgets(card->actionBar(),card->footer);
+        selection->modelDemandChanged=[this] { scheduleThumbnailPreparation(); };
         selection->openPreview=[this,id](QString path,QString title) {
             QTimer::singleShot(0,this,[this,id,path=std::move(path),title=std::move(title)] {
                 const auto origin=service->entries.value(id);
@@ -3336,13 +3913,22 @@ bool PreviewWindow::overviewVisible() const { return overview && overview->isVis
 QStringList PreviewWindow::overviewIds() const { return overviewVisible()?overview->visibleIds():QStringList{}; }
 void PreviewWindow::refreshOverview(bool reset) {
     if (!overview) return;
-    auto ids=overviewIds(); ids.append(thumbnailWorkingIds()); ids.removeDuplicates();
-    for (const auto& id:ids) if (const auto e=service->entries.value(id)) {
+    for (const auto& id:thumbnailWatchIds()) if (const auto e=thumbnailEntry(id)) {
         e->thumbnailSource.clear(); service->thumbnailKey(*e);
     }
     if (reset) overview->invalidate(); else overview->refresh();
 }
-QStringList PreviewWindow::thumbnailWorkingIds() const { return overview?overview->workingIds():QStringList{}; }
+QStringList PreviewWindow::thumbnailWatchIds() const {
+    auto ids=overviewIds();
+    if (overview) ids.append(overview->workingIds());
+    ids.append(inlineModels.keys());
+    ids.removeDuplicates();
+    return ids;
+}
+std::shared_ptr<Entry> PreviewWindow::thumbnailEntry(const QString& id) const {
+    const auto model=inlineModels.constFind(id);
+    return model==inlineModels.cend()?service->entries.value(id):model->entry;
+}
 void PreviewWindow::scheduleThumbnailPreparation() {
     if(thumbnailPrepareScheduled)return;
     thumbnailPrepareScheduled=true;
@@ -3358,7 +3944,8 @@ void PreviewWindow::prepareThumbnails() {
     if(!overview)return;
     const bool enabled=isVisible() && !isMinimized();
     bool ready=enabled && !service->activationScheduled && !thumbnailInputQuiet.isActive();
-    QSet<QString> active; QStringList nearby;
+    QSet<QString> active; QStringList nearby,models;
+    QHash<QString,InlineModel> nextModels;
     QList<OverviewGrid::Item> all; all.reserve(service->order.size());
     QHash<QString,QStringList> projectMembers;
     for(const auto& id:service->order) {
@@ -3369,6 +3956,26 @@ void PreviewWindow::prepareThumbnails() {
     for(const auto& id:service->order) {
         const auto entry=service->entries.value(id);
         if(!entry->active)continue;
+        if (enabled && entry->view && entry->config["kind"]=="selection") {
+            auto* selection=static_cast<SelectionView*>(entry->view);
+            const auto paths=selection->isVisible()?selection->visibleModels():QStringList{};
+            for (const auto& path:paths) {
+                if (!nextModels.contains(path)) {
+                    auto model=inlineModels.value(path);
+                    if (!model.entry) {
+                        model.entry=std::make_shared<Entry>();
+                        model.entry->config={{"path",path},{"kind","model"},{"selection_thumbnail",true}};
+                    }
+                    nextModels.insert(path,std::move(model));
+                    models.append(path);
+                }
+                const auto& key=nextModels[path].key;
+                if (!key.isEmpty()) {
+                    const auto image=service->cache.peekThumbnail(key);
+                    if (!image.isNull()) selection->setModelThumbnail(path,image);
+                }
+            }
+        }
         if(entry->config["kind"]!="file" && entry->config["kind"]!="video")active.insert(id);
         if((service->layout=="gallery" || comparisonPicker) && entry->config["kind"]=="image" && entry->view && !entry->view->loading() && entry->publicationValid) {
             const auto key=service->thumbnailKey(*entry);
@@ -3384,7 +3991,11 @@ void PreviewWindow::prepareThumbnails() {
         if(at+1<members.size())nearby.append(members[at+1]);
         if(at>0)nearby.append(members[at-1]);
     }
-    overview->warmItems(std::move(all),std::move(nearby),std::move(active),ready,enabled);
+    const bool changedModels=inlineModels.size()!=nextModels.size() ||
+        std::any_of(models.cbegin(),models.cend(),[this](const QString& path) { return !inlineModels.contains(path); });
+    inlineModels=std::move(nextModels);
+    overview->warmItems(std::move(all),std::move(nearby),std::move(active),ready,enabled,std::move(models));
+    if (changedModels) service->watchers();
 }
 void PreviewWindow::selectCard(const QString& id) {
     if (id==service->selected || !service->entries.contains(id)) return;
@@ -3393,7 +4004,7 @@ void PreviewWindow::selectCard(const QString& id) {
 }
 void PreviewWindow::markCard(const QString& id,Qt::KeyboardModifiers modifiers) {
     if (!service->entries.contains(id)) return;
-    QStringList rangeOrder=overviewVisible()?service->overviewOrder():service->order;
+    QStringList rangeOrder=overviewVisible()?overview->itemIds():service->order;
     if (projectGrid->isVisible()) {
         rangeOrder.clear();
         for (const auto& value:projectGrid->describe(this)["panes"].toArray()) {
@@ -3459,6 +4070,22 @@ void PreviewWindow::hoverCard(const QString& id,const QPoint& position,bool expl
     if (service->selected==id) entry->surface->setFocus(Qt::MouseFocusReason);
 }
 bool PreviewWindow::eventFilter(QObject* object,QEvent* event) {
+    if (object==overviewSearch && event->type()==QEvent::KeyPress) {
+        auto* key=static_cast<QKeyEvent*>(event);
+        if (key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier && overview->searching() && overview->itemCount()) {
+            overview->select(overview->firstId(),true);
+            overview->setFocus(Qt::TabFocusReason);
+            return true;
+        }
+        // With an empty field the original Overview navigation keys still browse tiles.
+        if (overviewSearch->text().isEmpty() && key->modifiers()==Qt::NoModifier &&
+            (key->key()==Qt::Key_Left || key->key()==Qt::Key_Right || key->key()==Qt::Key_Up ||
+             key->key()==Qt::Key_Down || key->key()==Qt::Key_Home || key->key()==Qt::Key_End)) {
+            overview->setFocus(Qt::ShortcutFocusReason);
+            QCoreApplication::sendEvent(overview,key);
+            return true;
+        }
+    }
     if(object==explorer && event->type()==QEvent::ShortcutOverride) {
         const auto* key=static_cast<QKeyEvent*>(event);
         if(key->modifiers()==Qt::NoModifier && (key->key()==Qt::Key_Left || key->key()==Qt::Key_Right ||
@@ -3588,7 +4215,7 @@ void PreviewWindow::reportError(const QString& error) {
 bool PreviewWindow::terminalFocus() const { return codexPanel && codexPanel->ownsFocus(); }
 void PreviewWindow::openCodex() {
     if (!codexDock) {
-        codexDock=new QDockWidget("Codex · originating conversation",this); codexDock->setObjectName("codexDock");
+        codexDock=new QDockWidget("Agent · originating conversation",this); codexDock->setObjectName("codexDock");
         codexDock->setAllowedAreas(Qt::RightDockWidgetArea); codexDock->setFeatures(QDockWidget::DockWidgetClosable);
         auto* content=new QWidget; auto* layout=new QVBoxLayout(content); layout->setContentsMargins(4,4,4,4);
         auto* actions=new QHBoxLayout;
@@ -3600,15 +4227,15 @@ void PreviewWindow::openCodex() {
         button("Window","referenceWindow","Annotate the actual Preview interface",[this] { reference(true); });
         button("PNG…","attachPng","Attach another image to the draft",[this] {
             const auto path=QFileDialog::getOpenFileName(this,"Attach reference image",screenshotDirectory(),"Images (*.png *.jpg *.jpeg *.webp)");
-            if (!path.isEmpty() && !codexPanel->pasteImage(path)) reportError("Wait for the Codex composer before attaching an image.");
+            if (!path.isEmpty() && !codexPanel->pasteImage(path)) reportError("Wait for the agent composer before attaching an image.");
         });
         button("Follow asset","codexReconnect","Reconnect to the selected asset's originating conversation",[this] {
             const auto entry=service->entries.value(service->selected);
-            codexPanel->attach(entry && entry->config.contains("codex")?entry->config["codex"].toObject():service->codexOrigin);
+            codexPanel->attach(entry && !agentOrigin(entry->config).isEmpty()?agentOrigin(entry->config):service->fallbackAgentOrigin);
         });
         actions->addStretch();
         button("›","codexCollapse","Collapse right; keep conversation, draft and background work",[this] { collapseCodex(); });
-        layout->addLayout(actions); codexPanel=new CodexPanel; layout->addWidget(codexPanel,1);
+        layout->addLayout(actions); codexPanel=new CodexPanel(service->agyChannels); layout->addWidget(codexPanel,1);
         codexDock->setWidget(content); codexDock->installEventFilter(this);
         addDockWidget(Qt::RightDockWidgetArea,codexDock);
         codexDock->show(); resizeCodex();
@@ -3617,7 +4244,7 @@ void PreviewWindow::openCodex() {
     // An open terminal stays pinned while hovering/navigating other assets.
     if (!codexPanel->describe(this)["connected"].toBool()) {
         const auto entry=service->entries.value(service->selected);
-        codexPanel->attach(entry && entry->config.contains("codex")?entry->config["codex"].toObject():service->codexOrigin);
+        codexPanel->attach(entry && !agentOrigin(entry->config).isEmpty()?agentOrigin(entry->config):service->fallbackAgentOrigin);
     }
 }
 void PreviewWindow::collapseCodex() { if (codexDock) codexDock->hide(); canvas->setFocus(); }
@@ -3675,12 +4302,72 @@ void PreviewWindow::cameraViews(QMenu* menu,const QString& id) {
         });
     }
 }
+void PreviewWindow::addOriginalFileActions(QMenu* menu,const QString& id) {
+    auto* copy=menu->addAction(QIcon::fromTheme("edit-copy"),"Cop&y Original File");
+#ifdef _WIN32
+    auto* reveal=menu->addAction(QIcon::fromTheme("system-file-manager"),"Show in &Explorer");
+#else
+    auto* reveal=menu->addAction(QIcon::fromTheme("system-file-manager"),"Open in &Dolphin");
+#endif
+    const auto bindSource=[this,id,copy,reveal] {
+        const auto entry=service->entries.value(id.isEmpty()?service->selected:id);
+        const auto path=entry?entry->config["path"].toString():QString();
+        const bool available=QFileInfo(path).isFile();
+        for(auto* action:{copy,reveal}) {
+            action->setData(path);
+            action->setEnabled(available);
+        }
+    };
+    bindSource();
+    if(id.isEmpty()) connect(menu,&QMenu::aboutToShow,copy,bindSource);
+    const auto sourceUrl=[this](QAction* action) {
+        const auto path=action->data().toString();
+        if(QFileInfo(path).isFile())return QUrl::fromLocalFile(path);
+        reportError("Original file is unavailable: "+path);
+        return QUrl();
+    };
+    connect(copy,&QAction::triggered,this,[this,copy,sourceUrl] {
+        const auto url=sourceUrl(copy);
+        if(url.isEmpty())return;
+        auto* mime=new QMimeData;
+        mime->setUrls({url});
+        const auto encoded=url.toEncoded();
+        // Dolphin can read its native URI list even when the desktop file-transfer portal is unavailable.
+        mime->setData("application/x-kde4-urilist",encoded+"\r\n");
+        mime->setData("application/x-kde-cutselection","0");
+        mime->setData("x-special/gnome-copied-files","copy\n"+encoded);
+        QGuiApplication::clipboard()->setMimeData(mime);
+        statusBar()->showMessage("Copied original file: "+url.fileName(),4000);
+    });
+    connect(reveal,&QAction::triggered,this,[this,reveal,sourceUrl] {
+        const auto url=sourceUrl(reveal);
+        if(url.isEmpty())return;
+#ifdef _WIN32
+        const QString native=QDir::toNativeSeparators(url.toLocalFile());
+        const bool started=QProcess::startDetached("explorer.exe",QStringList{"/select,"+native});
+        if(!started)reportError("Could not start Explorer to show "+url.toLocalFile());
+#else
+        const QStringList arguments{"--select",url.toString(QUrl::FullyEncoded)};
+        const bool started=qEnvironmentVariableIsSet("ASSET_PREVIEW_FLATPAK")
+            ? QProcess::startDetached("/usr/bin/flatpak-spawn",QStringList{"--host","dolphin"}+arguments)
+            : QProcess::startDetached("dolphin",arguments);
+        if(!started)reportError("Could not start Dolphin to show "+url.toLocalFile());
+#endif
+    });
+}
+void PreviewWindow::showOriginalFileMenu(const QString& id,const QPoint& position) {
+    QMenu menu(this);
+    addOriginalFileActions(&menu,id);
+    menu.exec(position);
+}
 void PreviewWindow::populatePreviewMenu(QMenu* menu,const QString& id,bool context) {
     const auto entry=service->entries.value(id); if (!entry) return;
     const auto kind=entry->config["kind"].toString();
     auto action=[&](const QString& text,const QString& icon,const std::function<void()>& fn) {
         auto* result=menu->addAction(QIcon::fromTheme(icon),text); connect(result,&QAction::triggered,this,fn); return result;
     };
+    addOriginalFileActions(menu,id);
+    menu->addSeparator();
     action(isFullScreen()?"Exit &Full Screen\tEsc / F11":"&Full Screen\tF11","view-fullscreen",
         [this,kind] { toggleFullscreen(kind=="video"); });
     if (previewPresentation(kind).fit) action("&Fit View\tF","zoom-fit-best",[entry] { if (entry->view) entry->view->fit(); });
@@ -3716,7 +4403,7 @@ void PreviewWindow::populatePreviewMenu(QMenu* menu,const QString& id,bool conte
             connect(item,&QAction::triggered,this,[patch,mode]{patch({{"ovoxel_mode",mode}});});
         }
     }
-    if (kind=="model" && !inspector && entry->view) {
+    if (kind=="model" && entry->view) {
         const auto metrics=entry->view->metrics(),settings=entry->config["settings"].toObject();
         const auto clips=metrics["animations"].toArray();
         if (!clips.isEmpty()) {
@@ -3733,6 +4420,26 @@ void PreviewWindow::populatePreviewMenu(QMenu* menu,const QString& id,bool conte
             auto* stepped=menu->addAction("Stepped Playback"); stepped->setCheckable(true);
             stepped->setChecked(settings["animation_stepped"].toBool());
             connect(stepped,&QAction::triggered,this,[patch](bool value) { patch({{"animation_stepped",value}}); });
+            if (suffix=="glb" || suffix=="gltf") {
+                auto* smooth=menu->addAction("Interpolate Holds"); smooth->setCheckable(true);
+                smooth->setChecked(settings["animation_smooth_holds"].toBool());
+                smooth->setToolTip("Interpolate glTF poses across authored STEP keys");
+                connect(smooth,&QAction::triggered,this,[patch](bool value) { patch({{"animation_smooth_holds",value}}); });
+            }
+            action("Go to Animation Time…","media-seek-forward",[this,id] {
+                const auto entry=service->entries.value(id);
+                if (!entry || !entry->view) return;
+                const auto playback=entry->view->metrics();
+                bool accepted=false;
+                const double position=QInputDialog::getDouble(this,"Go to Animation Time","Seconds",
+                    playback["position"].toDouble(),0,playback["duration"].toDouble(),6,&accepted);
+                if (accepted) {
+                    const auto paused=service->request({{"method","settings"},{"id",id},{"settings",QJsonObject{{"paused",true}}}});
+                    if (!paused["ok"].toBool()) { reportError(paused["error"].toString()); return; }
+                    const auto seek=service->request({{"method","seek"},{"id",id},{"seconds",position}});
+                    if (!seek["ok"].toBool()) reportError(seek["error"].toString());
+                }
+            });
             auto* frameRate=menu->addMenu("Animation Frame Rate");
             for (int value:{6,8,12,15,24,30,60,120}) {
                 auto* item=frameRate->addAction(QString::number(value)+" fps"); item->setCheckable(true);
@@ -3744,14 +4451,14 @@ void PreviewWindow::populatePreviewMenu(QMenu* menu,const QString& id,bool conte
                 if(!result["ok"].toBool())reportError(result["error"].toString());
             });
             auto* speed=menu->addMenu("Animation Speed");
-            for (double value:{.25,.5,1.,2.,4.}) {
+            for (double value:{.001,.01,.05,.1,.25,.5,1.,2.,4.,8.,16.}) {
                 auto* item=speed->addAction(QString::number(value)+"×"); item->setCheckable(true);
                 item->setChecked(settings["animation_speed"].toDouble(1)==value);
                 connect(item,&QAction::triggered,this,[patch,value] { patch({{"animation_speed",value}}); });
             }
         }
     }
-    if (playbackKind(kind) || (kind=="model" && !inspector && entry->view && !entry->view->metrics()["animations"].toArray().isEmpty())) {
+    if (playbackKind(kind) || (kind=="model" && entry->view && !entry->view->metrics()["animations"].toArray().isEmpty())) {
         menu->addSeparator();
         action("Restart\tHome","media-skip-backward",[this,id] { service->request({{"method","seek"},{"id",id},{"seconds",0}}); });
         for (int delta:{-5,5}) action(delta<0?"Back 5 Seconds\tShift+Left":"Forward 5 Seconds\tShift+Right","media-seek-forward",[this,id,delta] {
@@ -3859,6 +4566,7 @@ void PreviewWindow::resizeEvent(QResizeEvent* e) {
     position->setVisible(width()>=700);
     const auto source=service->entries.value(service->selected);
     syncButton->setText(width()<760?"Sync":source && source->config["kind"]=="image"?"Sync pan / zoom":"Sync camera");
+    if (dismissIncoming) dismissIncoming->setText(width()<640?"Dismiss":"Dismiss all");
     if(explorer && explorer->isVisible() && width()<760 && explorer->width()>width()/3)
         explorerSplitter->setSizes({std::max(170,width()/3),std::max(250,width()*2/3)});
     if (gallerySplitter && gallerySplitter->isVisible() && width()<760 && overview->width()>width()/3)

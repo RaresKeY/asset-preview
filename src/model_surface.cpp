@@ -1,5 +1,6 @@
 #include "model_worker.h"
 #include "backend_loader.h"
+#include "platform_compat.h"
 #include "preview_cache.h"
 #include "model_frame.h"
 #include "gl_framebuffer.h"
@@ -172,7 +173,7 @@ public:
             try {
                 // Loading the optional library and plugins belongs to the worker
                 // too; the first model must not freeze the shell during dlopen.
-                static QLibrary library(QCoreApplication::applicationDirPath()+"/asset-preview-f3d.so");
+                static QLibrary library(preview::backendModulePath("f3d"));
                 library.setLoadHints(QLibrary::PreventUnloadHint);
                 using Factory=ModelWorker* (*)(QJsonObject);
                 const auto factory=reinterpret_cast<Factory>(preview::resolveBackend(library,"asset_preview_create_model_worker"));
@@ -245,7 +246,9 @@ public:
         const auto old=config["settings"].toObject(),next=cfg["settings"].toObject();
         const bool reload=preview::frameChanged(old,next) || next["shape"]!=old["shape"] || next["up_axis"]!=old["up_axis"] ||
             next["animation"].toInt()!=old["animation"].toInt() ||
-            next["materials"].toBool(true)!=old["materials"].toBool(true) || next["textures"].toBool(true)!=old["textures"].toBool(true) ||
+            next["animation_smooth_holds"].toBool()!=old["animation_smooth_holds"].toBool() ||
+            next["materials"].toBool(true)!=old["materials"].toBool(true) ||
+            (next["textures"].toBool(true)!=old["textures"].toBool(true) && !statistics["in_place_texture_toggle"].toBool()) ||
             next["texture_quality"].toString("original")!=old["texture_quality"].toString("original") ||
             next["ovoxel_mode"].toString("surface")!=old["ovoxel_mode"].toString("surface") ||
             next["edge_topology"].toString("source")!=old["edge_topology"].toString("source");
