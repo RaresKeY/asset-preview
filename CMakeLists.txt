@@ -113,7 +113,9 @@ if(f3d_VERSION VERSION_GREATER_EQUAL 4.0)
     target_compile_definitions(asset-preview-f3d PRIVATE ASSET_PREVIEW_F3D4=1)
 endif()
 option(ASSET_PREVIEW_GLTF_BYTE_FILLS "Use native glTF strided-byte component fills when available" ON)
-if(ASSET_PREVIEW_GLTF_BYTE_FILLS AND f3d_VERSION VERSION_GREATER_EQUAL 4.0)
+if(ASSET_PREVIEW_GLTF_BYTE_FILLS AND f3d_VERSION VERSION_GREATER_EQUAL 4.0
+    AND ASSET_PREVIEW_VTK_MAJOR AND ASSET_PREVIEW_VTK_MINOR
+    AND NOT "${ASSET_PREVIEW_VTK_MAJOR}.${ASSET_PREVIEW_VTK_MINOR}" VERSION_LESS "9.7")
     # The distro VTK CMake export has absent development targets. Resolve the
     # matching public SDK headers/libraries as the inspection adapter does.
     find_path(ASSET_PREVIEW_GLTF_INCLUDE vtkGLTFDocumentLoader.h HINTS ${ASSET_PREVIEW_VTK_INCLUDE} PATH_SUFFIXES vtk vtk-9.7 vtk-9.6)

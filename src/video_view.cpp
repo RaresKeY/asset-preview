@@ -53,6 +53,10 @@ void VideoView::redraw(void* pointer) {
     },Qt::QueuedConnection);
 }
 void VideoView::initializeGL() {
+    if (!context() || !context()->functions()) {
+        if (loaded) loaded(false,"OpenGL context unavailable");
+        return;
+    }
     initialized=true;
     connect(context(),&QOpenGLContext::aboutToBeDestroyed,this,[this] { cleanup(); },Qt::DirectConnection);
     const auto* name=context()->functions()->glGetString(GL_RENDERER);
@@ -170,6 +174,7 @@ QJsonObject VideoView::metrics() const {
 }
 void VideoView::paintGL() { paintFrame(defaultFramebufferObject()); }
 void VideoView::paintFrame(GLuint framebuffer) {
+    if (!context() || !context()->functions()) return;
     ++renders;
     auto* gl=context()->functions();
     preview::bindColorFramebuffer(*context(),framebuffer);
