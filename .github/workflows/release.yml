@@ -49,22 +49,37 @@ jobs:
       - name: Set up Docker Buildx
         if: ${{ !inputs.staged }}
         uses: docker/setup-buildx-action@v3
-      - name: Build runtime container and standalone Linux artifacts
+      - name: Prepare clean Docker build context
         if: ${{ !inputs.staged }}
         run: |
           mkdir build-context
           git archive "$GITHUB_SHA" | tar -x -C build-context
-          docker buildx build -f packaging/Containerfile \
-            --build-arg SOURCE_COMMIT="$GITHUB_SHA" \
-            --build-arg ASSET_PREVIEW_VERSION="${ASSET_PREVIEW_VERSION}" \
-            --cache-from type=gha,scope=linux-release \
-            --cache-to type=gha,scope=linux-release,mode=max,ignore-error=true \
-            --target runtime --load -t "ghcr.io/rareskey/asset-preview:${ASSET_PREVIEW_VERSION}" build-context
-          docker buildx build -f packaging/Containerfile \
-            --build-arg SOURCE_COMMIT="$GITHUB_SHA" \
-            --build-arg ASSET_PREVIEW_VERSION="${ASSET_PREVIEW_VERSION}" \
-            --cache-from type=gha,scope=linux-release \
-            --target artifacts --output type=local,dest=release build-context
+      - name: Build runtime container
+        if: ${{ !inputs.staged }}
+        uses: docker/build-push-action@v6
+        with:
+          context: build-context
+          file: packaging/Containerfile
+          target: runtime
+          load: true
+          tags: ghcr.io/rareskey/asset-preview:${{ env.ASSET_PREVIEW_VERSION }}
+          build-args: |
+            SOURCE_COMMIT=${{ github.sha }}
+            ASSET_PREVIEW_VERSION=${{ env.ASSET_PREVIEW_VERSION }}
+          cache-from: type=gha,scope=linux-release
+          cache-to: type=gha,scope=linux-release,mode=max,ignore-error=true
+      - name: Export standalone Linux artifacts
+        if: ${{ !inputs.staged }}
+        uses: docker/build-push-action@v6
+        with:
+          context: build-context
+          file: packaging/Containerfile
+          target: artifacts
+          outputs: type=local,dest=release
+          build-args: |
+            SOURCE_COMMIT=${{ github.sha }}
+            ASSET_PREVIEW_VERSION=${{ env.ASSET_PREVIEW_VERSION }}
+          cache-from: type=gha,scope=linux-release
       - name: Build Linux desktop formats
         if: ${{ !inputs.staged }}
         run: |
