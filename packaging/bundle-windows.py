@@ -57,7 +57,9 @@ def resolve_dll_closure(targets: list[Path], ucrt_bin: Path, msys_root: Path) ->
         visited_inputs.add(key)
         env = os.environ.copy()
         env["PATH"] = f"{ucrt_bin_resolved}{os.pathsep}{item.parent.resolve()}{os.pathsep}{env.get('PATH', '')}"
-        result = subprocess.run(["ntldd", "-R", str(item)], text=True, capture_output=True, env=env, check=False)
+        # Inspect direct imports only and recurse over /ucrt64/bin DLLs in Python so we
+        # never traverse into Windows System32 internal delay-loaded stubs.
+        result = subprocess.run(["ntldd", str(item)], text=True, capture_output=True, env=env, check=False)
         if result.returncode != 0:
             raise RuntimeError(f"ntldd failed for {item}: {result.stderr or result.stdout}")
         for line in result.stdout.splitlines():
