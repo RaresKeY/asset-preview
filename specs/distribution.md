@@ -134,3 +134,8 @@ The experimental Slackware x86_64 TXZ uses the same native payload under
 `/opt/asset-preview` as DEB and RPM, with root ownership, a CLI wrapper and
 `install/slack-desc`. The packaging job verifies both executable modes and the
 package description. It requires glibc 2.39+ and the same host graphics stack.
+
+Windows defaults to the stock F3D glTF reader. The MSYS2 DLL omits importer
+symbols required by the optional strided-byte adapter. The inspection module
+links vtksys directly on Windows. Linux retains the optimized reader where
+the SDK supports it.

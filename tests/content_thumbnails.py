@@ -50,7 +50,7 @@ class ContentThumbnails(unittest.TestCase):
         self.add(code, "code")
         self.add(clip, "video", settings={"paused": True})
         self.add(wide, "wide", settings={"paused": True})
-        self.rpc({"method": "layout", "layout": "overview"})
+        self.rpc({"method": "layout", "layout": "overview", "project_filter": "content"})
         self.rpc({"method": "show"})
         state = self.ready("markdown", "code", "video", "wide")
         self.assertEqual(state["active"], 0)
@@ -71,8 +71,9 @@ class ContentThumbnails(unittest.TestCase):
         tile = tiles["wide"]
         x = tile["x"]+tile["width"]//2
         blue_height = sum(rows[y][x*3+2] > 180 and rows[y][x*3] < 60
-                          for y in range(tile["y"]+6, tile["y"]+106))
-        self.assertTrue(43 <= blue_height <= 47, "Video thumbnail must preserve display aspect ratio, including SAR")
+                          for y in range(tile["y"], tile["y"]+tile["height"]))
+        expected_height = (tile["width"] - 6) * 180 / (320 * 2)
+        self.assertAlmostEqual(blue_height, expected_height, delta=2, msg="Video thumbnail must preserve display aspect ratio, including SAR")
         generated = state["presentation"]["overview"]["rendered"]
         self.assertGreaterEqual(generated, 4)
 

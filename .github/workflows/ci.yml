@@ -102,7 +102,7 @@ jobs:
               cache-diagnostics preview-cache audio-waveform \
               inspection-document inspection-cli inspection-matching inspection-panel \
               metadata placement texture-preview video-controls project-grid \
-              selection files thumbnail-queue overview-dispatch \
+              selection files thumbnail-queue overview-dispatch content-thumbnails \
               codex-origin crash-logging functional projects overview; do
               echo "=== Running test suite: $suite ==="
               ./tools/test.sh "$suite"
