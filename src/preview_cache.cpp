@@ -57,7 +57,7 @@ bool reserveTexturePartition(CacheDiagnostics* diagnostics=nullptr) {
     if (!lock.tryLock(0)) return false;
     QList<QFileInfo> files; qint64 total=0; int scanned=0;
     QDirIterator scan(root,QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot);
-    const QRegularExpression owned("^v1-[0-9a-f]{64}\\.(glb|json)$");
+    static const QRegularExpression owned("^v1-[0-9a-f]{64}\\.(glb|json)$");
     while (scan.hasNext()) {
         scan.next(); if (++scanned>8192) return false;
         const auto f=scan.fileInfo(); if (!owned.match(f.fileName()).hasMatch()) continue;
@@ -109,7 +109,7 @@ struct PreviewCache::Impl {
         QElapsedTimer timer; timer.start();
         struct Disk { QString path; qint64 bytes; QDateTime used; };
         QList<Disk> files; qint64 total=0;
-        const QRegularExpression owned("^v1-[0-9a-f]{64}\\.bin$");
+        static const QRegularExpression owned("^v1-[0-9a-f]{64}\\.bin$");
         QDirIterator scan(root,QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot); int scanned=0;
         while (scan.hasNext()) {
             scan.next(); if (++scanned>4096) return false;
@@ -117,11 +117,17 @@ struct PreviewCache::Impl {
             if (!regular(f.filePath())) return false;
             files.append({f.filePath(),f.size(),f.lastModified()}); total+=f.size();
         }
-        std::sort(files.begin(),files.end(),[](const Disk& a,const Disk& b) { return a.used<b.used; });
+        // Expiry alone needs no ordering. Only quota pressure needs oldest-first eviction.
+        const bool overQuota=total+reserve>DiskLimit || files.size()+(reserve?1:0)>DiskEntries;
+        if (!all && overQuota)
+            std::sort(files.begin(),files.end(),[](const Disk& a,const Disk& b) { return a.used<b.used; });
         int count=files.size(),removed=0; const auto expiry=QDateTime::currentDateTimeUtc().addDays(-30);
         for (const auto& f:files) {
             const bool expired=f.used<expiry;
-            if (!all && !expired && total+reserve<=DiskLimit && count+(reserve?1:0)<=DiskEntries) break;
+            if (!all && !expired && total+reserve<=DiskLimit && count+(reserve?1:0)<=DiskEntries) {
+                if (overQuota) break;
+                continue;
+            }
             if (!all && f.path==path(keep)) continue;
             if (!QFile::remove(f.path)) return false;
             const auto reason=all?QString("manual"):expired?QString("expired"):total+reserve>DiskLimit?QString("disk_bytes"):QString("disk_entries");
@@ -162,7 +168,11 @@ struct PreviewCache::Impl {
         if (!lock.tryLock(0)) { diagnostics.record("small_disk","bypass",key,payload.size()+36,"cache_busy"); return; }
         absent.remove(key);
         // Existing valid files need only a last-use touch, avoiding repeated writes.
-        const auto data="APC1"+sha256(payload)+payload;
+        QByteArray data;
+        data.reserve(36+payload.size());
+        data.append("APC1",4);
+        data.append(sha256(payload));
+        data.append(payload);
         if (readFile(path(key),DiskItemLimit)==data) {
             QFile f(path(key)); if (f.open(QIODevice::ReadOnly)) f.setFileTime(QDateTime::currentDateTimeUtc(),QFileDevice::FileModificationTime);
             diagnostics.record("small_disk","write_unchanged",key,data.size(),"identical_bytes",timer.nsecsElapsed()/1000);
@@ -310,7 +320,8 @@ void PreviewCache::putThumbnail(const QString& key,QImage image,QSize bound,bool
         image=image.scaled(bound,Qt::KeepAspectRatio,Qt::SmoothTransformation);
     if (image.format()!=QImage::Format_RGBA8888)
         image=image.convertToFormat(QImage::Format_RGBA8888);
-    QByteArray data="IMG1"; QDataStream stream(&data,QIODevice::Append); stream<<qint32(image.width())<<qint32(image.height());
+    QByteArray data; data.reserve(12+image.sizeInBytes()); data.append("IMG1",4);
+    QDataStream stream(&data,QIODevice::Append); stream<<qint32(image.width())<<qint32(image.height());
     data.append(reinterpret_cast<const char*>(image.constBits()),image.sizeInBytes());
     d->write(key,data); trimForPressure();
     if (!retainInRam) return;

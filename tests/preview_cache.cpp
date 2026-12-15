@@ -135,5 +135,28 @@ int main(int argc,char** argv) {
     const auto link=temp.path()+"/link"; expect(QFile::link(temp.path()+"/cache",link),"symlink fixture");
     qputenv("ASSET_PREVIEW_SMALL_CACHE",link.toUtf8()); PreviewCache unsafe;
     unsafe.putThumbnail(key(1),thumb); unsafe.clear(); expect(unsafe.thumbnail(key(1)).isNull(),"symlink root refused");
+
+    auto diskActual=[](const QString& dir) {
+        qint64 total=0; int count=0;
+        for (const auto& f:QDir(dir).entryInfoList({"v1-*.bin"},QDir::Files|QDir::NoSymLinks)) { total+=f.size(); ++count; }
+        return std::pair<int,qint64>{count,total};
+    };
+    // Every admission must account for other writers and external deletions.
+    {
+        const auto dir=temp.path()+"/disk-shared";
+        qputenv("ASSET_PREVIEW_SMALL_CACHE",dir.toUtf8());
+        PreviewCache a,b;
+        QImage tiny(4,4,QImage::Format_RGBA8888); tiny.fill(Qt::cyan);
+        a.putThumbnail(key(12000),tiny,{PreviewCache::ThumbnailWidth,PreviewCache::ThumbnailHeight},false);
+        b.putThumbnail(key(12001),tiny,{PreviewCache::ThumbnailWidth,PreviewCache::ThumbnailHeight},false);
+        a.putThumbnail(key(12002),tiny,{PreviewCache::ThumbnailWidth,PreviewCache::ThumbnailHeight},false);
+        const auto ma=a.metrics(); const auto ca=ma["diagnostics"].toObject()["counters"].toObject();
+        expect(ma["disk_entries"].toInt()==3 && ca["small_disk.prune_scan"].toInteger()>=2,"second cache instance invalidated tracked disk state and forced rescan");
+        expect(QFile::remove(dir+"/v1-"+key(12000)+".bin"),"external delete fixture");
+        a.putThumbnail(key(12003),tiny,{PreviewCache::ThumbnailWidth,PreviewCache::ThumbnailHeight},false);
+        const auto [actualCount,actualBytes]=diskActual(dir);
+        const auto ma2=a.metrics();
+        expect(actualCount==3 && ma2["disk_entries"].toInt()==3 && ma2["disk_bytes"].toInteger()==actualBytes,"external deletion reconciled disk accounting via rescan");
+    }
     std::cout<<"Preview cache bounds, transfer, persistence, integrity, freshness and cleanup passed\n";
 }

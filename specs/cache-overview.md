@@ -130,7 +130,7 @@ Small derivatives use versioned names, typed bounded payloads, SHA-256 integrity
 and atomic writes. Raw pixels/envelopes avoid compressed-media decode. Private
 roots, ownership markers, regular-file checks, nonblocking leases and exact
 filenames constrain deletion. Initial-use/write pruning removes oldest uses,
-entries unused for 30 days and excess bytes/count. No cleanup timer runs.
+entries unused for 30 days and excess bytes/count. Admissions recheck shared disk usage under the lease. Only quota pressure requires sorting by last use. Expiry applies even below quota. No cleanup timer runs.
 Corruption/unavailability is a miss. Original assets, reviews and registry files
 are never cache contents. The clear action clears RAM and small derivatives;
 GLB derivatives retain their separate pruning policy.
