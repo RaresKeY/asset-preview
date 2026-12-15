@@ -1,15 +1,19 @@
 #pragma once
 #include "preview_cache.h"
-#include <QObject>
 #include <QElapsedTimer>
-#include <QMap>
+#include <QHash>
+#include <QObject>
 #include <QPointer>
 #include <QSet>
 #include <QThreadPool>
 #include <QTimer>
+#include <QVarLengthArray>
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 class QProcess;
 class QTemporaryDir;
 
@@ -44,30 +48,59 @@ public:
     std::function<void()> activityChanged;
     std::function<void()> sourcesChanged;
 private:
-    struct Decode { QString id,key; bool foreground; std::shared_ptr<std::atomic_bool> cancelled; };
+    struct ItemState {
+        QString key;
+        bool dirty=true;
+        bool hydrated=false;
+    };
+    struct Decode {
+        uint64_t serial=0;
+        QString id,key;
+        bool foreground=false;
+        std::shared_ptr<std::atomic_bool> cancelled;
+    };
     void schedule(int delay=25,bool debounce=true);
     void work();
     void decode(const Item&,const QString&,bool);
+    void finishDecode(uint64_t serial,const QString& key,const std::shared_ptr<std::atomic_bool>& token,
+        bool raced,qint64 elapsed,int nice,QImage image);
     bool render(const Item&,const QString&,bool);
-    void cancelRender();
-    void publish(const Item&,const QString&,const QImage&);
+    void cancelRender(bool preempted=false);
+    void publish(const QString& key,QSize bound,const QImage& image);
     void syncProtectedThumbnails();
     void notify();
+    void setItemKey(int index,const QString& nextKey);
+    QString findJobOwner(const QString& key,const QString& preferredId,bool isRender,bool wasForeground,bool& outForeground) const;
+    void reconcileInFlight();
+    QString resolveCompletionOwner(const QString& key,const QString& preferredId,bool isRender,
+        QSize& outBound,bool& outForeground);
+    void rebuildFrontOrder();
+    void rebuildBackBuckets();
+    bool hasPendingBackground() const;
+    bool hasAnyBackgroundCandidate() const;
     bool eligible(const QString&) const;
     bool inFlight(const QString&) const;
     preview::PreviewCache* cache;
     QString root;
     QList<Item> items;
-    QMap<QString,Item> byId;
+    std::vector<ItemState> states;
+    QHash<QString,int> indexById;
+    QHash<QString,QVarLengthArray<int,2>> indicesByKey;
     QStringList visible,nearby;
-    QSet<QString> excluded,dirty,hydrated,failed,warmed;
-    QMap<QString,QString> keys;
-    QMap<QString,Decode> decodes;
+    QSet<QString> visibleSet,nearbySet,excluded,failed,warmed,protectedKeys;
+    std::vector<int> frontOrder;
+    std::array<std::vector<int>,4> backBuckets;
+    std::array<size_t,4> backDoneCursor{},backPrepCursor{};
+    bool frontOrderDirty=true,backBucketsDirty=true;
+    std::vector<Decode> decodes;
+    uint64_t nextDecodeSerial=1,stateGeneration=0;
+    std::shared_ptr<std::atomic_bool> alive;
     QThreadPool pool;
     QTimer dispatch,deadline;
     QElapsedTimer quiet;
     bool debouncePending=false;
-    bool enabled=false,warm=false,backgroundSuppressed=false,renderForeground=false,cancelled=false,timedOut=false;
+    bool enabled=false,warm=false,backgroundSuppressed=false;
+    bool renderForeground=false,cancelled=false,timedOut=false,renderPreempted=false;
     QPointer<QProcess> process;
     std::unique_ptr<QTemporaryDir> directory;
     QString renderId,renderKey,lastRenderer,lastError;

@@ -168,6 +168,168 @@ int main(int argc,char** argv) {
         require(queue.metrics()["decoded"].toInt()>=decodedAfterWarm+bottomVisible.size(),"RAM+disk clear recovery did not re-decode evicted visible tiles");
         for(const auto& id:bottomVisible)
             require(!cache.peekThumbnail(identities[id]).isNull(),"RAM+disk recovery did not restore visible thumbnail");
-        std::cout<<"Parallel image/model lanes, images first, deduplication, quiet warming, foreground preemption, hidden cancellation, freshness and clear/resume passed\n";
+
+        // Regression 1: Alias ownership transfer on content render (m1 -> m2)
+        // preserves the running child instead of cancelling when m1 leaves view.
+        queue.demand({}, {}, {}, false, false); cache.clear(true);
+        const auto releaseTransfer=root.filePath("release-transfer");
+        identities.clear();
+        identities["m1"]="shared-model-render";
+        identities["m2"]="shared-model-render";
+        queue.activityChanged={};
+        queue.configFor=[&](const QString& id) {
+            QJsonObject config{{"kind","model"}};
+            if (id=="m1" || id=="m2") config["release"]=releaseTransfer;
+            return config;
+        };
+        QStringList notifiedIds;
+        queue.changed=[&](const QString& id,const QString& key) {
+            if (key=="shared-model-render" && !cache.peekThumbnail(key).isNull()) notifiedIds.append(id);
+        };
+        queue.setItems({{"m1",path,"model"},{"m2",path,"model"}});
+        queue.demand({"m1","m2"}, {}, {}, true, false);
+        until([&] { return queue.metrics()["worker_id"].toString()=="m1" && queue.metrics()["worker_pid"].toDouble()>0; });
+        const auto transferPid=queue.metrics()["worker_pid"].toDouble();
+        queue.demand({"m2"}, {}, {}, true, false);
+        settle(40);
+        require(queue.metrics()["worker_id"].toString()=="m2","Render ownership did not transfer to surviving visible alias");
+        require(queue.metrics()["worker_pid"].toDouble()==transferPid,"Surviving visible alias needlessly restarted the render child");
+        {
+            QFile gate(releaseTransfer);
+            require(gate.open(QIODevice::WriteOnly),"Cannot release transfer fixture");
+        }
+        until([&] { return !queue.metrics()["worker_active"].toBool(); });
+        require(!cache.peekThumbnail("shared-model-render").isNull(),"Transferred alias render did not publish");
+        require(notifiedIds.contains("m2"),"Transferred alias was not notified on publication");
+        queue.changed={};
+
+        // Regression 2: Background-to-foreground promotion prevents false
+        // preemption by another visible content item ordered ahead of it.
+        queue.demand({}, {}, {}, false, false); cache.clear(true);
+        const auto releasePromote=root.filePath("release-promote");
+        const auto releaseOther=root.filePath("release-other");
+        {
+            QFile gate(releaseOther);
+            require(gate.open(QIODevice::WriteOnly),"Cannot prepare other model gate");
+        }
+        identities.clear();
+        identities["bg-promote"]="bg-promote-key";
+        identities["other-vis"]="other-vis-key";
+        queue.configFor=[&](const QString& id) {
+            QJsonObject config{{"kind","model"}};
+            config["release"]=id=="bg-promote"?releasePromote:releaseOther;
+            return config;
+        };
+        queue.setItems({{"other-vis",path,"model"},{"bg-promote",path,"model"}});
+        queue.demand({}, {"bg-promote"}, {"other-vis"}, true, true);
+        until([&] { return queue.metrics()["worker_id"].toString()=="bg-promote" && queue.metrics()["worker_pid"].toDouble()>0; });
+        const auto promotePid=queue.metrics()["worker_pid"].toDouble();
+        queue.demand({"other-vis","bg-promote"}, {}, {}, true, true);
+        settle(60);
+        require(queue.metrics()["worker_id"].toString()=="bg-promote" && queue.metrics()["worker_pid"].toDouble()==promotePid,
+            "Promoted visible background render was falsely preempted");
+        {
+            QFile gate(releasePromote);
+            require(gate.open(QIODevice::WriteOnly),"Cannot release promoted fixture");
+        }
+        until([&] { return !queue.metrics()["worker_active"].toBool(); });
+        require(!cache.peekThumbnail("bg-promote-key").isNull() && !cache.peekThumbnail("other-vis-key").isNull(),
+            "Promoted render and sibling visible model did not both publish");
+
+        // Regression 3: Stale-key drift on completion re-dirties the item
+        // instead of entering an infinite retry loop with the obsolete key.
+        queue.demand({}, {}, {}, false, false); cache.clear(true);
+        identities.clear();
+        identities["drift"]="drift-v1";
+        bool drifted=false;
+        const int decodedBeforeDrift=queue.metrics()["decoded"].toInt();
+        queue.activityChanged=[&] {
+            if (!drifted && queue.loadingIds().contains("drift")) {
+                drifted=true;
+                identities["drift"]="drift-v2";
+            }
+        };
+        queue.setItems({{"drift",path,"image"}});
+        queue.demand({"drift"}, {}, {}, true, false);
+        until([&] { return !queue.metrics()["worker_active"].toBool(); });
+        require(drifted,"Stale-key drift fixture never triggered during decode");
+        require(cache.peekThumbnail("drift-v1").isNull(),"Obsolete drifted key was published to cache");
+        require(!cache.peekThumbnail("drift-v2").isNull(),"Refreshed key did not publish after stale-key drift");
+        require(queue.metrics()["decoded"].toInt()==decodedBeforeDrift+1,"Stale-key drift looped or published twice");
+        queue.activityChanged={};
+
+        // Regression 4: Reentrant demand/clear inside changed() during publish()
+        // must not invalidate iterators or crash.
+        queue.demand({}, {}, {}, false, false); cache.clear(true);
+        identities.clear();
+        identities["re-a"]="reentrant-key";
+        identities["re-b"]="reentrant-key";
+        bool reentered=false;
+        queue.changed=[&](const QString& id,const QString& key) {
+            if (!reentered && id=="re-a" && key=="reentrant-key" && !cache.peekThumbnail(key).isNull()) {
+                reentered=true;
+                queue.demand({}, {}, {}, false, false);
+            }
+        };
+        queue.setItems({{"re-a",tinyPath,"image"},{"re-b",tinyPath,"image"}});
+        queue.demand({"re-a","re-b"}, {}, {}, true, false);
+        until([&] { return !queue.metrics()["worker_active"].toBool(); });
+        require(reentered && !queue.metrics()["enabled"].toBool(),"Reentrant disable inside changed() did not settle cleanly");
+        queue.changed={};
+
+        // Regression 5: Protected RAM capacity rejection for a nearby item must
+        // not poison failed[] once the valid derivative is written to disk.
+        queue.demand({}, {}, {}, false, false); cache.clear(true);
+        QList<ThumbnailQueue::Item> fullSet;
+        QStringList fullVisible;
+        identities.clear();
+        fullSet.reserve(preview::PreviewCache::EntryLimit+1);
+        for (int i=0;i<preview::PreviewCache::EntryLimit;++i) {
+            const auto id=QString("prot-%1").arg(i);
+            const auto digest=QString::fromLatin1(preview::sha256(id.toUtf8()).toHex());
+            fullSet.append({id,tinyPath,"image"});
+            identities[id]=digest;
+            fullVisible.append(id);
+            cache.putThumbnail(digest,tiny);
+        }
+        const auto nearDigest=QString::fromLatin1(preview::sha256(QByteArray("near-cap")).toHex());
+        fullSet.append({"near-cap",tinyPath,"image"});
+        identities["near-cap"]=nearDigest;
+        queue.setItems(fullSet);
+        queue.demand(fullVisible,{"near-cap"},{},true,true);
+        until([&] { return !queue.metrics()["worker_active"].toBool(); },10000);
+        require(cache.hasDiskThumbnail(nearDigest),"Nearby item under protected capacity was not written to disk");
+        const int decodedAfterProtectedCap=queue.metrics()["decoded"].toInt();
+        queue.demand({"near-cap"},{},{},true,false);
+        until([&] { return !queue.metrics()["worker_active"].toBool(); },5000);
+        require(queue.metrics()["visible_ready"].toBool() && !cache.peekThumbnail(nearDigest).isNull(),
+            "Nearby item rejected by protected RAM capacity was poisoned in failed[]");
+        require(queue.metrics()["decoded"].toInt()==decodedAfterProtectedCap,
+            "Nearby item hydrated from disk unnecessarily re-decoded");
+
+        // Regression 6: Destructor teardown while image decodes and gated child
+        // are actively running must kill child process group and clean scratch.
+        {
+            QTemporaryDir teardownRoot; require(teardownRoot.isValid(),"Missing teardown scratch");
+            qint64 childPid=0;
+            const auto neverRelease=teardownRoot.filePath("never-release");
+            {
+                ThumbnailQueue ephemeral(&cache,teardownRoot.path());
+                ephemeral.keyFor=[](const QString& id) { return "teardown-"+id; };
+                ephemeral.configFor=[&](const QString&) { return QJsonObject{{"kind","model"},{"release",neverRelease}}; };
+                ephemeral.setItems({{"tm",path,"model"},{"ti1",path,"image"},{"ti2",path,"image"}});
+                ephemeral.demand({"tm","ti1","ti2"},{},{},true,false);
+                until([&] { return ephemeral.metrics()["worker_pid"].toDouble()>0; });
+                childPid=qint64(ephemeral.metrics()["worker_pid"].toDouble());
+            }
+            require(childPid>0,"Teardown child never started");
+#ifndef _WIN32
+            require(!QFileInfo::exists(QString("/proc/%1").arg(childPid)),"Destructor left a live render child");
+#endif
+            require(QDir(teardownRoot.path()).entryList({"job-*"},QDir::Dirs|QDir::NoDotAndDotDot).isEmpty(),
+                "Destructor left cancelled child scratch behind");
+        }
+
+        std::cout<<"Parallel image/model lanes, images first, deduplication, quiet warming, foreground preemption, hidden cancellation, freshness, ownership transfer, drift recovery, reentrancy, protected capacity and teardown passed\n";
     } catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

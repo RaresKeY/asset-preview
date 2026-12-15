@@ -260,6 +260,14 @@ Overview stays in the top-level raster backing store under the
 
 ### Shared thumbnail scheduling
 
+The scheduler indexes registration IDs and shared keys separately. An
+in-flight job can transfer to another eligible alias of the same key without
+starting a second decoder. Completion checks current ownership before publishing.
+Front demand and four background buckets retain their ordering between slices.
+Each background bucket has independent preparation and completion cursors.
+A demand change invalidates the relevant order. A reentrant change during
+publication ends the current generation before it can consume stale indices.
+
 Compare With reuses the Overview tile renderer in selection-only mode: names,
 project labels and thumbnails, without close-selection checkboxes or its own
 thumbnail queue. While its dialog is open, visible comparison candidates take
