@@ -307,6 +307,27 @@ int main(int argc,char** argv) {
         require(queue.metrics()["decoded"].toInt()==decodedAfterProtectedCap,
             "Nearby item hydrated from disk unnecessarily re-decoded");
 
+        // A run of uncached models must not starve a later disk hit.
+        queue.demand({}, {}, {}, false, false);
+        cache.clear(false);
+        {
+            ThumbnailQueue waiting(&cache,root.path());
+            QList<ThumbnailQueue::Item> models;
+            QStringList order;
+            for (int i=0;i<12;++i) {
+                auto id=QString("pending-%1").arg(i);
+                models.append({id,path,"model"});
+                order.append(id);
+            }
+            const auto gate=root.filePath("hold-model");
+            waiting.keyFor=[&](const QString& id) { return id==order.last()?nearDigest:id; };
+            waiting.configFor=[&](const QString&) { return QJsonObject{{"kind","model"},{"release",gate}}; };
+            waiting.setItems(models);
+            waiting.demand(order,{},{},true,false);
+            until([&] { return !cache.peekThumbnail(nearDigest).isNull(); });
+            require(waiting.metrics()["worker_id"].toString()==order.first(),"Disk hit waited for renderer");
+        }
+
         // Regression 6: Destructor teardown while image decodes and gated child
         // are actively running must kill child process group and clean scratch.
         {

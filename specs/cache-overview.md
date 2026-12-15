@@ -306,6 +306,8 @@ Background image work uses only one decode slot, reserving capacity for foregrou
 A newly visible content request preempts the exact background child. A formerly
 visible content job moved offscreen is cancelled and can retry after quiet.
 
+A visible cache miss waiting for a worker must leave the next slice free for later disk hits. Recheck RAM immediately and retry disk when a slot opens.
+
 Source validation and cache hydration yield after at most four candidates or
 approximately 8 ms per GUI callback. Source identities deduplicate concurrent
 jobs across aliases. Successful frames enter the existing bounded shared cache;

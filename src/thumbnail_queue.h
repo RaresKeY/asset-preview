@@ -52,6 +52,7 @@ private:
         QString key;
         bool dirty=true;
         bool hydrated=false;
+        bool waitingForSlot=false;
     };
     struct Decode {
         uint64_t serial=0;

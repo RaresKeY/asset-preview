@@ -467,21 +467,27 @@ void ThumbnailQueue::work() {
     for (int idx:frontOrder) {
         const auto& st=states[size_t(idx)];
         const bool needsKey=st.dirty || !st.hydrated;
-        const bool needsVisibleRecovery=!needsKey && !st.key.isEmpty() &&
+        // A known miss must not spend every preparation slice retrying disk
+        // while its worker is busy. Still check for RAM publication below.
+        const bool blocked=st.waitingForSlot && (items[idx].kind=="image"
+            ? int(decodes.size())>=ImageWorkers : bool(process));
+        const bool needsVisibleRecovery=!blocked && !needsKey && !st.key.isEmpty() &&
             cache->peekThumbnail(st.key).isNull() && !inFlight(st.key) && !failed.contains(st.key);
         if (needsKey || needsVisibleRecovery) {
             if (budgetExhausted()) { schedule(1,false); return; }
             if (!prepareItem(idx,true,false,needsKey)) return;
         }
         const QString key=states[size_t(idx)].key;
+        states[size_t(idx)].waitingForSlot=false;
         if (key.isEmpty() || !cache->peekThumbnail(key).isNull() || inFlight(key) || failed.contains(key)) continue;
         const Item item=items[idx];
         if (item.kind=="image") {
-            if (int(decodes.size())>=ImageWorkers) continue;
+            if (int(decodes.size())>=ImageWorkers) { states[size_t(idx)].waitingForSlot=true; continue; }
             decode(item,key,true);
             if (!enabled || stateGeneration!=gen) return;
         } else if (item.kind=="model" || item.kind=="material" || item.kind=="file" || item.kind=="video") {
             if (process) {
+                states[size_t(idx)].waitingForSlot=true;
                 if (!renderForeground && !cancelled) cancelRender(true);
                 continue;
             }
