@@ -18,7 +18,19 @@
 #include <algorithm>
 #include <tuple>
 
-namespace { constexpr int Gap=5,TileWidth=162,TileHeight=130,HeadingInset=2,HeadingIconSize=20,HeadingActionGap=8; }
+namespace {
+constexpr int Gap=5,TileWidth=162,TileHeight=130,HeadingInset=2,HeadingIconSize=20,HeadingActionGap=8;
+QString kindPlaceholder(const QString& kind) {
+    if(kind==QLatin1String("image"))return QStringLiteral("Image");
+    if(kind==QLatin1String("model"))return QStringLiteral("3D");
+    if(kind==QLatin1String("material"))return QStringLiteral("Material");
+    if(kind==QLatin1String("audio"))return QStringLiteral("Audio");
+    if(kind==QLatin1String("video"))return QStringLiteral("Video");
+    if(kind==QLatin1String("file"))return QStringLiteral("File");
+    if(kind==QLatin1String("selection"))return QStringLiteral("Selection");
+    return QStringLiteral("Graph");
+}
+}
 OverviewGrid::OverviewGrid(preview::PreviewCache* store,const QString& jobDirectory,QWidget* parent,bool choose):QAbstractScrollArea(parent),cache(store),selectionOnly(choose),queue(choose?nullptr:new ThumbnailQueue(store,jobDirectory,this)) {
     setObjectName("overviewGrid"); setFrameShape(QFrame::NoFrame);
     verticalScrollBar()->setStyleSheet(R"(
@@ -37,10 +49,11 @@ OverviewGrid::OverviewGrid(preview::PreviewCache* store,const QString& jobDirect
         queue->changed=[this](const QString& id,const QString& key) {
             if(thumbnailChanged)thumbnailChanged(id);
             if(!isVisible())return;
-            for(int i=0;i<items.size();++i)if(items[i].id==id) {
-                const auto r=tile(i);
-                if(r.intersects(viewport()->rect())) { keys[id]=key; syncProtectedThumbnails(); updateTile(id); }
-                break;
+            const int i=itemIndex.value(id,-1);
+            if(i>=0 && i<tiles.size() && tile(i).intersects(viewport()->rect())) {
+                const auto it=keys.find(id);
+                if(it==keys.end() || it.value()!=key) { keys.insert(id,key); syncProtectedThumbnails(); }
+                viewport()->update(paintArea(i));
             }
         };
         queue->activityChanged=[this] { thumbnailState(); };
@@ -48,14 +61,17 @@ OverviewGrid::OverviewGrid(preview::PreviewCache* store,const QString& jobDirect
     }
     spinner.setTimerType(Qt::PreciseTimer); spinner.setInterval(16);
     connect(&spinner,&QTimer::timeout,this,[this] {
-        for(int i=0;i<items.size();++i)if(loading.contains(items[i].id)) {
+        const auto viewRect=viewport()->rect();
+        for(const auto& id:loading) {
+            const int i=itemIndex.value(id,-1);
+            if(i<0 || i>=tiles.size())continue;
             const auto damage=spinnerRect(i).toAlignedRect().adjusted(-2,-2,2,2);
-            if(damage.intersects(viewport()->rect()))viewport()->update(damage);
+            if(damage.intersects(viewRect))viewport()->update(damage);
         }
     });
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] {
         if(reflowing)return;
-        updateHover(hoverPosition); pruneKeys(); viewport()->update(); syncDemand(); if(viewportChanged)viewportChanged();
+        updateHover(hoverPosition); pruneKeys(false); syncDemand(); if(viewportChanged)viewportChanged();
     });
 }
 OverviewGrid::~OverviewGrid() {
@@ -79,6 +95,55 @@ QRect OverviewGrid::checkbox(int i) const {
     const auto r=tile(i);
     return {r.right()-33,r.top()+6,28,28};
 }
+std::pair<int,int> OverviewGrid::visibleTileRange(const QRect& area,int margin) const {
+    if(rows.isEmpty() || area.isEmpty())return {0,0};
+    const int scrollY=verticalScrollBar()->value();
+    const int minY=area.top()+scrollY-margin;
+    const int maxY=area.bottom()+scrollY+margin;
+    const auto first=std::lower_bound(rows.cbegin(),rows.cend(),minY,[](const Row& row,int y) { return row.bottom<y; });
+    if(first==rows.cend() || first->top>maxY)return {0,0};
+    const auto end=std::upper_bound(first,rows.cend(),maxY,[](int y,const Row& row) { return y<row.top; });
+    return {first->start,std::min<int>((end-1)->end,int(items.size()))};
+}
+std::pair<int,int> OverviewGrid::visibleHeadingRange(const QRect& area) const {
+    if(headings.isEmpty() || area.isEmpty())return {0,0};
+    const int scrollY=verticalScrollBar()->value();
+    const int minY=area.top()+scrollY;
+    const int maxY=area.bottom()+scrollY;
+    const auto first=std::lower_bound(headings.cbegin(),headings.cend(),minY,[](const Heading& heading,int y) { return heading.rect.bottom()<y; });
+    if(first==headings.cend() || first->rect.top()>maxY)return {0,0};
+    const auto end=std::upper_bound(first,headings.cend(),maxY,[](int y,const Heading& heading) { return y<heading.rect.top(); });
+    return {int(first-headings.cbegin()),int(end-headings.cbegin())};
+}
+int OverviewGrid::tileAt(QPoint position) const {
+    if(rows.isEmpty())return -1;
+    const int x=position.x();
+    const int y=position.y()+verticalScrollBar()->value();
+    const auto rowIt=std::lower_bound(rows.cbegin(),rows.cend(),y,[](const Row& row,int value) { return row.bottom<value; });
+    if(rowIt==rows.cend() || rowIt->top>y)return -1;
+    const auto begin=tiles.cbegin()+rowIt->start;
+    const auto end=tiles.cbegin()+std::min<int>(rowIt->end,int(tiles.size()));
+    const auto tileIt=std::lower_bound(begin,end,x,[](const QRect& rect,int value) { return rect.right()<value; });
+    if(tileIt==end)return -1;
+    return tileIt->contains(x,y)?int(tileIt-tiles.cbegin()):-1;
+}
+int OverviewGrid::headingAt(QPoint position) const {
+    if(headings.isEmpty())return -1;
+    const int x=position.x();
+    const int y=position.y()+verticalScrollBar()->value();
+    const auto it=std::lower_bound(headings.cbegin(),headings.cend(),y,[](const Heading& heading,int value) { return heading.rect.bottom()<value; });
+    if(it==headings.cend())return -1;
+    return it->rect.contains(x,y)?int(it-headings.cbegin()):-1;
+}
+void OverviewGrid::rebuildItemIndex() {
+    itemIndex.clear();
+    itemIndex.reserve(items.size());
+    for(int i=0;i<items.size();++i)itemIndex.insert(items[i].id,i);
+}
+void OverviewGrid::invalidateTextCache() {
+    tileTextCache.clear();
+    headingTextCache.clear();
+}
 void OverviewGrid::setMarked(const QSet<QString>& ids) {
     if (checked==ids) return;
     checked=ids; viewport()->update();
@@ -101,6 +166,7 @@ void OverviewGrid::setSearchText(const QString& text,const QString& selected) {
 }
 QStringList OverviewGrid::itemIds() const {
     QStringList ids;
+    ids.reserve(items.size());
     for (const auto& item:items) if(!item.bundleSize) ids.append(item.id);
     return ids;
 }
@@ -158,6 +224,7 @@ void OverviewGrid::applyItems(const QString& id,bool groups) {
                              !key.startsWith(searchPhrase),!containsWords(identity)},i});
         }
         std::stable_sort(matches.begin(),matches.end(),[](const Match& a,const Match& b) { return a.rank<b.rank; });
+        next.reserve(matches.size());
         for (const auto& match:matches) next.append(allItems[match.index]);
     }
     if (unviewedOnly) next.removeIf([](const Item& item) { return item.viewed; });
@@ -165,25 +232,28 @@ void OverviewGrid::applyItems(const QString& id,bool groups) {
     bundled=collapse;
     grouped=groups;
     if (changed) {
-        QSet<QString> surviving;
+        QSet<QString> surviving; surviving.reserve(next.size());
         for(const auto& item:next)surviving.insert(item.id);
         const auto anchor=scrollAnchor(surviving);
-        QHash<QString,int> previousIndex; previousIndex.reserve(items.size());
-        for (int i=0;i<items.size();++i) previousIndex.insert(items[i].id,i);
-        QMap<QString,QString> retained;
-        for (const auto& item:next) {
-            const auto it=previousIndex.constFind(item.id);
-            if (it!=previousIndex.cend()) {
-                const auto& previous=items[*it];
-                if (item.path==previous.path && item.kind==previous.kind && keys.contains(item.id))
-                    retained.insert(item.id,keys.value(item.id));
+        QHash<QString,QString> retained;
+        if(!keys.isEmpty()) {
+            retained.reserve(std::min<int>(keys.size(),next.size()));
+            for (const auto& item:next) {
+                const auto it=itemIndex.constFind(item.id);
+                if (it!=itemIndex.cend()) {
+                    const auto& previous=items[*it];
+                    const auto keyIt=keys.constFind(item.id);
+                    if (keyIt!=keys.cend() && item.path==previous.path && item.kind==previous.kind)
+                        retained.insert(item.id,*keyIt);
+                }
             }
         }
-        items=std::move(next); keys=std::move(retained); reflow(anchor);
+        items=std::move(next); rebuildItemIndex(); keys=std::move(retained);
+        hover=-1; invalidateTextCache(); reflow(anchor);
     }
-    if (std::none_of(items.begin(),items.end(),[&](const auto& item) { return item.id==target; })) target=items.isEmpty()?QString():items.first().id;
+    if (!itemIndex.contains(target)) target=items.isEmpty()?QString():items.first().id;
     if(queue && !hasWarmItems) {
-        QList<ThumbnailQueue::Item> targets;
+        QList<ThumbnailQueue::Item> targets; targets.reserve(items.size());
         for(const auto& item:items)targets.append({item.id,item.path,item.kind});
         queue->setItems(targets);
     }
@@ -191,22 +261,30 @@ void OverviewGrid::applyItems(const QString& id,bool groups) {
 }
 void OverviewGrid::select(const QString& id,bool reveal) {
     const auto previous=current;
-    if (id.isEmpty() || std::any_of(items.begin(),items.end(),[&](const auto& item) { return item.id==id; })) current=id;
-    if (reveal) for (int i=0;i<items.size();++i) if (items[i].id==id) {
-        const auto r=tile(i);
+    const int idx=id.isEmpty()?-1:itemIndex.value(id,-1);
+    if (id.isEmpty() || idx>=0) current=id;
+    if (reveal && idx>=0 && idx<tiles.size()) {
+        const auto r=tile(idx);
         if (r.top()<0) verticalScrollBar()->setValue(verticalScrollBar()->value()+r.top()-Gap);
         else if (r.bottom()>viewport()->height()) verticalScrollBar()->setValue(verticalScrollBar()->value()+r.bottom()-viewport()->height()+Gap);
-        break;
     }
     if(previous!=current) { updateTile(previous); updateTile(current); }
 }
 void OverviewGrid::updateTile(const QString& id) {
-    for(int i=0;i<items.size();++i)if(items[i].id==id) { viewport()->update(paintArea(i)); break; }
+    if(id.isEmpty())return;
+    const int i=itemIndex.value(id,-1);
+    if(i<0 || i>=tiles.size())return;
+    const auto area=paintArea(i);
+    if(area.intersects(viewport()->rect()))viewport()->update(area);
 }
 OverviewGrid::ScrollAnchor OverviewGrid::scrollAnchor(const QSet<QString>& surviving) const {
-    for(int i=0;i<items.size() && i<tiles.size();++i)
-        if((surviving.isEmpty() || surviving.contains(items[i].id)) && tile(i).intersects(viewport()->rect()))
-            return {items[i].id,tile(i).top()};
+    const auto viewRect=viewport()->rect();
+    const auto [first,end]=visibleTileRange(viewRect);
+    for(int i=first;i<end && i<tiles.size();++i) {
+        const auto r=tile(i);
+        if((surviving.isEmpty() || surviving.contains(items[i].id)) && r.intersects(viewRect))
+            return {items[i].id,r.top()};
+    }
     return {};
 }
 void OverviewGrid::setCompact(bool value) {
@@ -220,13 +298,31 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
     const int TileWidth=compact ? 110 : ::TileWidth,TileHeight=compact ? 106 : ::TileHeight;
     if(reflowing)return;
     const QScopedValueRollback guard(reflowing,true);
+    QHash<QString,int> preservedSlots;
+    preservedSlots.reserve(activeHeadingIndices.size());
+    for(const int h:activeHeadingIndices) {
+        if(h>=0 && h<headings.size() && headings[h].buttonSlot>=0) {
+            const int slotIndex=headings[h].buttonSlot;
+            headings[h].buttonSlot=-1;
+            if(!preservedSlots.contains(headings[h].id)) {
+                preservedSlots.insert(headings[h].id,slotIndex);
+            } else {
+                auto& slot=headingButtonPool[slotIndex];
+                slot.inUse=false;
+                slot.gallery->hide();
+                slot.close->hide();
+            }
+        }
+    }
+    activeHeadingIndices.clear();
     QSize extent;
     do {
         extent=viewport()->size();
         const int cols=std::max(1,(extent.width()-Gap)/(TileWidth+Gap));
         const int available=std::max(cols,extent.width()-Gap*(cols+1));
-        QList<QRect> nextTiles; QList<Heading> nextHeadings;
+        QList<QRect> nextTiles; QList<Row> nextRows; QList<Heading> nextHeadings;
         nextTiles.reserve(items.size());
+        nextRows.reserve((items.size()+cols-1)/cols);
         int y=Gap,col=0; QString previous,previousRoot; bool first=true;
         for(const auto& item:items) {
             const bool nestedBundle=bundled && !item.parent.isEmpty();
@@ -244,92 +340,168 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
             // Divide edges, so rounding remainder is distributed across columns.
             const int left=Gap+col*Gap+col*available/cols;
             const int right=Gap+col*Gap+(col+1)*available/cols;
-            nextTiles.append(QRect(left,y,right-left,TileHeight));
+            const int tileIdx=int(nextTiles.size());
+            const QRect rect(left,y,right-left,TileHeight);
+            nextTiles.append(rect);
+            if(col==0)nextRows.append({tileIdx,tileIdx+1,rect.top(),rect.bottom()});
+            else {
+                auto& row=nextRows.back();
+                row.end=tileIdx+1;
+                row.top=std::min(row.top,rect.top());
+                row.bottom=std::max(row.bottom,rect.bottom());
+            }
             if(++col==cols) { col=0; y+=TileHeight+Gap; }
             previous=section; first=false;
         }
         if(col)y+=TileHeight+Gap;
-        tiles=std::move(nextTiles); headings=std::move(nextHeadings); layoutColumns=cols;
+        tiles=std::move(nextTiles); rows=std::move(nextRows); headings=std::move(nextHeadings); layoutColumns=cols;
         verticalScrollBar()->setPageStep(extent.height());
         verticalScrollBar()->setSingleStep(std::max(16,fontMetrics().height()+Gap));
         verticalScrollBar()->setRange(0,std::max(0,y-extent.height()));
         // Showing/hiding the vertical bar can synchronously resize the viewport.
         // Commit one consistent geometry before publishing demand or painting.
     } while(extent!=viewport()->size());
-    if(!anchor.id.isEmpty())for(int i=0;i<items.size();++i)if(items[i].id==anchor.id) {
-        verticalScrollBar()->setValue(tiles[i].top()-anchor.top); break;
+    if(!anchor.id.isEmpty()) {
+        const int i=itemIndex.value(anchor.id,-1);
+        if(i>=0 && i<tiles.size())verticalScrollBar()->setValue(tiles[i].top()-anchor.top);
     }
+    invalidateTextCache();
     updateHover(hoverPosition);
-    syncHeadingButtons();
-    pruneKeys();
+    syncHeadingButtons(&preservedSlots);
+    pruneKeys(true);
     // Reflow can move every tile/header, including inside an existing viewport.
     viewport()->update();
 }
-void OverviewGrid::syncHeadingButtons() {
-    QSet<QString> retained;
-    for(const auto& heading:headings) {
-        retained.insert(heading.id);
-        auto& buttons=headingButtons[heading.id];
-        auto*& button=buttons.gallery;
-        if(!button) {
-            button=new QToolButton(viewport());
-            button->setObjectName("overviewGalleryButton");
-            button->setText("View in Gallery");
-            button->setFocusPolicy(Qt::StrongFocus);
-            connect(button,&QToolButton::clicked,this,[this,id=heading.id] {
-                // Layout navigation may reparent this viewport and remove headers.
-                QTimer::singleShot(0,this,[this,id] { if(galleryRequested)galleryRequested(id); });
-            });
-            buttons.close=new QToolButton(viewport());
-            buttons.close->setObjectName("overviewCloseGroupButton");
-            const auto actions=QStringLiteral(R"(
-                QToolButton { color:#f5f7fa; background:#212830; border:1px solid #48505a;
-                              border-radius:4px; padding:0 5px; }
-                QToolButton#overviewCloseGroupButton { padding:0; }
-                QToolButton:hover, QToolButton:focus { color:#10191c; background:#62e7d5; }
-                QToolButton#overviewCloseGroupButton:hover { background:#ffaaa5; color:#301614; }
-            )");
-            button->setStyleSheet(actions);
-            buttons.close->setStyleSheet(actions);
-            buttons.close->setAutoRaise(true);
-            buttons.close->setText("×");
-            buttons.close->setFocusPolicy(Qt::StrongFocus);
-            connect(buttons.close,&QToolButton::clicked,this,[this,id=heading.id] {
-                QTimer::singleShot(0,this,[this,id] { if(closeGroupRequested)closeGroupRequested(id); });
-            });
+void OverviewGrid::syncHeadingButtons(const QHash<QString,int>* preservedSlots) {
+    const auto viewRect=viewport()->rect();
+    const int scrollY=verticalScrollBar()->value();
+    const auto [firstH,endH]=compact?std::pair<int,int>{0,0}:visibleHeadingRange(viewRect);
+    if(preservedSlots) {
+        auto reusable=*preservedSlots;
+        for(int h=firstH;h<endH;++h) {
+            if(!headings[h].rect.translated(0,-scrollY).intersects(viewRect))continue;
+            if(const auto it=reusable.find(headings[h].id); it!=reusable.end()) {
+                headings[h].buttonSlot=it.value();
+                activeHeadingIndices.append(h);
+                reusable.erase(it);
+            }
         }
-        button->setAccessibleName("View "+heading.label+" in Gallery");
-        button->setToolTip("View "+heading.label+" in Gallery");
-        buttons.close->setAccessibleName("Close "+heading.label);
-        buttons.close->setToolTip("Close all previews in "+heading.label+"; keep files");
-        const auto r=heading.rect.translated(0,-verticalScrollBar()->value());
-        const int width=std::max(1,std::min(button->sizeHint().width(),r.width()-HeadingIconSize-HeadingActionGap));
-        buttons.close->setGeometry(r.right()-HeadingIconSize+1,r.top()+HeadingInset,HeadingIconSize,HeadingIconSize);
-        button->setGeometry(buttons.close->x()-HeadingActionGap-width,r.top()+HeadingInset,width,HeadingIconSize);
-        button->setVisible(!compact && r.intersects(viewport()->rect()));
-        buttons.close->setVisible(!compact && r.intersects(viewport()->rect()));
+        for(const int slotIndex:reusable) {
+            auto& slot=headingButtonPool[slotIndex];
+            slot.inUse=false;
+            slot.gallery->hide();
+            slot.close->hide();
+        }
+    } else {
+        int write=0;
+        for(int i=0;i<activeHeadingIndices.size();++i) {
+            const int h=activeHeadingIndices[i];
+            if(h>=firstH && h<endH && headings[h].rect.translated(0,-scrollY).intersects(viewRect)) {
+                activeHeadingIndices[write++]=h;
+            } else {
+                const int slotIndex=headings[h].buttonSlot;
+                if(slotIndex>=0) {
+                    auto& slot=headingButtonPool[slotIndex];
+                    slot.inUse=false;
+                    slot.gallery->hide();
+                    slot.close->hide();
+                    headings[h].buttonSlot=-1;
+                }
+            }
+        }
+        activeHeadingIndices.resize(write);
     }
-    for(auto it=headingButtons.begin();it!=headingButtons.end();) {
-        if(!retained.contains(it.key())) {
-            for(auto* button:{it->gallery,it->close}) { button->hide(); button->deleteLater(); }
-            it=headingButtons.erase(it);
+    auto acquireSlot=[this]() -> int {
+        for(int i=0;i<headingButtonPool.size();++i)
+            if(!headingButtonPool[i].inUse)return i;
+        const int slotIndex=int(headingButtonPool.size());
+        HeadingButtonSlot slot;
+        auto* button=new QToolButton(viewport());
+        button->setObjectName("overviewGalleryButton");
+        button->setText("View in Gallery");
+        button->setFocusPolicy(Qt::StrongFocus);
+        connect(button,&QToolButton::clicked,this,[this,slotIndex] {
+            const auto id=headingButtonPool[slotIndex].headingId;
+            // Layout navigation may reparent this viewport and remove headers.
+            QTimer::singleShot(0,this,[this,id] { if(galleryRequested)galleryRequested(id); });
+        });
+        auto* closeButton=new QToolButton(viewport());
+        closeButton->setObjectName("overviewCloseGroupButton");
+        const auto actions=QStringLiteral(R"(
+            QToolButton { color:#f5f7fa; background:#212830; border:1px solid #48505a;
+                          border-radius:4px; padding:0 5px; }
+            QToolButton#overviewCloseGroupButton { padding:0; }
+            QToolButton:hover, QToolButton:focus { color:#10191c; background:#62e7d5; }
+            QToolButton#overviewCloseGroupButton:hover { background:#ffaaa5; color:#301614; }
+        )");
+        button->setStyleSheet(actions);
+        closeButton->setStyleSheet(actions);
+        closeButton->setAutoRaise(true);
+        closeButton->setText("×");
+        closeButton->setFocusPolicy(Qt::StrongFocus);
+        connect(closeButton,&QToolButton::clicked,this,[this,slotIndex] {
+            const auto id=headingButtonPool[slotIndex].headingId;
+            QTimer::singleShot(0,this,[this,id] { if(closeGroupRequested)closeGroupRequested(id); });
+        });
+        slot.gallery=button;
+        slot.close=closeButton;
+        slot.galleryWidth=button->sizeHint().width();
+        headingButtonPool.append(slot);
+        return slotIndex;
+    };
+    for(int h=firstH;h<endH;++h) {
+        auto& heading=headings[h];
+        const auto r=heading.rect.translated(0,-scrollY);
+        if(!r.intersects(viewRect))continue;
+        int slotIndex=heading.buttonSlot;
+        bool newlyBound=false;
+        if(slotIndex<0) {
+            slotIndex=acquireSlot();
+            heading.buttonSlot=slotIndex;
+            headingButtonPool[slotIndex].inUse=true;
+            activeHeadingIndices.append(h);
+            newlyBound=true;
         }
-        else ++it;
+        auto& slot=headingButtonPool[slotIndex];
+        if(newlyBound || slot.headingId!=heading.id || slot.label!=heading.label) {
+            slot.headingId=heading.id;
+            slot.label=heading.label;
+            slot.gallery->setAccessibleName("View "+heading.label+" in Gallery");
+            slot.gallery->setToolTip("View "+heading.label+" in Gallery");
+            slot.close->setAccessibleName("Close "+heading.label);
+            slot.close->setToolTip("Close all previews in "+heading.label+"; keep files");
+        }
+        if(slot.galleryWidth<0)slot.galleryWidth=slot.gallery->sizeHint().width();
+        const int width=std::max(1,std::min(slot.galleryWidth,r.width()-HeadingIconSize-HeadingActionGap));
+        const QRect closeRect(r.right()-HeadingIconSize+1,r.top()+HeadingInset,HeadingIconSize,HeadingIconSize);
+        const QRect galleryRect(closeRect.x()-HeadingActionGap-width,r.top()+HeadingInset,width,HeadingIconSize);
+        if(slot.close->geometry()!=closeRect)slot.close->setGeometry(closeRect);
+        if(slot.gallery->geometry()!=galleryRect)slot.gallery->setGeometry(galleryRect);
+        if(slot.gallery->isHidden())slot.gallery->setVisible(true);
+        if(slot.close->isHidden())slot.close->setVisible(true);
     }
 }
 QStringList OverviewGrid::visibleIds() const {
+    const auto viewRect=viewport()->rect();
+    const auto [first,end]=visibleTileRange(viewRect);
     QStringList ids;
-    for (int i=0;i<items.size();++i) if (tile(i).intersects(viewport()->rect())) ids.append(items[i].id);
+    ids.reserve(end-first);
+    for (int i=first;i<end;++i) if (tile(i).intersects(viewRect)) ids.append(items[i].id);
     return ids;
 }
-void OverviewGrid::pruneKeys() {
+void OverviewGrid::pruneKeys(bool forceSync) {
     // Sources are watched only while visible; validate them anew on return.
-    const auto visibleList=visibleIds();
-    const QSet<QString> visible(visibleList.begin(),visibleList.end());
-    for (auto it=keys.begin();it!=keys.end();) {
-        if (!visible.contains(it.key())) it=keys.erase(it); else ++it;
+    bool changed=false;
+    if(!keys.isEmpty()) {
+        const auto viewRect=viewport()->rect();
+        const auto [first,end]=visibleTileRange(viewRect);
+        for (auto it=keys.begin();it!=keys.end();) {
+            const int idx=itemIndex.value(it.key(),-1);
+            if (idx<first || idx>=end || !tile(idx).intersects(viewRect)) { it=keys.erase(it); changed=true; }
+            else ++it;
+        }
     }
-    syncProtectedThumbnails();
+    if(changed || forceSync)syncProtectedThumbnails();
 }
 void OverviewGrid::syncProtectedThumbnails() {
     if(!cache)return;
@@ -364,98 +536,175 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
         p.drawText(viewport()->rect(),Qt::AlignCenter,message);
         return;
     }
-    for (const auto& heading:headings) {
-        const auto r=heading.rect.translated(0,-verticalScrollBar()->value()); if (!event->region().intersects(r)) continue;
-        projectIcon(heading.id).paint(&p,QRect(r.left(),r.top()+HeadingInset,HeadingIconSize,HeadingIconSize));
-        const auto* button=headingButtons.value(heading.id).gallery;
-        const int reserve=!compact && button?r.right()-button->x()+1+HeadingActionGap:0;
-        p.save();
-        auto headingFont=p.font();
-        headingFont.setWeight(QFont::DemiBold);
-        if(!compact && !heading.nested && headingFont.pointSizeF()>0)headingFont.setPointSizeF(headingFont.pointSizeF()+1.5);
-        p.setFont(headingFont);
-        p.setPen(text); p.drawText(r.adjusted(27,0,-reserve,0),Qt::AlignVCenter,p.fontMetrics().elidedText(heading.label,Qt::ElideRight,std::max(0,r.width()-30-reserve)));
-        p.restore();
+    const auto dirtyRegion=event->region();
+    const auto dirtyBounds=dirtyRegion.boundingRect();
+    if(dirtyBounds.isEmpty())return;
+    const bool singleDirtyRect=dirtyRegion.rectCount()<=1;
+    const int scrollY=verticalScrollBar()->value();
+    const auto baseFont=p.font();
+
+    const auto [firstH,endH]=visibleHeadingRange(dirtyBounds);
+    if(firstH<endH) {
+        auto nestedHeadingFont=baseFont; nestedHeadingFont.setWeight(QFont::DemiBold);
+        auto topHeadingFont=nestedHeadingFont;
+        if(!compact && topHeadingFont.pointSizeF()>0)topHeadingFont.setPointSizeF(topHeadingFont.pointSizeF()+1.5);
+        const QFontMetrics nestedHeadingFm(nestedHeadingFont);
+        const QFontMetrics topHeadingFm(topHeadingFont);
+        for (int h=firstH;h<endH;++h) {
+            const auto& heading=headings[h];
+            const auto r=heading.rect.translated(0,-scrollY);
+            if (!dirtyBounds.intersects(r) || (!singleDirtyRect && !dirtyRegion.intersects(r))) continue;
+            projectIcon(heading.id).paint(&p,QRect(r.left(),r.top()+HeadingInset,HeadingIconSize,HeadingIconSize));
+            const auto* button=heading.buttonSlot>=0?headingButtonPool[heading.buttonSlot].gallery:nullptr;
+            const int reserve=!compact && button?r.right()-button->x()+1+HeadingActionGap:0;
+            const bool topLevel=!compact && !heading.nested;
+            p.setFont(topLevel?topHeadingFont:nestedHeadingFont);
+            p.setPen(text);
+            const int availWidth=std::max(0,r.width()-30-reserve);
+            if(headingTextCache.size()>128 && !headingTextCache.contains(h))headingTextCache.clear();
+            auto& cached=headingTextCache[h];
+            if(cached.first!=availWidth) {
+                cached.first=availWidth;
+                cached.second=(topLevel?topHeadingFm:nestedHeadingFm).elidedText(heading.label,Qt::ElideRight,availWidth);
+            }
+            p.drawText(r.adjusted(27,0,-reserve,0),Qt::AlignVCenter,cached.second);
+        }
     }
+
+    const auto [firstT,endT]=visibleTileRange(dirtyBounds,2);
     bool missingVisible=false;
-    for (int i=0;i<items.size();++i) {
-        const auto r=tile(i); if (!event->region().intersects(paintArea(i))) continue;
-        const auto& item=items[i]; const bool active=item.id==current;
-        const QRectF frame=QRectF(r).adjusted(1,1,-1,-1);
-        QLinearGradient glass(frame.topLeft(),frame.bottomLeft());
+    if(firstT<endT) {
+        QLinearGradient glass(0,0,0,1);
+        glass.setCoordinateMode(QGradient::ObjectMode);
         glass.setColorAt(0,dark?QColor(255,255,255,21):QColor(255,255,255,235));
         glass.setColorAt(1,dark?QColor(255,255,255,9):QColor(255,255,255,145));
+        const QBrush glassBrush(glass);
         const auto edge=dark?QColor(224,243,255,40):QColor(55,84,108,58);
-        p.setBrush(glass);
-        p.setPen(QPen(active || hover==i?accent:edge,active?2:1));
-        p.drawRoundedRect(frame,7,7);
-        const auto imageArea=r.adjusted(3,3,-3,-36);
-        QPainterPath well;
-        well.addRoundedRect(imageArea,5,5);
-        p.save();
-        p.setClipPath(well,Qt::IntersectClip);
-        p.fillPath(well,dark?QColor(4,8,14,135):QColor(125,155,165,28));
-        const auto key=keys.value(item.id);
-        const auto image=cache->peekThumbnail(key);
-        if (!image.isNull()) {
-            const auto size=image.size().scaled(imageArea.size(),Qt::KeepAspectRatio);
-            const bool enlargePixels=item.kind=="image" && size.width()>=image.width() && size.height()>=image.height();
-            p.setRenderHint(QPainter::SmoothPixmapTransform,!enlargePixels);
-            p.drawImage(QRect(imageArea.center()-QPoint(size.width()/2,size.height()/2),size),image);
-        } else {
-            if(queue && queue->needsRecovery(item.id,key))missingVisible=true;
-            p.setPen(pal.color(QPalette::PlaceholderText)); auto font=p.font(); font.setBold(true); p.setFont(font);
-            p.drawText(imageArea,Qt::AlignCenter,item.kind=="image"?"Image":item.kind=="model"?"3D":item.kind=="material"?"Material":item.kind=="audio"?"Audio":item.kind=="video"?"Video":item.kind=="file"?"File":item.kind=="selection"?"Selection":"Graph");
-            if(loading.contains(item.id)) {
-                p.setPen(QPen(pal.color(QPalette::Highlight),2,Qt::SolidLine,Qt::RoundCap));
-                const auto elapsed=spinClock.isValid()?spinClock.elapsed():0;
-                p.drawArc(spinnerRect(i),-int(elapsed%960)*360*16/960,250*16);
+        const auto wellColor=dark?QColor(4,8,14,135):QColor(125,155,165,28);
+        const auto placeholderColor=pal.color(QPalette::PlaceholderText);
+        const auto highlightColor=pal.color(QPalette::Highlight);
+        const auto mintTrue=Theme::mint(true);
+        const QColor checkboxIdleBg(13,23,29,200);
+        const QColor checkboxIdleBorder("#b7c8d3");
+        const QColor checkMarkColor("#10191c");
+        const QColor bundleBadgePen(220,242,250,70);
+        const QColor bundleBadgeBg(13,23,29,220);
+
+        const QPen activePen(accent,2);
+        const QPen hoverPen(accent,1);
+        const QPen edgePen(edge,1);
+        const QPen spinnerPen(highlightColor,2,Qt::SolidLine,Qt::RoundCap);
+        const QPen bundleIconPen(mintTrue,1.4,Qt::SolidLine,Qt::RoundCap);
+        const QPen bundleChevronPen(accent,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
+        const QPen checkboxActivePen(mintTrue,1.4);
+        const QPen checkboxIdlePen(checkboxIdleBorder,1.4);
+        const QPen checkMarkPen(checkMarkColor,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
+
+        auto titleFont=baseFont; titleFont.setWeight(QFont::DemiBold);
+        const QFontMetrics titleFm(titleFont);
+        auto subtitleFont=baseFont; subtitleFont.setWeight(QFont::Normal);
+        subtitleFont.setPointSizeF(std::max(8.0,subtitleFont.pointSizeF()-1));
+        const QFontMetrics subtitleFm(subtitleFont);
+        auto placeholderFont=baseFont; placeholderFont.setBold(true);
+        const qint64 elapsed=loading.isEmpty()?0:(spinClock.isValid()?spinClock.elapsed():0);
+
+        for (int i=firstT;i<endT;++i) {
+            const auto r=tiles[i].translated(0,-scrollY);
+            const auto area=r.adjusted(-2,-2,2,2);
+            if (!dirtyBounds.intersects(area) || (!singleDirtyRect && !dirtyRegion.intersects(area))) continue;
+            const auto& item=items[i]; const bool active=item.id==current;
+            const QRectF frame=QRectF(r).adjusted(1,1,-1,-1);
+            p.setBrush(glassBrush);
+            p.setPen(active?activePen:(hover==i?hoverPen:edgePen));
+            p.drawRoundedRect(frame,7,7);
+            const auto imageArea=r.adjusted(3,3,-3,-36);
+            const auto key=keys.value(item.id);
+            const auto image=cache->peekThumbnail(key);
+            if (!image.isNull()) {
+                const auto size=image.size().scaled(imageArea.size(),Qt::KeepAspectRatio);
+                const QRect targetRect(imageArea.center()-QPoint(size.width()/2,size.height()/2),size);
+                const bool enlargePixels=item.kind==QLatin1String("image") && size.width()>=image.width() && size.height()>=image.height();
+                p.setRenderHint(QPainter::SmoothPixmapTransform,!enlargePixels);
+                const bool touchesCorners=(targetRect.left()<imageArea.left()+5 || targetRect.right()>imageArea.right()-5)
+                    && (targetRect.top()<imageArea.top()+5 || targetRect.bottom()>imageArea.bottom()-5);
+                if(!touchesCorners) {
+                    p.setPen(Qt::NoPen); p.setBrush(wellColor);
+                    p.drawRoundedRect(imageArea,5,5);
+                    p.drawImage(targetRect,image);
+                } else {
+                    QPainterPath well;
+                    well.addRoundedRect(imageArea,5,5);
+                    p.save();
+                    p.setClipPath(well,Qt::IntersectClip);
+                    p.fillPath(well,wellColor);
+                    p.drawImage(targetRect,image);
+                    p.restore();
+                }
+            } else {
+                p.setPen(Qt::NoPen); p.setBrush(wellColor);
+                p.drawRoundedRect(imageArea,5,5);
+                if(queue && queue->needsRecovery(item.id,key))missingVisible=true;
+                p.setPen(placeholderColor); p.setFont(placeholderFont);
+                p.drawText(imageArea,Qt::AlignCenter,kindPlaceholder(item.kind));
+                if(loading.contains(item.id)) {
+                    p.setPen(spinnerPen); p.setBrush(Qt::NoBrush);
+                    p.drawArc(QRectF(imageArea.right()-20,imageArea.bottom()-20,14,14),-int(elapsed%960)*360*16/960,250*16);
+                }
+            }
+            p.setFont(titleFont); p.setPen(text);
+            auto title=r.adjusted(6,r.height()-35,-6,-16);
+            if (!selectionOnly && !item.viewed) {
+                const QPoint center(title.right()-5,title.center().y());
+                p.setPen(Qt::NoPen);
+                p.setBrush(accent);
+                const QPoint diamond[4]={center+QPoint(0,-5),center+QPoint(5,0),center+QPoint(0,5),center+QPoint(-5,0)};
+                p.drawPolygon(diamond,4);
+                p.setPen(text);
+                title.adjust(0,0,-16,0);
+            }
+            if(tileTextCache.size()>512 && !tileTextCache.contains(i))tileTextCache.clear();
+            auto& cachedText=tileTextCache[i];
+            if(cachedText.titleWidth!=title.width()) {
+                cachedText.titleWidth=title.width();
+                cachedText.title=titleFm.elidedText(item.label,Qt::ElideMiddle,title.width());
+            }
+            p.drawText(title,Qt::AlignLeft|Qt::AlignVCenter,cachedText.title);
+            p.setPen(muted); p.setFont(subtitleFont);
+            const int subWidth=r.width()-(item.bundleSize?26:12);
+            if(cachedText.subtitleWidth!=subWidth) {
+                cachedText.subtitleWidth=subWidth;
+                const QString rawSub=item.bundleSize?QString("%1 previews").arg(item.bundleSize)
+                    :(compact?item.kind.toUpper():item.projectLabel+QStringLiteral(" · ")+item.kind.toUpper());
+                cachedText.subtitle=subtitleFm.elidedText(rawSub,Qt::ElideRight,subWidth);
+            }
+            p.drawText(r.adjusted(6,r.height()-18,item.bundleSize?-20:-6,-2),Qt::AlignLeft|Qt::AlignVCenter,cachedText.subtitle);
+            if(item.bundleSize) {
+                const QRect badge(r.left()+6,r.top()+6,26,22);
+                p.setPen(bundleBadgePen); p.setBrush(bundleBadgeBg);
+                p.drawRoundedRect(badge,4,4);
+                p.setPen(bundleIconPen); p.setBrush(Qt::NoBrush);
+                p.drawRoundedRect(badge.adjusted(6,8,-6,-4),2,2);
+                p.drawLine(badge.left()+8,badge.top()+5,badge.right()-8,badge.top()+5);
+                const auto tip=r.bottomRight()-QPoint(11,11);
+                p.setPen(bundleChevronPen);
+                const QPoint chevron[3]={tip-QPoint(4,4),tip,tip+QPoint(-4,4)};
+                p.drawPolyline(chevron,3);
+                continue;
+            }
+            if(selectionOnly)continue;
+            const QRect box(r.right()-33,r.top()+6,28,28);
+            const bool marked=checked.contains(item.id);
+            const bool pointing=hover==i && box.contains(hoverPosition);
+            p.setBrush(marked?mintTrue:checkboxIdleBg);
+            p.setPen(pointing || marked?checkboxActivePen:checkboxIdlePen);
+            p.drawRoundedRect(box.adjusted(5,5,-5,-5),5,5);
+            if(marked) {
+                const QPoint center=box.center();
+                p.setPen(checkMarkPen);
+                const QPoint mark[3]={center-QPoint(4,0),center+QPoint(-1,3),center+QPoint(5,-3)};
+                p.drawPolyline(mark,3);
             }
         }
-        p.restore();
-        auto font=p.font(); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(text);
-        auto title=r.adjusted(6,r.height()-35,-6,-16);
-        if (!selectionOnly && !item.viewed) {
-            const QPoint center(title.right()-5,title.center().y());
-            p.save();
-            p.setPen(Qt::NoPen);
-            p.setBrush(accent);
-            p.drawPolygon(QPolygon{center+QPoint(0,-5),center+QPoint(5,0),center+QPoint(0,5),center+QPoint(-5,0)});
-            p.restore();
-            title.adjust(0,0,-16,0);
-        }
-        p.drawText(title,Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.label,Qt::ElideMiddle,title.width()));
-        p.setPen(muted); font.setWeight(QFont::Normal); font.setPointSizeF(std::max(8.0,font.pointSizeF()-1)); p.setFont(font);
-        p.drawText(r.adjusted(6,r.height()-18,item.bundleSize?-20:-6,-2),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.bundleSize?QString("%1 previews").arg(item.bundleSize):(compact?item.kind.toUpper():item.projectLabel+" · "+item.kind.toUpper()),Qt::ElideRight,r.width()-(item.bundleSize?26:12)));
-        p.setFont(viewport()->font());
-        if(item.bundleSize) {
-            p.save();
-            const QRect badge(r.left()+6,r.top()+6,26,22);
-            p.setPen(QColor(220,242,250,70)); p.setBrush(QColor(13,23,29,220));
-            p.drawRoundedRect(badge,4,4);
-            p.setPen(QPen(Theme::mint(true),1.4,Qt::SolidLine,Qt::RoundCap)); p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(badge.adjusted(6,8,-6,-4),2,2);
-            p.drawLine(badge.left()+8,badge.top()+5,badge.right()-8,badge.top()+5);
-            const auto tip=r.bottomRight()-QPoint(11,11);
-            p.setPen(QPen(accent,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            p.drawPolyline(QPolygon{tip-QPoint(4,4),tip,tip+QPoint(-4,4)});
-            p.restore();
-            continue;
-        }
-        if(selectionOnly)continue;
-        const auto box=checkbox(i);
-        const bool marked=checked.contains(item.id);
-        const bool pointing=hover==i && box.contains(hoverPosition);
-        p.save();
-        p.setBrush(marked?Theme::mint(true):QColor(13,23,29,200));
-        p.setPen(QPen(pointing || marked?Theme::mint(true):QColor("#b7c8d3"),1.4));
-        p.drawRoundedRect(box.adjusted(5,5,-5,-5),5,5);
-        if(marked) {
-            const QPoint center=box.center();
-            p.setPen(QPen(QColor("#10191c"),2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            p.drawPolyline(QPolygon{center-QPoint(4,0),center+QPoint(-1,3),center+QPoint(5,-3)});
-        }
-        p.restore();
     }
     if(missingVisible && !recoveryScheduled) {
         recoveryScheduled=true;
@@ -468,7 +717,7 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
 void OverviewGrid::warmItems(QList<Item> all,QStringList next,QSet<QString> shown,bool ready,bool enabled,QStringList models) {
     inlineModels=std::move(models);
     hasWarmItems=true; nearby=std::move(next); active=std::move(shown); warmReady=ready; warmEnabled=enabled;
-    QList<ThumbnailQueue::Item> targets; targets.reserve(all.size());
+    QList<ThumbnailQueue::Item> targets; targets.reserve(all.size()+inlineModels.size());
     for(const auto& item:all)targets.append({item.id,item.path,item.kind});
     for(const auto& path:inlineModels)targets.append({path,path,"model",true});
     if(queue)queue->setItems(targets);
@@ -481,39 +730,83 @@ void OverviewGrid::selectionDemand(QStringList ids,bool open) {
 }
 void OverviewGrid::syncDemand() {
     if(!queue) {
-        if(isVisible())for(const auto& id:visibleIds())keys[id]=keyFor?keyFor(id):QString();
-        pruneKeys();return;
+        if(isVisible()) {
+            const auto viewRect=viewport()->rect();
+            const auto [first,end]=visibleTileRange(viewRect);
+            for(int i=first;i<end;++i)if(tile(i).intersects(viewRect)) {
+                const auto& id=items[i].id;
+                keys[id]=keyFor?keyFor(id):QString();
+            }
+        }
+        pruneKeys(true); return;
     }
     const bool enabled=window()->isVisible() && !window()->isMinimized();
-    // Reparenting clears the viewport keys. Active Gallery images already have
-    // a cached thumbnail and are deliberately excluded from queue callbacks.
-    if(compact && isVisible() && keyFor) {
-        for(const auto& id:visibleIds())if(active.contains(id) && !keys.contains(id)) {
-            keys.insert(id,keyFor(id));
-            syncProtectedThumbnails();
-            updateTile(id);
+    QStringList visible;
+    if(isVisible()) {
+        const auto viewRect=viewport()->rect();
+        const auto [first,end]=visibleTileRange(viewRect);
+        visible.reserve(end-first);
+        bool addedProtected=false;
+        for(int i=first;i<end;++i) {
+            if(!tile(i).intersects(viewRect))continue;
+            const auto& id=items[i].id;
+            visible.append(id);
+            // Reparenting clears the viewport keys. Active Gallery images already have
+            // a cached thumbnail and are deliberately excluded from queue callbacks.
+            if(compact && keyFor && active.contains(id) && !keys.contains(id)) {
+                keys.insert(id,keyFor(id));
+                addedProtected=true;
+                viewport()->update(paintArea(i));
+            }
         }
+        if(addedProtected)syncProtectedThumbnails();
     }
     auto excluded=active;
     if(selectionOpen)for(const auto& id:selectionIds)excluded.remove(id);
-    queue->demand(selectionOpen?selectionIds:inlineModels+(isVisible()?visibleIds():QStringList{}),selectionOpen?QStringList{}:nearby,excluded,
+    QStringList foreground;
+    if(selectionOpen)foreground=selectionIds;
+    else if(inlineModels.isEmpty())foreground=std::move(visible);
+    else {
+        foreground.reserve(inlineModels.size()+visible.size());
+        foreground.append(inlineModels);
+        foreground.append(visible);
+    }
+    thumbnailStateNotified=false;
+    queue->demand(std::move(foreground),selectionOpen?QStringList{}:nearby,std::move(excluded),
         enabled && (selectionOpen || isVisible() || (hasWarmItems && warmEnabled)),!selectionOpen && hasWarmItems && warmReady && warmEnabled);
-    thumbnailState();
+    if(!thumbnailStateNotified)thumbnailState();
 }
 void OverviewGrid::thumbnailState() {
-    const auto previous=loading; loading=queue->loadingIds();
-    const auto visibleList=visibleIds();
-    const QSet<QString> visible(visibleList.begin(),visibleList.end());
+    thumbnailStateNotified=true;
+    const auto previous=loading;
+    loading=queue->loadingIds();
     bool animate=false;
-    for(const auto& id:loading)if(isVisible() && visible.contains(id)) { animate=true; break; }
-    if(animate && !spinner.isActive()) { spinClock.start(); spinner.start(); } else if(!animate)spinner.stop();
-    for(const auto& id:previous-loading)updateTile(id);
-    for(const auto& id:loading-previous)updateTile(id);
+    if(isVisible() && !loading.isEmpty()) {
+        const auto viewRect=viewport()->rect();
+        const auto [first,end]=visibleTileRange(viewRect);
+        for(const auto& id:loading) {
+            const int i=itemIndex.value(id,-1);
+            if(i>=first && i<end && tile(i).intersects(viewRect)) { animate=true; break; }
+        }
+    }
+    if(animate && !spinner.isActive()) { spinClock.start(); spinner.start(); }
+    else if(!animate && spinner.isActive())spinner.stop();
+    if(previous!=loading) {
+        for(const auto& id:previous)if(!loading.contains(id))updateTile(id);
+        for(const auto& id:loading)if(!previous.contains(id))updateTile(id);
+    }
 }
 void OverviewGrid::invalidate() { keys.clear(); syncProtectedThumbnails(); if(queue)queue->refresh(true); viewport()->update(); syncDemand(); }
 void OverviewGrid::refresh() {
-    if(isVisible())for(const auto& id:visibleIds())keys[id]=keyFor?keyFor(id):QString();
-    pruneKeys(); if(queue)queue->refresh(); viewport()->update(); syncDemand();
+    if(isVisible()) {
+        const auto viewRect=viewport()->rect();
+        const auto [first,end]=visibleTileRange(viewRect);
+        for(int i=first;i<end;++i)if(tile(i).intersects(viewRect)) {
+            const auto& id=items[i].id;
+            keys[id]=keyFor?keyFor(id):QString();
+        }
+    }
+    pruneKeys(true); if(queue)queue->refresh(); viewport()->update(); syncDemand();
 }
 void OverviewGrid::resizeEvent(QResizeEvent* e) {
     QAbstractScrollArea::resizeEvent(e);
@@ -521,8 +814,17 @@ void OverviewGrid::resizeEvent(QResizeEvent* e) {
     reflow(scrollAnchor()); syncDemand(); if(viewportChanged)viewportChanged();
 }
 void OverviewGrid::showEvent(QShowEvent* e) { QAbstractScrollArea::showEvent(e); reflow(scrollAnchor()); syncDemand(); if(selectionOnly && viewportChanged)viewportChanged(); }
-void OverviewGrid::hideEvent(QHideEvent* e) { keys.clear(); syncProtectedThumbnails(); hover=-1; hoverPosition={-1,-1}; spinner.stop(); QAbstractScrollArea::hideEvent(e); syncDemand(); }
+void OverviewGrid::hideEvent(QHideEvent* e) { keys.clear(); syncProtectedThumbnails(); invalidateTextCache(); hover=-1; hoverPosition={-1,-1}; spinner.stop(); QAbstractScrollArea::hideEvent(e); syncDemand(); }
+void OverviewGrid::changeEvent(QEvent* e) {
+    QAbstractScrollArea::changeEvent(e);
+    if(e->type()==QEvent::FontChange || e->type()==QEvent::StyleChange || e->type()==QEvent::ApplicationFontChange) {
+        for(auto& slot:headingButtonPool)slot.galleryWidth=-1;
+        invalidateTextCache();
+        if(!headings.isEmpty() && !reflowing)syncHeadingButtons();
+    }
+}
 void OverviewGrid::scrollContentsBy(int,int) {
+    if(reflowing)return;
     // Repaint from the logical scroll origin instead of shifting rounded device
     // pixels, which can drift relative to later partial paints at fractional DPR.
     syncHeadingButtons(); viewport()->update();
@@ -530,47 +832,68 @@ void OverviewGrid::scrollContentsBy(int,int) {
 void OverviewGrid::mousePressEvent(QMouseEvent* e) {
     if (e->button()!=Qt::LeftButton) return;
     setFocus(Qt::MouseFocusReason);
-    for (int i=0;i<items.size();++i) if (tile(i).contains(e->position().toPoint())) {
-        const auto id=items[i].id;
-        if(items[i].bundleSize) {
-            const auto project=items[i].project;
-            QTimer::singleShot(0,this,[this,project] { if(galleryRequested)galleryRequested(project); });
-            return;
-        }
-        if (!selectionOnly && (checkbox(i).contains(e->position().toPoint()) || (e->modifiers() & (Qt::ControlModifier|Qt::ShiftModifier)))) {
-            if (marked) marked(id,e->modifiers());
-            return;
-        }
-        // Defer navigation until the event receiver has finished dispatching.
-        QTimer::singleShot(0,this,[this,id] { if (activated) activated(id); }); return;
+    const auto pos=e->position().toPoint();
+    const int i=tileAt(pos);
+    if(i<0 || i>=items.size())return;
+    const auto id=items[i].id;
+    if(items[i].bundleSize) {
+        const auto project=items[i].project;
+        QTimer::singleShot(0,this,[this,project] { if(galleryRequested)galleryRequested(project); });
+        return;
     }
+    if (!selectionOnly && (checkbox(i).contains(pos) || (e->modifiers() & (Qt::ControlModifier|Qt::ShiftModifier)))) {
+        if (marked) marked(id,e->modifiers());
+        return;
+    }
+    // Defer navigation until the event receiver has finished dispatching.
+    QTimer::singleShot(0,this,[this,id] { if (activated) activated(id); });
 }
 void OverviewGrid::mouseMoveEvent(QMouseEvent* e) {
     updateHover(e->position().toPoint());
 }
 void OverviewGrid::updateHover(QPoint position) {
-    const bool wasOverCheckbox=hover>=0 && checkbox(hover).contains(hoverPosition);
+    const bool validHover=hover>=0 && hover<items.size() && hover<tiles.size();
+    const bool hadCheckbox=validHover && !selectionOnly && !items[hover].bundleSize;
+    const bool wasOverCheckbox=hadCheckbox && checkbox(hover).contains(hoverPosition);
     hoverPosition=position;
-    int next=-1;
-    if(viewport()->rect().contains(position))for(int i=0;i<items.size();++i)if(tile(i).contains(position)) { next=i; break; }
-    if(hover!=next) { const auto previous=hover; hover=next; if(previous>=0)viewport()->update(paintArea(previous)); if(hover>=0)viewport()->update(paintArea(hover)); }
-    else if(hover>=0 && wasOverCheckbox!=checkbox(hover).contains(position))viewport()->update(paintArea(hover));
+    const auto viewRect=viewport()->rect();
+    const int next=viewRect.contains(position)?tileAt(position):-1;
+    if(hover!=next) {
+        const auto previous=hover;
+        hover=next;
+        if(previous>=0 && previous<tiles.size()) {
+            const auto area=paintArea(previous);
+            if(area.intersects(viewRect))viewport()->update(area);
+        }
+        if(hover>=0 && hover<tiles.size()) {
+            const auto area=paintArea(hover);
+            if(area.intersects(viewRect))viewport()->update(area);
+        }
+    } else if(hover>=0 && hover<items.size() && !selectionOnly && !items[hover].bundleSize && wasOverCheckbox!=checkbox(hover).contains(position)) {
+        const auto area=paintArea(hover);
+        if(area.intersects(viewRect))viewport()->update(area);
+    }
 }
 void OverviewGrid::contextMenuEvent(QContextMenuEvent* event) {
-    if(fileMenuRequested) {
+    if(fileMenuRequested || organizeRequested) {
         const bool keyboard=event->reason()==QContextMenuEvent::Keyboard;
-        for(int i=0;i<items.size();++i) {
+        const int i=keyboard?itemIndex.value(current,-1):tileAt(event->pos());
+        if(i>=0 && i<items.size() && i<tiles.size()) {
             const auto rect=tile(i);
-            if(keyboard ? items[i].id==current : rect.contains(event->pos())) {
-                const auto position=keyboard?viewport()->mapToGlobal(rect.center()):event->globalPos();
-                if(items[i].bundleSize) {
-                    if(organizeRequested)organizeRequested(items[i].project,position);
-                } else fileMenuRequested(items[i].id,position);
+            const auto position=keyboard?viewport()->mapToGlobal(rect.center()):event->globalPos();
+            if(items[i].bundleSize) {
+                if(organizeRequested)organizeRequested(items[i].project,position);
+                event->accept(); return;
+            }
+            if(fileMenuRequested) {
+                fileMenuRequested(items[i].id,position);
                 event->accept(); return;
             }
         }
     }
-    for(const auto& heading:headings)if(heading.rect.translated(0,-verticalScrollBar()->value()).contains(event->pos())) {
+    const int h=headingAt(event->pos());
+    if(h>=0 && h<headings.size()) {
+        const auto& heading=headings[h];
         if(organizeRequested && !heading.id.isEmpty())organizeRequested(heading.id,event->globalPos());
         event->accept(); return;
     }
@@ -595,18 +918,20 @@ bool OverviewGrid::viewportEvent(QEvent* event) {
 }
 void OverviewGrid::moveSelection(int delta) {
     if (items.isEmpty()) return;
-    int at=0;
-    for (int i=0;i<items.size();++i) if (items[i].id==current) { at=i; break; }
+    const int at=itemIndex.value(current,0);
     const auto id=items[std::clamp(at+delta,0,int(items.size()-1))].id;
     select(id,true);
     if (selected) selected(id);
 }
 void OverviewGrid::keyPressEvent(QKeyEvent* e) {
     const bool open=e->key()==Qt::Key_Return || e->key()==Qt::Key_Enter || e->key()==Qt::Key_Space;
-    if(open)for(const auto& item:items)if(item.id==current && item.bundleSize) {
-        const auto project=item.project;
-        if(galleryRequested && !(e->modifiers() & Qt::ControlModifier))galleryRequested(project);
-        return;
+    if(open) {
+        const int idx=itemIndex.value(current,-1);
+        if(idx>=0 && idx<items.size() && items[idx].bundleSize) {
+            const auto project=items[idx].project;
+            if(galleryRequested && !(e->modifiers() & Qt::ControlModifier))galleryRequested(project);
+            return;
+        }
     }
     if (!selectionOnly && e->key()==Qt::Key_Space && (e->modifiers() & Qt::ControlModifier)) {
         if (!current.isEmpty() && marked) marked(current,e->modifiers());
@@ -625,8 +950,12 @@ void OverviewGrid::keyPressEvent(QKeyEvent* e) {
 }
 QJsonObject OverviewGrid::describe(QWidget* window) const {
     QJsonArray visible;
-    for (int i=0;i<items.size();++i) if (tile(i).intersects(viewport()->rect())) {
-        const auto r=tile(i); const auto origin=viewport()->mapTo(window,r.topLeft());
+    const auto viewRect=viewport()->rect();
+    const auto [first,end]=visibleTileRange(viewRect);
+    for (int i=first;i<end;++i) {
+        const auto r=tile(i);
+        if (!r.intersects(viewRect))continue;
+        const auto origin=viewport()->mapTo(window,r.topLeft());
         const auto box=checkbox(i); const auto boxOrigin=viewport()->mapTo(window,box.topLeft());
         visible.append(QJsonObject{{"id",items[i].id},{"project",items[i].project},{"x",origin.x()},{"y",origin.y()},{"width",r.width()},{"height",r.height()},
             {"viewed",items[i].viewed},{"bundle_size",items[i].bundleSize},{"label",items[i].label},
@@ -637,11 +966,13 @@ QJsonObject OverviewGrid::describe(QWidget* window) const {
     QJsonArray groups;
     for(const auto& heading:headings) {
         QJsonObject group{{"id",heading.id},{"label",heading.label},{"nested",heading.nested}};
-        const auto buttons=headingButtons.value(heading.id);
-        for(const auto& action:{std::pair{"gallery_button",buttons.gallery},std::pair{"close_button",buttons.close}}) {
-            if(const auto* button=action.second;button && button->isVisible()) {
-                const auto origin=button->mapTo(window,QPoint());
-                group[action.first]=QJsonObject{{"x",origin.x()},{"y",origin.y()},{"width",button->width()},{"height",button->height()}};
+        if(heading.buttonSlot>=0) {
+            const auto& slot=headingButtonPool[heading.buttonSlot];
+            for(const auto& action:{std::pair{"gallery_button",slot.gallery},std::pair{"close_button",slot.close}}) {
+                if(const auto* button=action.second;button && button->isVisible()) {
+                    const auto origin=button->mapTo(window,QPoint());
+                    group[action.first]=QJsonObject{{"x",origin.x()},{"y",origin.y()},{"width",button->width()},{"height",button->height()}};
+                }
             }
         }
         groups.append(group);

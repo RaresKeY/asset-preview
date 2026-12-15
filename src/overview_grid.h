@@ -2,11 +2,12 @@
 #include "preview_cache.h"
 #include <QAbstractScrollArea>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QSet>
-#include <QMap>
 #include <QTimer>
 #include <functional>
 #include <memory>
+#include <utility>
 class ThumbnailQueue;
 class QToolButton;
 
@@ -58,6 +59,7 @@ protected:
     void mouseMoveEvent(QMouseEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
     void contextMenuEvent(QContextMenuEvent*) override;
+    void changeEvent(QEvent*) override;
     bool viewportEvent(QEvent*) override;
 private:
     int columns() const;
@@ -65,11 +67,17 @@ private:
     QRect paintArea(int index) const;
     QRectF spinnerRect(int index) const;
     QRect checkbox(int index) const;
+    std::pair<int,int> visibleTileRange(const QRect& area,int margin=0) const;
+    std::pair<int,int> visibleHeadingRange(const QRect& area) const;
+    int tileAt(QPoint position) const;
+    int headingAt(QPoint position) const;
+    void rebuildItemIndex();
+    void invalidateTextCache();
     struct ScrollAnchor { QString id; int top=0; };
     ScrollAnchor scrollAnchor(const QSet<QString>& surviving={}) const;
     void reflow(const ScrollAnchor&);
-    void syncHeadingButtons();
-    void pruneKeys();
+    void syncHeadingButtons(const QHash<QString,int>* preservedSlots=nullptr);
+    void pruneKeys(bool forceSync=false);
     void syncProtectedThumbnails();
     void updateTile(const QString&);
     void updateHover(QPoint);
@@ -78,6 +86,7 @@ private:
     void applyItems(const QString& selected,bool groups);
     preview::PreviewCache* cache;
     QList<Item> allItems,items;
+    QHash<QString,int> itemIndex;
     QString searchPhrase;
     QString current;
     bool bundleHome=false,bundled=false;
@@ -85,16 +94,29 @@ private:
     bool selectionOnly=false,selectionOpen=false;
     QStringList selectionIds;
     QList<QRect> tiles;
-    struct Heading { QString id,label; QRect rect; bool nested=false; };
+    struct Row { int start=0,end=0,top=0,bottom=0; };
+    QList<Row> rows;
+    struct Heading { QString id,label; QRect rect; bool nested=false; int buttonSlot=-1; };
     QList<Heading> headings;
-    struct HeadingButtons { QToolButton* gallery=nullptr; QToolButton* close=nullptr; };
-    QMap<QString,HeadingButtons> headingButtons;
+    struct HeadingButtonSlot {
+        QToolButton* gallery=nullptr;
+        QToolButton* close=nullptr;
+        QString headingId,label;
+        int galleryWidth=-1;
+        bool inUse=false;
+    };
+    QList<HeadingButtonSlot> headingButtonPool;
+    QList<int> activeHeadingIndices;
+    struct TileTextCache { QString title,subtitle; int titleWidth=-1,subtitleWidth=-1; };
+    mutable QHash<int,TileTextCache> tileTextCache;
+    mutable QHash<int,QPair<int,QString>> headingTextCache;
     int layoutColumns=1;
     bool reflowing=false;
+    bool thumbnailStateNotified=false;
     QSet<QString> checked;
     int hover=-1;
     QPoint hoverPosition{-1,-1};
-    QMap<QString,QString> keys;
+    QHash<QString,QString> keys;
     QTimer spinner;
     QElapsedTimer spinClock;
     QSet<QString> loading;

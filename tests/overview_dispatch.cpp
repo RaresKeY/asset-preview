@@ -1,6 +1,7 @@
 #include "overview_grid.h"
 #include "theme.h"
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QJsonDocument>
@@ -10,6 +11,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
 #include <iostream>
 #include <stdexcept>
 
@@ -194,10 +196,145 @@ static void hoverAfterOverflowWarming() {
     grid.hide();
     std::cout<<"Hover over visible thumbnails survives >256-item warming, payload unloads and external RAM clear recovery\n";
 }
+static void visibleRangeHitTestingAndPooling() {
+    preview::PreviewCache cache;
+    QWidget window; window.resize(780,460);
+    OverviewGrid grid(&cache,{},&window,false);
+    grid.setGeometry(window.rect());
+    QList<OverviewGrid::Item> items;
+    items.reserve(600);
+    for(int i=0;i<600;++i) {
+        const int proj=i/10;
+        const QString parent=(proj%5==4)?QString("root-%1").arg(proj/5):QString();
+        const QString parentLabel=parent.isEmpty()?QString():QString("Root %1").arg(proj/5);
+        items.append({QString("item-%1").arg(i),QString("Preview %1").arg(i),QString("p/%1.png").arg(i),"image",
+                      QString("proj-%1").arg(proj),QString("Project %1").arg(proj),parent,parentLabel,(i%2)==0});
+    }
+    grid.setItems(items,"item-0",true,false,false,false);
+    window.show(); settle(5);
+
+    const auto checkVisibleMatchesDescribe=[&](const QString& label) {
+        const auto ids=grid.visibleIds();
+        const auto tiles=grid.describe(grid.viewport())["tiles"].toArray();
+        require(ids.size()==tiles.size(),"visibleIds count mismatch in "+label);
+        for(int i=0;i<ids.size();++i)
+            require(ids[i]==tiles[i].toObject()["id"].toString(),"visibleIds order mismatch in "+label);
+    };
+
+    const int scrollMax=grid.verticalScrollBar()->maximum();
+    require(scrollMax>0,"Expected scrollable grouped overview");
+    QString galleryClicked,closedGroup;
+    grid.galleryRequested=[&](const QString& id) { galleryClicked=id; };
+    grid.closeGroupRequested=[&](const QString& id) { closedGroup=id; };
+
+    for(int step=0;step<=10;++step) {
+        grid.verticalScrollBar()->setValue(int((qint64(step)*scrollMax)/10));
+        checkVisibleMatchesDescribe(QString("grouped-step-%1").arg(step));
+    }
+    // Pooled heading buttons stay bounded instead of allocating a pair per project.
+    const auto allButtons=grid.viewport()->findChildren<QToolButton*>();
+    require(!allButtons.isEmpty() && allButtons.size()<40,"Heading button pool grew unbounded");
+
+    // Scroll to the middle, verify pooled button clicks dispatch the currently bound heading ID.
+    grid.verticalScrollBar()->setValue(scrollMax/2);
+    const auto midState=grid.describe(grid.viewport());
+    QString boundGroupId;
+    QRect galleryRect,closeRect;
+    for(const auto& value:midState["groups"].toArray()) {
+        const auto group=value.toObject();
+        if(group.contains("gallery_button") && group.contains("close_button")) {
+            boundGroupId=group["id"].toString();
+            const auto g=group["gallery_button"].toObject();
+            const auto c=group["close_button"].toObject();
+            galleryRect=QRect(g["x"].toInt(),g["y"].toInt(),g["width"].toInt(),g["height"].toInt());
+            closeRect=QRect(c["x"].toInt(),c["y"].toInt(),c["width"].toInt(),c["height"].toInt());
+            break;
+        }
+    }
+    require(!boundGroupId.isEmpty(),"No visible heading button found at mid-scroll");
+    for(auto* button:grid.viewport()->findChildren<QToolButton*>()) {
+        if(!button->isVisible())continue;
+        if(button->geometry()==galleryRect) button->click();
+        else if(button->geometry()==closeRect) button->click();
+    }
+    settle(10);
+    require(galleryClicked==boundGroupId,"Pooled gallery button dispatched stale group: "+galleryClicked+" vs "+boundGroupId);
+    require(closedGroup==boundGroupId,"Pooled close button dispatched stale group: "+closedGroup+" vs "+boundGroupId);
+
+    // Hit testing on scrolled tile, checkbox, gap, and context menus.
+    QString activatedId,markedId,menuId,organizedId;
+    grid.activated=[&](const QString& id) { activatedId=id; };
+    grid.marked=[&](const QString& id,Qt::KeyboardModifiers) { markedId=id; };
+    grid.fileMenuRequested=[&](const QString& id,const QPoint&) { menuId=id; };
+    grid.organizeRequested=[&](const QString& id,const QPoint&) { organizedId=id; };
+
+    const auto midTiles=midState["tiles"].toArray();
+    require(midTiles.size()>=2,"Expected multiple visible tiles at mid-scroll");
+    const auto tile0=midTiles[0].toObject();
+    const auto tile1=midTiles[1].toObject();
+    const QPointF tile0Center(tile0["x"].toInt()+tile0["width"].toInt()/2,tile0["y"].toInt()+tile0["height"].toInt()/2);
+    QMouseEvent tileClick(QEvent::MouseButtonPress,tile0Center,tile0Center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+    QApplication::sendEvent(grid.viewport(),&tileClick); settle(10);
+    require(activatedId==tile0["id"].toString(),"Left-click hit test missed scrolled tile");
+
+    activatedId.clear();
+    const auto box=tile0["checkbox"].toObject();
+    const QPointF boxCenter(box["x"].toInt()+box["width"].toInt()/2,box["y"].toInt()+box["height"].toInt()/2);
+    QMouseEvent checkClick(QEvent::MouseButtonPress,boxCenter,boxCenter,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+    QApplication::sendEvent(grid.viewport(),&checkClick); settle(10);
+    require(markedId==tile0["id"].toString() && activatedId.isEmpty(),"Checkbox hit test failed");
+
+    // Clicking in horizontal gap between adjacent tiles on the same row must not hit either tile.
+    if(tile0["y"].toInt()==tile1["y"].toInt() && tile1["x"].toInt()>tile0["x"].toInt()+tile0["width"].toInt()+2) {
+        activatedId.clear(); markedId.clear();
+        const QPointF gapPt((tile0["x"].toInt()+tile0["width"].toInt()+tile1["x"].toInt())/2,tile0["y"].toInt()+40);
+        QMouseEvent gapClick(QEvent::MouseButtonPress,gapPt,gapPt,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(grid.viewport(),&gapClick); settle(10);
+        require(activatedId.isEmpty() && markedId.isEmpty(),"Gap hit test activated a tile");
+    }
+
+    QContextMenuEvent tileCtx(QContextMenuEvent::Mouse,tile0Center.toPoint(),grid.viewport()->mapToGlobal(tile0Center.toPoint()));
+    QApplication::sendEvent(grid.viewport(),&tileCtx);
+    require(menuId==tile0["id"].toString(),"Context menu hit test missed scrolled tile");
+
+    // Compact mode hides all heading buttons; restoring grouped non-compact shows them again.
+    grid.setCompact(true);
+    for(const auto& value:grid.describe(grid.viewport())["groups"].toArray())
+        require(!value.toObject().contains("gallery_button"),"Compact mode leaked a visible heading button");
+    grid.setCompact(false);
+    checkVisibleMatchesDescribe("restored-non-compact");
+
+    // Bundle-home context menu must work even without fileMenuRequested.
+    grid.fileMenuRequested={};
+    organizedId.clear();
+    grid.setItems(items,"item-25",true,false,false,true);
+    checkVisibleMatchesDescribe("bundle-home");
+    const auto bundleTile=grid.describe(grid.viewport())["tiles"].toArray().first().toObject();
+    require(bundleTile["bundle_size"].toInt()>0,"Expected bundle cover tile");
+    const QPoint bundlePt(bundleTile["x"].toInt()+30,bundleTile["y"].toInt()+30);
+    QContextMenuEvent bundleCtx(QContextMenuEvent::Mouse,bundlePt,grid.viewport()->mapToGlobal(bundlePt));
+    QApplication::sendEvent(grid.viewport(),&bundleCtx);
+    require(organizedId==bundleTile["project"].toString(),"Bundle context menu required fileMenuRequested");
+
+    // Hovering a high-index tile then shrinking items must not index out of bounds.
+    grid.setItems(items,"item-590",false,false,false,false);
+    grid.verticalScrollBar()->setValue(grid.verticalScrollBar()->maximum());
+    const auto tailTile=grid.describe(grid.viewport())["tiles"].toArray().last().toObject();
+    const QPointF tailPt(tailTile["x"].toInt()+20,tailTile["y"].toInt()+20);
+    QMouseEvent tailHover(QEvent::MouseMove,tailPt,tailPt,Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+    QApplication::sendEvent(grid.viewport(),&tailHover);
+    grid.setItems(items.mid(0,2),"item-0",false,false,false,false);
+    QMouseEvent afterShrink(QEvent::MouseMove,QPointF(20,20),QPointF(20,20),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+    QApplication::sendEvent(grid.viewport(),&afterShrink);
+    checkVisibleMatchesDescribe("after-shrink");
+
+    grid.hide();
+    std::cout<<"Visible range, hit testing, pooled heading buttons and hover shrink checks passed\n";
+}
 int main(int argc,char** argv) {
     // Finite child fixture exercises a busy import without an engine or GPU.
     if(argc>1 && QString::fromLocal8Bit(argv[1])=="--thumbnail-job") { QThread::msleep(500); return 1; }
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
-    try { bundleNavigation(); suspensionAndDebounce(); stableThumbnails(); hoverAfterOverflowWarming(); }
+    try { bundleNavigation(); visibleRangeHitTestingAndPooling(); suspensionAndDebounce(); stableThumbnails(); hoverAfterOverflowWarming(); }
     catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
 }
