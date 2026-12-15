@@ -3395,7 +3395,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     setMinimumSize(540,380); resize(1000,720); setAcceptDrops(true);
     auto* central=new QWidget; auto* vertical=new QVBoxLayout(central); vertical->setContentsMargins(3,3,3,3); vertical->setSpacing(3);
     previewBody=central;
-    auto* addButton=new QToolButton; addButton->setObjectName("openFiles"); addButton->setText("Open…"); addButton->setMinimumHeight(25);
+    auto* addButton=new QToolButton; addButton->setObjectName("openFiles"); addButton->setText("Open…"); addButton->setMinimumHeight(28);
     addButton->setIcon(QIcon::fromTheme("document-open",style()->standardIcon(QStyle::SP_DialogOpenButton)));
     addButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); addButton->setAutoRaise(true);
     closeAllButton=new QToolButton; closeAllButton->setText("Close All"); closeAllButton->setMinimumHeight(25); closeAllButton->setAutoRaise(true);
@@ -3412,8 +3412,8 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     previous->setAutoRaise(true); next->setAutoRaise(true);
     previous->setAccessibleName("Previous preview or page"); next->setAccessibleName("Next preview or page");
     previous->setToolTip("Previous preview / page (Left)"); next->setToolTip("Next preview / page (Right)");
-    selection=new PreviewComboBox; selection->setObjectName("previewSelection"); selection->setAccessibleName("Selected preview"); selection->setMinimumHeight(25); selection->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
-    selection->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); selection->setMinimumContentsLength(3);
+    selection=new PreviewComboBox; selection->setObjectName("previewSelection"); selection->setAccessibleName("Selected preview"); selection->setMinimumHeight(25); selection->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
+    selection->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); selection->setMinimumContentsLength(30); selection->setMinimumWidth(62); selection->setMaximumWidth(320);
     density=new PreviewComboBox; density->addItems({"Single","2×2","3×3","4×4","Overview","Projects","Gallery"}); density->setMinimumHeight(25);
     density->setMinimumWidth(density->fontMetrics().horizontalAdvance("Overview")+42);
     density->setToolTip("Single / live grid / all open previews as lightweight thumbnails (Ctrl+0)");
@@ -3424,7 +3424,12 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     connect(inspectionMode,&QComboBox::activated,this,&PreviewWindow::switchInspectionMode);
     syncButton=new QCheckBox("Sync camera"); syncButton->setToolTip("Link orbit, pan and zoom in both comparison views"); syncButton->hide();
     position=new QLabel; position->setObjectName("previewCount"); position->setMinimumWidth(65); position->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
-    controls->addWidget(explorerToggle); controls->addWidget(previous); controls->addWidget(selection,1); controls->addWidget(next); controls->addWidget(position);
+    controls->addWidget(explorerToggle);
+    controls->addWidget(previous);
+    controls->addWidget(next);
+    controls->addWidget(selection);
+    controls->addWidget(position);
+    controls->addStretch(1);
     auto* codexButton=new QToolButton; codexButton->setText("Agent ›"); codexButton->setObjectName("codexToggle"); codexButton->setAutoRaise(true);
     codexButton->setToolTip("Open / collapse the originating agent conversation (Ctrl+Shift+K)");
     connect(codexButton,&QToolButton::clicked,this,[this] { if(codexDock && codexDock->isVisible()) collapseCodex(); else openCodex(); });
@@ -3450,7 +3455,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     dismissIncoming->setToolTip("Dismiss all incoming preview notifications; keep files");
     projectFilter=new PreviewComboBox(projectTools); projectFilter->setObjectName("projectFilter"); projectFilter->setAccessibleName("Filter by project");
     projectFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); projectFilter->setMinimumContentsLength(17);
-    projectFilter->setMinimumWidth(85); projectFilter->setMaximumWidth(280);
+    projectFilter->setMinimumWidth(85); projectFilter->setMaximumWidth(220);
     projectDensity=new PreviewComboBox(projectTools); projectDensity->setObjectName("projectDensity"); projectDensity->setAccessibleName("Project grid size");
     projectDensity->addItems({"Auto grid","2×2","3×3","4×4"});
     projectBar->addWidget(groupProjects); projectBar->addWidget(projectFilter,1); projectBar->addWidget(unviewedOnly);
@@ -3460,7 +3465,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     central->installEventFilter(this);
     filterRow=new QBoxLayout(QBoxLayout::LeftToRight);
     filterRow->setSpacing(4);
-    filterRow->addWidget(projectTools);
+    filterRow->addWidget(projectTools,1);
     vertical->addLayout(filterRow);
     auto updateProjectLayout=[this](QJsonObject request) {
         request["method"]="layout"; const auto result=service->request(request);
@@ -3491,6 +3496,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     overviewSearch->setToolTip("Search by name, ID, path, type, project or group (Ctrl+F)");
     overviewSearch->setClearButtonEnabled(true);
     overviewSearch->setMinimumHeight(25);
+    overviewSearch->setMaximumWidth(330);
     overviewSearch->installEventFilter(this);
     filterRow->addWidget(overviewSearch,1);
     overviewSearch->hide();
@@ -4719,7 +4725,10 @@ bool PreviewWindow::eventFilter(QObject* object,QEvent* event) {
         const int required=projectTools->minimumSizeHint().width()+filterRow->spacing()
                            +std::max(180,overviewSearch->sizeHint().width());
         const auto direction=available<required?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight;
-        if(filterRow->direction()!=direction)filterRow->setDirection(direction);
+        if(filterRow->direction()!=direction) {
+            overviewSearch->setMaximumWidth(direction==QBoxLayout::TopToBottom?QWIDGETSIZE_MAX:330);
+            filterRow->setDirection(direction);
+        }
     }
     if (object==overviewSearch && event->type()==QEvent::KeyPress) {
         auto* key=static_cast<QKeyEvent*>(event);

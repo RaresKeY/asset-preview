@@ -6,6 +6,9 @@ distinct content mode. This is the inventory of visible information and controls
 
 Auto follows desktop palette roles and native menu and status bar styling.
 Explicit dark and light palettes use Granite Dictation charcoal, mint and coral.
+On wide windows, navigation and a preview picker up to 320 logical pixels wide
+sit on the left. Spare width separates them from the right-aligned actions.
+Search is capped at 330 px on the shared row and uses the full width when stacked.
 The central widget measures the visible filters and search field on resize and
 layout requests, stacking search when the remaining width is insufficient.
 The Overview and Gallery pages stay mounted across same-page publications.

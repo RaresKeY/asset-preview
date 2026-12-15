@@ -21,7 +21,9 @@ inline QString controls(bool dark) {
             background:%1; color:%2; border:1px solid %3; border-radius:5px;
             padding:0 5px; min-height:23px;
         }
-        QToolButton#explorerToggle, QToolButton:disabled { padding:0; }
+        QToolButton { background:transparent; border-color:transparent; padding:0 4px; }
+        QToolButton#explorerToggle { padding:0; }
+        QToolButton#explorerToggle:hover { border-color:%4; background:%7; }
         QCheckBox { spacing:4px; padding:0 4px; border-color:transparent; background:transparent; }
         QCheckBox::indicator { width:9px; height:9px; border-radius:2px; border:1px solid %4; }
         QCheckBox::indicator:checked { background:%5; border-color:%5; }
@@ -30,7 +32,7 @@ inline QString controls(bool dark) {
         QComboBox:focus, QToolButton:focus, QCheckBox:focus, QLineEdit:focus { border-color:%5; }
         QToolButton:pressed { background:%6; }
         QToolButton:disabled, QComboBox:disabled { color:%4; border-color:transparent; background:transparent; }
-        QToolButton#openFiles { color:%8; background:%5; border-color:%5; font-weight:600; }
+        QToolButton#openFiles { color:%8; background:%5; border-color:%5; padding:0 7px; font-weight:600; }
         QToolButton#openFiles:hover, QToolButton#openFiles:focus { color:%5; background:%6; }
         QToolButton#closeAll { color:%9; }
         QToolButton#closeAll:hover { border-color:%9; }
