@@ -1,6 +1,8 @@
 #include "overview_grid.h"
 #include "thumbnail_queue.h"
 #include "project_identity.h"
+#include "theme.h"
+#include <QPainterPath>
 #include <QHash>
 #include <QContextMenuEvent>
 #include <QJsonArray>
@@ -10,8 +12,6 @@
 #include <QPaintEvent>
 #include <QScrollBar>
 #include <QScopedValueRollback>
-#include <QStyle>
-#include <QStyleOptionButton>
 #include <QToolTip>
 #include <QToolButton>
 #include <QTimer>
@@ -21,6 +21,13 @@
 namespace { constexpr int Gap=12,TileWidth=172,TileHeight=146,HeadingInset=3,HeadingIconSize=20,HeadingActionGap=8; }
 OverviewGrid::OverviewGrid(preview::PreviewCache* store,const QString& jobDirectory,QWidget* parent,bool choose):QAbstractScrollArea(parent),cache(store),selectionOnly(choose),queue(choose?nullptr:new ThumbnailQueue(store,jobDirectory,this)) {
     setObjectName("overviewGrid"); setFrameShape(QFrame::NoFrame);
+    verticalScrollBar()->setStyleSheet(R"(
+        QScrollBar:vertical { width:10px; background:transparent; margin:4px 1px; }
+        QScrollBar::handle:vertical { background:palette(mid); min-height:28px; border-radius:4px; }
+        QScrollBar::handle:vertical:hover { background:palette(link); }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }
+    )");
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setFocusPolicy(Qt::StrongFocus); setAccessibleName("All open previews");
     viewport()->setAttribute(Qt::WA_OpaquePaintEvent); viewport()->setMouseTracking(true);
@@ -275,6 +282,15 @@ void OverviewGrid::syncHeadingButtons() {
             });
             buttons.close=new QToolButton(viewport());
             buttons.close->setObjectName("overviewCloseGroupButton");
+            const auto actions=QStringLiteral(R"(
+                QToolButton { color:#f5f7fa; background:#212830; border:1px solid #48505a;
+                              border-radius:9px; padding:0 9px; }
+                QToolButton#overviewCloseGroupButton { padding:0; }
+                QToolButton:hover, QToolButton:focus { color:#10191c; background:#62e7d5; }
+                QToolButton#overviewCloseGroupButton:hover { background:#ffaaa5; color:#301614; }
+            )");
+            button->setStyleSheet(actions);
+            buttons.close->setStyleSheet(actions);
             buttons.close->setAutoRaise(true);
             buttons.close->setText("×");
             buttons.close->setFocusPolicy(Qt::StrongFocus);
@@ -326,7 +342,16 @@ void OverviewGrid::syncProtectedThumbnails() {
 }
 void OverviewGrid::paintEvent(QPaintEvent* event) {
     QPainter p(viewport()); p.setRenderHint(QPainter::Antialiasing);
-    const auto pal=palette(); p.fillRect(viewport()->rect(),pal.brush(QPalette::Base));
+    const auto pal=QApplication::palette();
+    const bool dark=pal.color(QPalette::Window).lightness()<128;
+    const auto accent=Theme::mint(dark);
+    const auto text=dark?QColor("#f5f7fa"):QColor("#15242b");
+    const auto muted=dark?QColor("#bdcad4"):QColor("#485b66");
+    QLinearGradient backdrop(0,0,viewport()->width(),viewport()->height());
+    backdrop.setColorAt(0,dark?"#192d32":"#daeeef");
+    backdrop.setColorAt(.55,dark?"#10151d":"#edf2f7");
+    backdrop.setColorAt(1,dark?"#1c2030":"#e0e5f1");
+    p.fillRect(viewport()->rect(),backdrop);
     if (items.isEmpty()) {
         QString message="No open previews\nOpen or drop assets to build your overview.";
         if (selectionOnly || searching()) message="No matching previews";
@@ -341,17 +366,32 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
         projectIcon(heading.id).paint(&p,QRect(r.left(),r.top()+HeadingInset,HeadingIconSize,HeadingIconSize));
         const auto* button=headingButtons.value(heading.id).gallery;
         const int reserve=!compact && button?r.right()-button->x()+1+HeadingActionGap:0;
-        p.setPen(pal.color(QPalette::Text)); p.drawText(r.adjusted(27,0,-reserve,0),Qt::AlignVCenter,p.fontMetrics().elidedText(heading.label,Qt::ElideRight,std::max(0,r.width()-30-reserve)));
-        p.setPen(pal.color(QPalette::Mid)); p.drawLine(r.bottomLeft(),r.bottomRight());
+        p.save();
+        auto headingFont=p.font();
+        headingFont.setWeight(QFont::DemiBold);
+        if(!compact && !heading.nested && headingFont.pointSizeF()>0)headingFont.setPointSizeF(headingFont.pointSizeF()+1.5);
+        p.setFont(headingFont);
+        p.setPen(text); p.drawText(r.adjusted(27,0,-reserve,0),Qt::AlignVCenter,p.fontMetrics().elidedText(heading.label,Qt::ElideRight,std::max(0,r.width()-30-reserve)));
+        p.restore();
     }
     bool missingVisible=false;
     for (int i=0;i<items.size();++i) {
         const auto r=tile(i); if (!event->region().intersects(paintArea(i))) continue;
         const auto& item=items[i]; const bool active=item.id==current;
-        p.setBrush(pal.brush(QPalette::AlternateBase));
-        p.setPen(QPen(active?pal.color(QPalette::Highlight):pal.color(QPalette::Mid),active?2:1));
-        p.drawRoundedRect(r.adjusted(1,1,-1,-1),5,5);
+        const QRectF frame=QRectF(r).adjusted(1,1,-1,-1);
+        QLinearGradient glass(frame.topLeft(),frame.bottomLeft());
+        glass.setColorAt(0,dark?QColor(255,255,255,28):QColor(255,255,255,235));
+        glass.setColorAt(1,dark?QColor(255,255,255,12):QColor(255,255,255,145));
+        const auto edge=dark?QColor(224,243,255,55):QColor(55,84,108,58);
+        p.setBrush(glass);
+        p.setPen(QPen(active || hover==i?accent:edge,active?2:1));
+        p.drawRoundedRect(frame,14,14);
         const auto imageArea=r.adjusted(6,6,-6,-40);
+        QPainterPath well;
+        well.addRoundedRect(imageArea,10,10);
+        p.save();
+        p.setClipPath(well,Qt::IntersectClip);
+        p.fillPath(well,dark?QColor(4,8,14,135):QColor(125,155,165,28));
         const auto key=keys.value(item.id);
         const auto image=cache->peekThumbnail(key);
         if (!image.isNull()) {
@@ -369,44 +409,50 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
                 p.drawArc(spinnerRect(i),-int(elapsed%960)*360*16/960,250*16);
             }
         }
-        auto font=p.font(); font.setBold(false); p.setFont(font); p.setPen(pal.color(QPalette::Text));
+        p.restore();
+        auto font=p.font(); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(text);
         auto title=r.adjusted(9,r.height()-36,-9,-17);
         if (!selectionOnly && !item.viewed) {
             const QPoint center(title.right()-5,title.center().y());
             p.save();
             p.setPen(Qt::NoPen);
-            p.setBrush(pal.brush(QPalette::Link));
+            p.setBrush(accent);
             p.drawPolygon(QPolygon{center+QPoint(0,-5),center+QPoint(5,0),center+QPoint(0,5),center+QPoint(-5,0)});
             p.restore();
             title.adjust(0,0,-16,0);
         }
         p.drawText(title,Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.label,Qt::ElideMiddle,title.width()));
-        p.setPen(pal.color(QPalette::PlaceholderText)); font.setPointSizeF(std::max(8.0,font.pointSizeF()-1)); p.setFont(font);
-        p.drawText(r.adjusted(9,r.height()-19,-9,-3),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.bundleSize?QString("%1 previews · Open gallery").arg(item.bundleSize):item.projectLabel+" · "+item.kind.toUpper(),Qt::ElideRight,r.width()-18));
+        p.setPen(muted); font.setWeight(QFont::Normal); font.setPointSizeF(std::max(8.0,font.pointSizeF()-1)); p.setFont(font);
+        p.drawText(r.adjusted(9,r.height()-19,-9,-3),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.bundleSize?QString("%1 previews").arg(item.bundleSize):(compact?item.kind.toUpper():item.projectLabel+" · "+item.kind.toUpper()),Qt::ElideRight,r.width()-18));
         p.setFont(viewport()->font());
-        if (i==hover) { p.setBrush(pal.color(QPalette::Highlight).lighter(120)); p.setOpacity(.08); p.setPen(Qt::NoPen); p.drawRoundedRect(r.adjusted(2,2,-2,-2),4,4); p.setOpacity(1); }
         if(item.bundleSize) {
             p.save();
-            const QRect badge(r.left()+7,r.top()+7,30,26);
-            p.setPen(Qt::NoPen); p.setBrush(pal.brush(QPalette::Highlight));
-            p.drawRoundedRect(badge,5,5);
-            p.setPen(QPen(pal.color(QPalette::HighlightedText),1.6)); p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(badge.adjusted(7,10,-7,-5),2,2);
-            p.drawLine(badge.left()+9,badge.top()+6,badge.right()-9,badge.top()+6);
+            const QRect badge(r.left()+10,r.top()+10,26,22);
+            p.setPen(QColor(220,242,250,70)); p.setBrush(QColor(13,23,29,220));
+            p.drawRoundedRect(badge,8,8);
+            p.setPen(QPen(Theme::mint(true),1.4,Qt::SolidLine,Qt::RoundCap)); p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(badge.adjusted(6,8,-6,-4),2,2);
+            p.drawLine(badge.left()+8,badge.top()+5,badge.right()-8,badge.top()+5);
+            const auto tip=r.bottomRight()-QPoint(11,11);
+            p.setPen(QPen(accent,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            p.drawPolyline(QPolygon{tip-QPoint(4,4),tip,tip+QPoint(-4,4)});
             p.restore();
             continue;
         }
         if(selectionOnly)continue;
         const auto box=checkbox(i);
-        p.fillRect(box,pal.brush(QPalette::Window));
-        QStyleOptionButton option; option.initFrom(this); option.rect=box.adjusted(5,5,-5,-5);
-        // These are painted cells, not one shared checkbox widget. Keep hover
-        // and style animation state local to the cell under the pointer.
-        option.state&=~(QStyle::State_MouseOver|QStyle::State_HasFocus|QStyle::State_Sunken);
-        if(hover==i && box.contains(hoverPosition))option.state|=QStyle::State_MouseOver;
-        option.styleObject=nullptr;
-        option.state|=checked.contains(item.id)?QStyle::State_On:QStyle::State_Off;
-        style()->drawPrimitive(QStyle::PE_IndicatorCheckBox,&option,&p,nullptr);
+        const bool marked=checked.contains(item.id);
+        const bool pointing=hover==i && box.contains(hoverPosition);
+        p.save();
+        p.setBrush(marked?Theme::mint(true):QColor(13,23,29,200));
+        p.setPen(QPen(pointing || marked?Theme::mint(true):QColor("#b7c8d3"),1.4));
+        p.drawRoundedRect(box.adjusted(5,5,-5,-5),5,5);
+        if(marked) {
+            const QPoint center=box.center();
+            p.setPen(QPen(QColor("#10191c"),2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            p.drawPolyline(QPolygon{center-QPoint(4,0),center+QPoint(-1,3),center+QPoint(5,-3)});
+        }
+        p.restore();
     }
     if(missingVisible && !recoveryScheduled) {
         recoveryScheduled=true;
@@ -436,6 +482,15 @@ void OverviewGrid::syncDemand() {
         pruneKeys();return;
     }
     const bool enabled=window()->isVisible() && !window()->isMinimized();
+    // Reparenting clears the viewport keys. Active Gallery images already have
+    // a cached thumbnail and are deliberately excluded from queue callbacks.
+    if(compact && isVisible() && keyFor) {
+        for(const auto& id:visibleIds())if(active.contains(id) && !keys.contains(id)) {
+            keys.insert(id,keyFor(id));
+            syncProtectedThumbnails();
+            updateTile(id);
+        }
+    }
     auto excluded=active;
     if(selectionOpen)for(const auto& id:selectionIds)excluded.remove(id);
     queue->demand(selectionOpen?selectionIds:inlineModels+(isVisible()?visibleIds():QStringList{}),selectionOpen?QStringList{}:nearby,excluded,

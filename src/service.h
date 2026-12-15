@@ -18,6 +18,7 @@
 #include <optional>
 #include <utility>
 
+class QBoxLayout;
 class QMenu;
 class QAction;
 class QShortcut;
@@ -195,6 +196,8 @@ private:
     QSplitter* gallerySplitter=nullptr;
     QWidget* galleryBody=nullptr;
     QVBoxLayout* galleryLayout=nullptr;
+    void styleChrome();
+    QBoxLayout* filterRow=nullptr;
     QWidget* projectTools=nullptr;
     QComboBox* projectFilter=nullptr;
     QComboBox* projectDensity=nullptr;

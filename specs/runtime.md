@@ -363,8 +363,10 @@ Theme responses and `list` expose `theme` and `effective_theme` (`dark` or `ligh
 The theme survives Close all, empty registries and service restarts. It is
 independent of per-preview backgrounds and remembered display defaults.
 
-Dark and Light use application palette roles with the existing native Qt widget
-style, including selection, tooltips, placeholders and disabled foregrounds.
+Dark and Light use application palette roles for selection, tooltips, placeholders
+and disabled foregrounds. The window updates its scoped toolbar, filters, search
+and explorer styling on palette changes. See [Presentation](presentation.md).
+The glass finish is painted inside the window and requires no compositor blur.
 Auto clears application palette overrides so Qt uses the current platform colors
 and continues following system changes. Qt's separate tooltip palette is synced
 on a theme choice and before showing a forced-theme tooltip, without polling.

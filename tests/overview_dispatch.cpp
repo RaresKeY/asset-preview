@@ -1,4 +1,5 @@
 #include "overview_grid.h"
+#include "theme.h"
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -30,6 +31,13 @@ static void bundleNavigation() {
     require(state["groups"].toArray().size()==1,"Sibling cards must share a heading");
     const auto cover=state["tiles"].toArray().first().toObject();
     require(cover["label"]=="Ships" && cover["bundle_size"]==2 && !cover["viewed"].toBool(),"Bad cover metadata");
+    for(const auto& mode:{QString("dark"),QString("light"),QString("dark")}) {
+        Theme::apply(mode);
+        const auto corner=grid.viewport()->grab().toImage().pixelColor(1,1);
+        require((corner.lightness()<128)==(mode=="dark"),"Overview retained the previous palette");
+        require(grid.selectedId()=="a" && grid.itemCount()==2,"Theme change reset the gallery");
+    }
+    Theme::apply("auto");
     QString gallery;
     grid.galleryRequested=[&](const QString& id) { gallery=id; };
     QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);

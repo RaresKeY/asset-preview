@@ -4,6 +4,13 @@ Source ownership: `src/preview_presentation.h`, card/menu routes in
 `src/service.cpp` and each native view. Add a row when introducing a kind or a
 distinct content mode. This is the inventory of visible information and controls.
 
+The window uses Granite Dictation’s charcoal surfaces, thin outlines and mint
+focus color with a light counterpart. Rounded toolbar and filter controls retain
+their native actions, accessible names and keyboard routes. The search field
+shares the filter row at widths of 900 px and above and stacks below it in
+narrow windows. Preview overlays remain dark on both themes so their text
+does not depend on the displayed asset.
+
 The window owns the selected-preview picker, navigation, layout, Reference,
 Agent, Open and Close actions. Card actions offer options, remove and selection.
 Its leftmost toolbar button toggles the fully collapsible category/file explorer;

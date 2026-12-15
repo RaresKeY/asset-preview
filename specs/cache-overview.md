@@ -192,6 +192,13 @@ in single view through atomic `zoom`. Arrows/Home/End and scrolling navigate;
 failed saves preserve selection/layout. Palette styling, elided labels and full
 path tooltips follow the application.
 
+Overview and Gallery paint translucent rounded cards on an opaque gradient.
+The content well clips thumbnail corners and the selection ring stays outside
+the image. Bundle covers carry a stack mark, member count and chevron.
+A Gallery reparent clears viewport keys. Visible active members recover their
+existing thumbnail keys during demand updates because they bypass the queue.
+The dispatch check switches palettes on the same grid and checks retention.
+
 The Overview search field takes focus on entry. It filters within the active
 project as you type. Every whitespace-separated word must occur in the label,
 preview ID, path, type, or project/group names and IDs. Matching ignores case
