@@ -343,7 +343,8 @@ class GalleryIntegration(unittest.TestCase):
         harness.eventually(lambda: self.row("first")["revisions"] > before)
         self.rpc({"method": "select", "id": "second"})
         self.loaded("second")
-        self.assertTrue(marker.exists())
+        # A cached image can publish before the selected generator exits.
+        harness.eventually(marker.exists)
         self.assertEqual(self.state()["active"], 1)
         self.assertFalse(self.row("first")["active"])
         self.rpc({"method": "hide"})
