@@ -82,6 +82,62 @@ int main(int argc,char** argv) {
         for(int i=0;i<1500;++i) { rewriteA+=QString("old %1\n").arg(i); rewriteB+=QString("new %1\n").arg(i); }
         const auto rewrite=FilePreview::compare(rewriteA,rewriteB);
         check(materialize(rewrite,true)==rewriteA && materialize(rewrite,false)==rewriteB,"bounded large rewrite");
+        {
+            // Shared-prefix trimming and line interning must preserve exact Myers
+            // edit-script tie-breaking (trimming a shared suffix would alter it).
+            const auto tieSmall=FilePreview::compare("a\nx\nb\nx\n","a\ny\nx\n");
+            check(tieSmall.rows.size()==5 && tieSmall.rows[0].kind==' ' && tieSmall.rows[1].kind=='+' && tieSmall.rows[1].text=="y"
+                && tieSmall.rows[2].kind==' ' && tieSmall.rows[2].text=="x" && tieSmall.rows[3].kind=='-' && tieSmall.rows[3].text=="b"
+                && tieSmall.rows[4].kind=='-' && tieSmall.rows[4].text=="x","Myers preserves exact tie-breaking with shared suffix");
+            QString tieA="head\n",tieB="head\n";
+            for(int i=0;i<10;++i) { tieA+=QString("u%1\n").arg(i); tieB+=QString("v%1\n").arg(i); }
+            tieA+="x\nb\nx\n"; tieB+="y\nx\n";
+            const auto tieInterned=FilePreview::compare(tieA,tieB);
+            check(materialize(tieInterned,true)==tieA && materialize(tieInterned,false)==tieB && tieInterned.added==11 && tieInterned.removed==12,"interned Myers preserves exact minimal counts");
+            const auto n=tieInterned.rows.size();
+            check(n>=4 && tieInterned.rows[n-4].kind=='+' && tieInterned.rows[n-4].text=="y"
+                && tieInterned.rows[n-3].kind==' ' && tieInterned.rows[n-3].text=="x"
+                && tieInterned.rows[n-2].kind=='-' && tieInterned.rows[n-2].text=="b"
+                && tieInterned.rows[n-1].kind=='-' && tieInterned.rows[n-1].text=="x","interned Myers preserves suffix tie-breaking");
+            // CRLF normalization strips only one CR immediately before LF.
+            const auto crlfEqual=FilePreview::compare("a\r\nb\r\n","a\nb\n");
+            check(crlfEqual.added==0 && crlfEqual.removed==0 && crlfEqual.rows.size()==2,"CRLF and LF lines compare equal");
+            const auto crKeep=FilePreview::compare("a\rb\r\r\nc\r","a\rb\r\nc\r");
+            check(crKeep.added==1 && crKeep.removed==1 && crKeep.rows.size()==3 && crKeep.rows[0].text=="a\rb\r"
+                && crKeep.rows[1].text=="a\rb" && crKeep.rows[2].kind==' ' && crKeep.rows[2].text=="c\r","standalone CR and extra CR before CRLF remain literal");
+            const auto crlfBlank=FilePreview::compare("\r\n","\n");
+            check(crlfBlank.added==0 && crlfBlank.removed==0 && crlfBlank.rows.size()==1 && crlfBlank.rows[0].text.isEmpty(),"blank CRLF line matches LF");
+            const auto sameNoNl=FilePreview::compare("a\nb\n","a\nb");
+            check(sameNoNl.added==0 && sameNoNl.removed==0 && sameNoNl.rows.size()==3 && sameNoNl.rows[2].kind=='@',"identical lines with final-newline removal");
+            // Direct-to-interned handoff (d around 15) and exact 1200-edit boundary.
+            for(int edits:{7,8,9,10}) {
+                QString handoffA="p\n",handoffB="p\n";
+                for(int i=0;i<edits;++i) { handoffA+=QString("a%1\n").arg(i); handoffB+=QString("b%1\n").arg(i); }
+                handoffA+="s\n"; handoffB+="s\n";
+                const auto h=FilePreview::compare(handoffA,handoffB);
+                check(h.added==edits && h.removed==edits && materialize(h,true)==handoffA && materialize(h,false)==handoffB,"direct/interned Myers handoff parity");
+            }
+            auto makeSplit=[](int leftCount,int rightCount) {
+                QString a="prefix\n",b="prefix\n";
+                for(int i=0;i<leftCount;++i) { a+=QString("lold%1\n").arg(i); b+=QString("lnew%1\n").arg(i); }
+                a+="shared_mid\n"; b+="shared_mid\n";
+                for(int i=0;i<rightCount;++i) { a+=QString("rold%1\n").arg(i); b+=QString("rnew%1\n").arg(i); }
+                a+="suffix\n"; b+="suffix\n";
+                return std::pair{a,b};
+            };
+            const auto [atLimitA,atLimitB]=makeSplit(300,300);
+            const auto atLimit=FilePreview::compare(atLimitA,atLimitB);
+            check(atLimit.added==600 && atLimit.removed==600 && materialize(atLimit,true)==atLimitA && materialize(atLimit,false)==atLimitB,"exact 1200-edit bound still uses Myers and keeps middle match");
+            const auto [overLimitA,overLimitB]=makeSplit(300,301);
+            const auto overLimit=FilePreview::compare(overLimitA,overLimitB);
+            check(overLimit.added==602 && overLimit.removed==602 && materialize(overLimit,true)==overLimitA && materialize(overLimit,false)==overLimitB,"edits beyond 1200 fall back to prefix/suffix coarse replacement");
+            QString baseSeq="head\ntail\n",longSeq="head\n";
+            for(int i=0;i<1300;++i) longSeq+=QString("ins%1\n").arg(i);
+            longSeq+="tail\n";
+            const auto longInsert=FilePreview::compare(baseSeq,longSeq),longDelete=FilePreview::compare(longSeq,baseSeq);
+            check(longInsert.added==1300 && longInsert.removed==0 && materialize(longInsert,true)==baseSeq && materialize(longInsert,false)==longSeq,"length-delta fallback keeps prefix/suffix on large inserts");
+            check(longDelete.added==0 && longDelete.removed==1300 && materialize(longDelete,true)==longSeq && materialize(longDelete,false)==baseSeq,"length-delta fallback keeps prefix/suffix on large deletes");
+        }
         const QString patch="diff --git a/ui/theme.css b/ui/theme.css\n--- a/ui/theme.css\n+++ b/ui/theme.css\n@@ -724,3 +724,3 @@\n .pane-title {\n-    font-size: 10px;\n+    font-size: 11px;\n }\ndiff --git a/specs/readme.md b/specs/readme.md\n--- a/specs/readme.md\n+++ b/specs/readme.md\n@@ -1 +1,2 @@\n-Old title\n+# File previews\n+Markdown, code and live diffs.\n";
         const auto parsed=FilePreview::parsePatch(patch);
         check(parsed.size()==2 && parsed[0].rows[1].before==724 && parsed[0].added==1 && parsed[1].added==2,"multi-file patch with hunk offsets");

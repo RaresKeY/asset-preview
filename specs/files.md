@@ -135,8 +135,15 @@ patch payloads. Combined merge diffs are available as Source only, including
 mixed ordinary/combined patches so unsupported merge edits are never omitted.
 Comparing two
 files computes a bounded Myers line diff; edits beyond 1200 insertions/deletions
+(including pairs whose trimmed length difference already exceeds 1200)
 use an exact-content coarse replacement between shared prefix/suffix lines.
-CRLF is normalized for comparison; final-newline changes are shown explicitly.
+Comparison slices lines as views over the input buffers, normalizes CRLF by
+stripping only a single CR immediately preceding LF (leaving standalone CR
+literal), trims only the shared prefix before Myers so equal-cost edit-script
+tie-breaking remains exact, stores a compact parity-packed triangular trace of
+prior diagonals, and interns unique remaining lines into exact integer IDs
+beyond tiny edit distances (`d > 15`) to avoid repeated string scans while
+preserving identical rows. Final-newline changes are shown explicitly.
 
 Inline is the default comparison mode. Inline and Side by side show original
 line numbers, addition/deletion counts, semantic row colors and changed-substring
@@ -223,7 +230,8 @@ no document renderer in this implementation.
 
 ## Verification
 
-`tools/test.sh files` checks deterministic diff reconstruction, patch parsing,
+`tools/test.sh files` checks deterministic diff reconstruction, exact Myers
+tie-breaking/CRLF/1200-edit-bound/length-delta parity, patch parsing,
 embedded-image clipboard MIME/PNG bytes, exact alpha and decoded dimensions,
 inline/table image selection and context menus, ordinary/mixed text copying,
 content/resource bounds, native controls/search, collapsed context, navigation, reading position,

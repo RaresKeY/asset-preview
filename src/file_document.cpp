@@ -1,11 +1,14 @@
 #include "file_document.h"
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringDecoder>
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
+#include <vector>
 
 namespace FilePreview {
 namespace {
@@ -13,6 +16,20 @@ QStringList lines(QString text) {
     text.replace("\r\n","\n");
     auto result=text.split('\n');
     if (text.endsWith('\n') || text.isEmpty()) result.removeLast();
+    return result;
+}
+QVector<QStringView> lineViews(const QString& text) {
+    QVector<QStringView> result;
+    if (text.isEmpty()) return result;
+    const QStringView view(text);
+    qsizetype start=0;
+    while (start<view.size()) {
+        const qsizetype nl=view.indexOf(u'\n',start);
+        if (nl<0) { result.append(view.sliced(start)); break; }
+        const qsizetype end=(nl>start && view[nl-1]==u'\r')?nl-1:nl;
+        result.append(view.sliced(start,end-start));
+        start=nl+1;
+    }
     return result;
 }
 QString patchPath(QString path) {
@@ -121,48 +138,92 @@ QVector<Change> parsePatch(const QString& text) {
     return files;
 }
 Change compare(const QString& before,const QString& after) {
-    const auto a=lines(before),b=lines(after);
-    const int n=a.size(),m=b.size();
+    const auto a=lineViews(before),b=lineViews(after);
+    const int n=int(a.size()),m=int(b.size());
     Change result;
-    // Myers keeps ordinary small edits precise. Bound the trace so a completely
-    // rewritten file cannot monopolize the GUI or allocate a quadratic matrix.
-    const int limit=std::min(n+m,1200),offset=limit+1;
-    QVector<int> frontier(2*limit+3,0);
-    QVector<QVector<int>> trace;
-    bool found=false;
-    for (int d=0;d<=limit;++d) {
-        trace.append(frontier);
-        for (int k=-d;k<=d;k+=2) {
-            int x=(k==-d || (k!=d && frontier[offset+k-1]<frontier[offset+k+1])) ? frontier[offset+k+1] : frontier[offset+k-1]+1;
-            int y=x-k;
-            while (x<n && y<m && a[x]==b[y]) { ++x; ++y; }
-            frontier[offset+k]=x;
-            if (x>=n && y>=m) { found=true; break; }
-        }
-        if (found) break;
-    }
-    if (found) {
-        int x=n,y=m;
-        for (int d=trace.size()-1;d>=0;--d) {
-            const auto& previous=trace[d]; const int k=x-y;
-            const int pk=(k==-d || (k!=d && previous[offset+k-1]<previous[offset+k+1]))?k+1:k-1;
-            const int px=previous[offset+pk],py=px-pk;
-            while (x>px && y>py) { result.rows.append({' ',a[x-1],x,y}); --x; --y; }
-            if (!d) break;
-            if (x==px) { result.rows.append({'+',b[y-1],0,y}); --y; ++result.added; }
-            else { result.rows.append({'-',a[x-1],x,0}); --x; ++result.removed; }
-        }
-        std::reverse(result.rows.begin(),result.rows.end());
+    const bool newlineDiff=before.endsWith('\n')!=after.endsWith('\n');
+    int prefix=0;
+    while (prefix<n && prefix<m && a[prefix]==b[prefix]) ++prefix;
+    const int na=n-prefix,nb=m-prefix;
+    if (na==0 && nb==0) {
+        result.rows.reserve(prefix+(newlineDiff?1:0));
+        for (int i=0;i<prefix;++i) result.rows.append({' ',a[i].toString(),i+1,i+1});
     } else {
-        int prefix=0,suffix=0;
-        while (prefix<n && prefix<m && a[prefix]==b[prefix]) ++prefix;
-        while (suffix<n-prefix && suffix<m-prefix && a[n-1-suffix]==b[m-1-suffix]) ++suffix;
-        for (int i=0;i<prefix;++i) result.rows.append({' ',a[i],i+1,i+1});
-        for (int i=prefix;i<n-suffix;++i) { result.rows.append({'-',a[i],i+1,0}); ++result.removed; }
-        for (int i=prefix;i<m-suffix;++i) { result.rows.append({'+',b[i],0,i+1}); ++result.added; }
-        for (int i=0;i<suffix;++i) result.rows.append({' ',a[n-suffix+i],n-suffix+i+1,m-suffix+i+1});
+        // Myers keeps ordinary small edits precise. Bound the trace so a completely
+        // rewritten file cannot monopolize the GUI or allocate a quadratic matrix.
+        // Only a shared prefix is trimmed before Myers; trimming a shared suffix
+        // can change tie-breaking between equal-cost minimal edit scripts.
+        const int limit=std::min(na+nb,1200);
+        // Step d>=1 only reads the d diagonals produced at step d-1, packed
+        // contiguously at base d*(d-1)/2 instead of copying a full frontier array.
+        std::vector<int> trace;
+        int foundD=-1;
+        if (na>0 && nb>0 && std::abs(na-nb)<=limit) {
+            trace.push_back(0);
+            auto runStep=[&](int d,auto&& equal) {
+                const int prevBase=d*(d-1)/2,currBase=prevBase+d;
+                trace.resize(currBase+d+1);
+                const int* prev=trace.data()+prevBase;
+                int* curr=trace.data()+currBase;
+                for (int i=0;i<=d;++i) {
+                    const int k=-d+2*i;
+                    int x=(i==0 || (i!=d && prev[i-1]<prev[i]))?prev[i]:prev[i-1]+1;
+                    int y=x-k;
+                    while (x<na && y<nb && equal(x,y)) { ++x; ++y; }
+                    curr[i]=x;
+                    if (x>=na && y>=nb) return true;
+                }
+                return false;
+            };
+            const int directLimit=std::min(limit,15);
+            for (int d=1;d<=directLimit;++d) {
+                if (runStep(d,[&](int x,int y) { return a[prefix+x]==b[prefix+y]; })) { foundD=d; break; }
+            }
+            if (foundD<0 && limit>directLimit) {
+                // Beyond tiny edits, intern unique lines once so Myers snake
+                // comparisons stay exact integer equality checks.
+                QHash<QStringView,int> ids;
+                ids.reserve(std::max(na,nb)+std::min(na,nb)/4);
+                std::vector<int> aid(na),bid(nb);
+                int nextId=1;
+                auto intern=[&](QStringView line) {
+                    int& id=ids[line];
+                    if (!id) id=nextId++;
+                    return id;
+                };
+                for (int i=0;i<na;++i) aid[i]=intern(a[prefix+i]);
+                for (int i=0;i<nb;++i) bid[i]=intern(b[prefix+i]);
+                for (int d=directLimit+1;d<=limit;++d) {
+                    if (runStep(d,[&](int x,int y) { return aid[x]==bid[y]; })) { foundD=d; break; }
+                }
+            }
+        }
+        if (foundD>=0) {
+            result.rows.reserve((n+m+foundD)/2+(newlineDiff?1:0));
+            int x=na,y=nb;
+            for (int d=foundD;d>=1;--d) {
+                const int* prev=trace.data()+d*(d-1)/2;
+                const int k=x-y,i=(k+d)/2;
+                const bool down=(i==0 || (i!=d && prev[i-1]<prev[i]));
+                const int px=down?prev[i]:prev[i-1];
+                const int py=px-(down?k+1:k-1);
+                while (x>px && y>py) { result.rows.append({' ',a[prefix+x-1].toString(),prefix+x,prefix+y}); --x; --y; }
+                if (x==px) { result.rows.append({'+',b[prefix+y-1].toString(),0,prefix+y}); --y; ++result.added; }
+                else { result.rows.append({'-',a[prefix+x-1].toString(),prefix+x,0}); --x; ++result.removed; }
+            }
+            for (int i=prefix;i>0;--i) result.rows.append({' ',a[i-1].toString(),i,i});
+            std::reverse(result.rows.begin(),result.rows.end());
+        } else {
+            int suffix=0;
+            while (suffix<na && suffix<nb && a[n-1-suffix]==b[m-1-suffix]) ++suffix;
+            result.rows.reserve(n+m-prefix-suffix+(newlineDiff?1:0));
+            for (int i=0;i<prefix;++i) result.rows.append({' ',a[i].toString(),i+1,i+1});
+            for (int i=prefix;i<n-suffix;++i) { result.rows.append({'-',a[i].toString(),i+1,0}); ++result.removed; }
+            for (int i=prefix;i<m-suffix;++i) { result.rows.append({'+',b[i].toString(),0,i+1}); ++result.added; }
+            for (int i=0;i<suffix;++i) result.rows.append({' ',a[n-suffix+i].toString(),n-suffix+i+1,m-suffix+i+1});
+        }
     }
-    if (before.endsWith('\n')!=after.endsWith('\n')) {
+    if (newlineDiff) {
         result.rows.append({'@',after.endsWith('\n')?"Final newline added":"Final newline removed",0,0});
     }
     return result;
