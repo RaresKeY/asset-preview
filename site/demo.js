@@ -11,7 +11,7 @@ const stage = byId('stage');
 const inbox = byId('inbox');
 const bell = byId('bell');
 const pending = new Set();
-let current = '', selected = '', turn = 0, audio;
+let current = '', selected = '', turn = 0;
 function picture(key) {
   return `<img src="art/${key}.webp" alt="${labels[key]} in the Arctic">`;
 }
@@ -73,22 +73,6 @@ function step(n) {
   const keys = groups[current];
   if(keys) gallery(current, keys[(keys.indexOf(selected)+n+keys.length)%keys.length]);
 }
-async function chime() {
-  if (!byId('sound').checked || !window.AudioContext) return;
-  audio ??= new AudioContext();
-  await audio.resume();
-  for (const [hz, delay] of [[660,0],[990,0.09]]) {
-    const t = audio.currentTime + delay;
-    const oscillator = audio.createOscillator(), gain = audio.createGain();
-    oscillator.frequency.value = hz;
-    gain.gain.setValueAtTime(0,t);
-    gain.gain.linearRampToValueAtTime(0.055,t+0.009);
-    gain.gain.exponentialRampToValueAtTime(0.0001,t+0.34);
-    oscillator.connect(gain).connect(audio.destination);
-    oscillator.start(t);
-    oscillator.stop(t+0.35);
-  }
-}
 byId('send').onclick = () => {
   const names = Object.keys(groups);
   const group = names[turn++ % names.length];
@@ -104,7 +88,6 @@ byId('send').onclick = () => {
   updateInbox();
   toggleInbox(true);
   byId('status').textContent = `Agent sent ${revision ? 'a revision' : 'a render'} · ${group} / ${labels[key]}`;
-  chime().catch(() => { byId('sound').checked = false; });
 };
 byId('home').onclick = home;
 byId('reset').onclick = () => { turn=0; for (const keys of Object.values(groups)) keys.length=2; pending.clear(); updateInbox(); home(); };

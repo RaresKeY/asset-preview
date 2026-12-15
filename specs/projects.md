@@ -3,6 +3,8 @@
 Source ownership: `src/service.*`, `src/project_grid.*`, `src/project_identity.h`,
 `src/overview_grid.*`, `bin/asset-preview`, Fish completion and the project skill.
 
+The interactive demo in `site/` shows simulated deliveries and revisions in the inbox and status line silently.
+
 ## Project, group/gallery and preview hierarchy
 
 Projects are the wider category. A project can contain separate named groups or
