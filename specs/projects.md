@@ -166,6 +166,16 @@ hide the scroll content and prevent the next video from initializing. Only
 deleting the pane reparents a surviving service-owned card before pane teardown.
 Attaching a card clears the pane's loading placeholder state.
 
+`ProjectGrid` avoids redundant full-grid relayout and viewport notifications:
+`reflow` skips pane geometry, layout activation and title re-elision when project
+order, density, viewport size, font/style and visible polish state are unchanged,
+re-eliding only renamed panes and updating chooser/placeholder widgets only when
+their state diverges (preserving focus and failed-save rollback). `attach` skips
+layout reactivation for an already-attached visible card. Scrolling and resizing
+notify `viewportChanged` only when the visible preview ID list changes or the grid
+re-enters visibility after being hidden; loading indicators still track visibility
+and scroll intersections directly.
+
 Hovered-pane navigation maps the pointer through the stable top-level widget
 and widget-tree offsets. It does not use a native scroll child's global origin:
 that origin can become zero after embedding GL, incorrectly accepting a pointer
@@ -229,8 +239,10 @@ video and model switches, project/edge boundaries, atomic promotion/selection an
 Evidence lives in `evidence/projects/`. CLI tests cover inferred/explicit
 identity and flags; Workshop tests cover batch current selection and generator
 argv. Existing overview and functional lanes guard legacy callers/lifecycle.
-`tools/test.sh project-grid` exercises card retirement, replacement, pane deletion
-and placeholder state independently. `project-grid-gpu` also checks pointer
+`tools/test.sh project-grid` exercises card retirement, replacement, pane deletion,
+placeholder state, steady-state relayout/focus stability, single-pane renames,
+chooser rollback and visibility-gated scroll/resize/hide-show notifications
+independently. `project-grid-gpu` also checks pointer
 mapping before and after native viewport creation in the private headless display.
 
 ## Gallery

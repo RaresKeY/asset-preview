@@ -3,10 +3,12 @@
 #include "project_identity.h"
 #include <QComboBox>
 #include <QCursor>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QJsonObject>
 #include <QLabel>
 #include <QScrollBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -27,7 +29,12 @@ ProjectGrid::ProjectGrid(QWidget* parent):QScrollArea(parent),content(new QWidge
         "QScrollArea:hover QScrollBar::handle:vertical, QScrollBar:focus::handle:vertical, QScrollBar::handle:vertical:hover {background:#73777a;}"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}"
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}");
-    connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { schedule(); });
+    connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] {
+        if (!isVisible()) return;
+        if (hasNotifiedVisible && visibleIds()==notifiedVisible) return;
+        syncLoading();
+        schedule();
+    });
 }
 void ProjectGrid::detach(Slot& slot) {
     const auto card=slot.card;
@@ -37,9 +44,18 @@ void ProjectGrid::detach(Slot& slot) {
 }
 void ProjectGrid::setProjects(const QJsonArray& items,int requested) {
     QStringList next;
-    for (const auto& value:items) next.append(value.toObject()["id"].toString());
+    next.reserve(items.size());
+    QSet<QString> nextSet;
+    nextSet.reserve(items.size());
+    for (const auto& value:items) {
+        const auto id=value.toObject()["id"].toString();
+        next.append(id);
+        nextSet.insert(id);
+    }
+    bool structureChanged=(order!=next) || (density!=requested);
     for (auto it=panesById.begin();it!=panesById.end();) {
-        if (next.contains(it.key())) { ++it; continue; }
+        if (nextSet.contains(it.key())) { ++it; continue; }
+        structureChanged=true;
         const auto card=it->card;
         detach(it.value());
         // Only move a retired card when its pane is actually being deleted.
@@ -48,10 +64,14 @@ void ProjectGrid::setProjects(const QJsonArray& items,int requested) {
         if (card) card->setParent(parentWidget());
         delete it->pane; it=panesById.erase(it);
     }
-    order=next; density=requested;
+    order=std::move(next); density=requested;
+    bool anyLabelDirty=false;
     for (const auto& value:items) {
         const auto item=value.toObject(); const auto id=item["id"].toString();
-        if (!panesById.contains(id)) {
+        auto it=panesById.find(id);
+        const bool created=(it==panesById.end());
+        if (created) {
+            structureChanged=true;
             Slot slot; slot.pane=new QFrame(content); slot.pane->setObjectName("projectPane");
             slot.body=new QVBoxLayout(slot.pane); slot.body->setContentsMargins(1,1,1,1); slot.body->setSpacing(0);
             auto* bar=new QWidget(slot.pane); auto* line=new QHBoxLayout(bar); line->setContentsMargins(5,2,5,2); line->setSpacing(5);
@@ -63,65 +83,146 @@ void ProjectGrid::setProjects(const QJsonArray& items,int requested) {
             line->addWidget(slot.mark); line->addWidget(slot.label,1); line->addWidget(slot.choices,1);
             slot.body->addWidget(bar);
             slot.empty=new LoadingLabel(slot.pane); slot.empty->setText("Waiting for a preview"); slot.empty->setAlignment(Qt::AlignCenter); slot.empty->setWordWrap(true);
-            slot.body->addWidget(slot.empty,1); panesById.insert(id,slot);
+            slot.body->addWidget(slot.empty,1); it=panesById.insert(id,slot);
             connect(slot.choices,&QComboBox::activated,this,[this,id](int index) {
-                const auto current=panesById[id].choices->itemData(index).toString();
+                const auto found=panesById.constFind(id);
+                if (found==panesById.cend()) return;
+                const auto current=found->choices->itemData(index).toString();
                 // A current change may destroy the sender's surrounding preview.
                 QTimer::singleShot(0,this,[this,id,current] { if(chosen) chosen(id,current); });
             });
         }
-        auto& slot=panesById[id]; const auto current=item["current"].toString();
-        if (slot.current!=current) detach(slot);
-        slot.current=current; slot.label->setProperty("fullLabel",item["label"].toString()); slot.label->setText(item["label"].toString()); slot.label->setToolTip(item["label"].toString()+"\n"+id);
-        slot.choices->setAccessibleName("Current preview for "+item["label"].toString());
+        auto& slot=it.value(); const auto current=item["current"].toString();
+        const bool currentChanged=(slot.current!=current);
+        if (currentChanged) { detach(slot); slot.current=current; }
+        const auto fullLabel=item["label"].toString();
+        if (created || slot.labelText!=fullLabel) {
+            slot.labelText=fullLabel;
+            slot.label->setProperty("fullLabel",fullLabel);
+            slot.label->setToolTip(fullLabel+"\n"+id);
+            slot.choices->setAccessibleName("Current preview for "+fullLabel);
+            slot.labelDirty=true;
+            anyLabelDirty=true;
+        }
         const QSignalBlocker blocker(slot.choices);
         const auto members=item["entries"].toArray();
-        bool changed=slot.choices->count()!=members.size();
-        if(!changed)for(int at=0;at<members.size();++at) {
-            const auto member=members[at].toObject();
-            if(slot.choices->itemData(at)!=member["id"] || slot.choices->itemText(at)!=member["label"].toString()) { changed=true; break; }
-        }
-        if(changed) {
-            slot.choices->clear();
-            for (const auto& asset:members) {
-                const auto e=asset.toObject(); slot.choices->addItem(e["label"].toString(),e["id"].toString());
+        bool choicesChanged=slot.choicesEntries.size()!=members.size();
+        if (!choicesChanged) {
+            for (int at=0;at<members.size();++at) {
+                const auto member=members[at].toObject();
+                if (slot.choicesEntries[at].first!=member["id"].toString() ||
+                    slot.choicesEntries[at].second!=member["label"].toString()) {
+                    choicesChanged=true;
+                    break;
+                }
             }
         }
-        slot.choices->setCurrentIndex(slot.choices->findData(current)); slot.choices->setEnabled(!id.isEmpty() && slot.choices->count()>0);
-        slot.choices->setToolTip(id.isEmpty()?"Open individual ungrouped previews in Overview":slot.choices->currentText());
-        slot.empty->setText(slot.current.isEmpty()?"Waiting for a preview":"Loading preview");
-        slot.empty->setVisible(!slot.card); slot.pane->show();
+        if (choicesChanged) {
+            slot.choicesEntries.clear();
+            slot.choicesEntries.reserve(members.size());
+            slot.choices->clear();
+            for (const auto& asset:members) {
+                const auto e=asset.toObject();
+                const auto memberId=e["id"].toString();
+                const auto memberLabel=e["label"].toString();
+                slot.choicesEntries.append({memberId,memberLabel});
+                slot.choices->addItem(memberLabel,memberId);
+            }
+        }
+        const int currentIdx=slot.choices->currentIndex();
+        const bool indexMatches=(currentIdx>=0)
+            ? (currentIdx<slot.choicesEntries.size() && slot.choicesEntries[currentIdx].first==current)
+            : (slot.choicesEntries.isEmpty() || current.isEmpty());
+        if (created || choicesChanged || currentChanged || !indexMatches) {
+            const int targetIndex=slot.choices->findData(current);
+            if (currentIdx!=targetIndex) slot.choices->setCurrentIndex(targetIndex);
+            const bool enabled=!id.isEmpty() && slot.choices->count()>0;
+            if (slot.choices->isEnabled()!=enabled) slot.choices->setEnabled(enabled);
+            const QString tip=id.isEmpty()
+                ? QStringLiteral("Open individual ungrouped previews in Overview")
+                : slot.choices->currentText();
+            if (slot.choices->toolTip()!=tip) slot.choices->setToolTip(tip);
+        }
+        const QString emptyText=slot.current.isEmpty()
+            ? QStringLiteral("Waiting for a preview")
+            : QStringLiteral("Loading preview");
+        if (slot.empty->text()!=emptyText) slot.empty->setText(emptyText);
+        const bool showEmpty=!slot.card;
+        if (slot.empty->isHidden()==showEmpty) slot.empty->setVisible(showEmpty);
+        if (slot.pane->isHidden()) slot.pane->show();
     }
+    if (structureChanged) layoutDirty=true;
     reflow();
+    if (anyLabelDirty) {
+        for (auto& slot:panesById) if (slot.labelDirty) updateLabel(slot);
+    }
+    syncLoading();
+    if (isVisible()) {
+        notifiedVisible=visibleIds();
+        hasNotifiedVisible=true;
+    }
+}
+void ProjectGrid::updateLabel(Slot& slot,bool force) {
+    const int available=slot.label->width();
+    if (!force && !slot.labelDirty && slot.elidedWidth==available) return;
+    const QString elided=slot.label->fontMetrics().elidedText(slot.labelText,Qt::ElideRight,available);
+    slot.elidedWidth=available;
+    slot.labelDirty=false;
+    if (slot.label->text()!=elided) slot.label->setText(elided);
+}
+void ProjectGrid::syncLoading() {
+    if (!isVisible()) {
+        for (auto& slot:panesById) static_cast<LoadingLabel*>(slot.empty)->setLoading(false);
+        return;
+    }
+    const QRect visible(content->mapFrom(viewport(),QPoint()),viewport()->size());
+    for (auto& slot:panesById)
+        static_cast<LoadingLabel*>(slot.empty)->setLoading(!slot.current.isEmpty() && !slot.card && slot.pane->geometry().intersects(visible));
 }
 void ProjectGrid::reflow() {
-    const int count=order.size(), width=std::max(1,viewport()->width()),height=std::max(1,viewport()->height());
+    const int count=order.size(), width=std::max(1,viewport()->width()), height=std::max(1,viewport()->height());
+    const bool visible=isVisible();
+    // Skip full grid geometry/layout work when order, density, viewport size
+    // and visible polish state are unchanged since the last reflow.
+    if (!layoutDirty && layoutWidth==width && layoutHeight==height && layoutDensity==density && (!visible || layoutVisible)) return;
+    const bool becameVisible=visible && !layoutVisible;
     const int requested=density?density:std::max(1,int(std::ceil(std::sqrt(count))));
     columns=std::clamp(requested,1,std::max(1,width/220));
     rows=std::max(1,(count+columns-1)/columns);
     const int visibleRows=density?density:rows;
     const int cellHeight=std::max(170,(height-2*(visibleRows-1))/std::max(1,visibleRows));
-    content->resize(width,std::max(height,rows*(cellHeight+2)-2));
-    emptyState->setGeometry(content->rect()); emptyState->setVisible(count==0);
+    const QSize contentSize(width,std::max(height,rows*(cellHeight+2)-2));
+    if (content->size()!=contentSize) content->resize(contentSize);
+    const QRect emptyRect=content->rect();
+    if (emptyState->geometry()!=emptyRect) emptyState->setGeometry(emptyRect);
+    const bool showEmpty=(count==0);
+    if (emptyState->isHidden()==showEmpty) emptyState->setVisible(showEmpty);
     for (int i=0;i<count;++i) {
-        const int left=(i%columns)*width/columns,right=(i%columns+1)*width/columns;
-        panesById[order[i]].pane->setGeometry(left,(i/columns)*(cellHeight+2),right-left-2,cellHeight);
+        const int left=(i%columns)*width/columns, right=(i%columns+1)*width/columns;
+        const QRect target(left,(i/columns)*(cellHeight+2),right-left-2,cellHeight);
         auto& slot=panesById[order[i]];
-        slot.body->activate();
-        if (auto* header=slot.label->parentWidget()->layout()) header->activate();
-        slot.label->setText(slot.label->fontMetrics().elidedText(slot.label->property("fullLabel").toString(),Qt::ElideRight,slot.label->width()));
+        const bool geometryChanged=slot.pane->geometry()!=target;
+        if (geometryChanged) slot.pane->setGeometry(target);
+        if (geometryChanged || slot.layoutDirty || becameVisible) {
+            slot.body->activate();
+            if (auto* header=slot.label->parentWidget()->layout()) header->activate();
+            slot.layoutDirty=false;
+        }
+        updateLabel(slot,becameVisible);
     }
-    const QRect visible(content->mapFrom(viewport(),QPoint()),viewport()->size());
-    for(auto& slot:panesById)
-        static_cast<LoadingLabel*>(slot.empty)->setLoading(isVisible() && !slot.current.isEmpty() && !slot.card && slot.pane->geometry().intersects(visible));
+    layoutWidth=width;
+    layoutHeight=height;
+    layoutDensity=density;
+    layoutVisible=visible;
+    layoutDirty=false;
 }
 QStringList ProjectGrid::visibleIds() const {
     QStringList ids;
     if (!isVisible()) return ids;
     const QRect visible(QPoint(0,verticalScrollBar()->value()),viewport()->size());
     for (const auto& id:order) {
-        const auto& slot=panesById[id];
-        if (!slot.current.isEmpty() && slot.pane->geometry().intersects(visible)) ids.append(slot.current);
+        const auto it=panesById.constFind(id);
+        if (it!=panesById.cend() && !it->current.isEmpty() && it->pane->geometry().intersects(visible)) ids.append(it->current);
     }
     return ids;
 }
@@ -136,35 +237,79 @@ QString ProjectGrid::adjacentHovered(int delta) const {
     if (!viewport()->rect().contains(position)) return {};
     const auto point=windowPosition-content->mapTo(top,QPoint());
     for (const auto& id:order) {
-        const auto& slot=panesById[id];
-        if (id.isEmpty() || !slot.pane->geometry().contains(point)) continue;
-        const int index=slot.choices->currentIndex(),target=index+delta;
-        if (index<0 || target<0 || target>=slot.choices->count()) return {};
-        return slot.choices->itemData(target).toString();
+        const auto it=panesById.constFind(id);
+        if (id.isEmpty() || it==panesById.cend() || !it->pane->geometry().contains(point)) continue;
+        const int index=it->choices->currentIndex(), target=index+delta;
+        if (index<0 || target<0 || target>=it->choices->count()) return {};
+        return it->choices->itemData(target).toString();
     }
     return {};
 }
 void ProjectGrid::attach(const QString& id,QWidget* card) {
     for (auto& slot:panesById) if (slot.current==id) {
-        if (slot.card!=card || card->parentWidget()!=slot.pane) { detach(slot); slot.card=card; slot.body->addWidget(card,1); }
+        bool layoutChanged=false;
+        if (slot.card!=card || card->parentWidget()!=slot.pane) {
+            detach(slot);
+            slot.card=card;
+            slot.body->addWidget(card,1);
+            layoutChanged=true;
+        }
         static_cast<LoadingLabel*>(slot.empty)->setLoading(false);
-        slot.empty->hide(); card->show(); slot.body->activate(); return;
+        if (!slot.empty->isHidden()) { slot.empty->hide(); layoutChanged=true; }
+        if (card->isHidden()) { card->show(); layoutChanged=true; }
+        if (layoutChanged) slot.body->activate();
+        return;
     }
 }
 QWidget* ProjectGrid::cardParent(const QString& id) const {
-    for(const auto& slot:panesById)if(slot.current==id)return slot.pane;
+    for (const auto& slot:panesById) if (slot.current==id) return slot.pane;
     return nullptr;
 }
 void ProjectGrid::schedule() {
     if (pending) return;
-    pending=true; QTimer::singleShot(0,this,[this] { pending=false; if (isVisible() && viewportChanged) viewportChanged(); });
+    pending=true;
+    QTimer::singleShot(0,this,[this] {
+        pending=false;
+        if (!isVisible()) return;
+        const auto visible=visibleIds();
+        if (hasNotifiedVisible && visible==notifiedVisible) return;
+        notifiedVisible=visible;
+        hasNotifiedVisible=true;
+        if (viewportChanged) viewportChanged();
+    });
 }
-void ProjectGrid::resizeEvent(QResizeEvent* e) { QScrollArea::resizeEvent(e); reflow(); schedule(); }
-void ProjectGrid::showEvent(QShowEvent* e) { QScrollArea::showEvent(e); reflow(); schedule(); }
+void ProjectGrid::resizeEvent(QResizeEvent* e) {
+    QScrollArea::resizeEvent(e);
+    reflow();
+    syncLoading();
+    if (isVisible() && (!hasNotifiedVisible || visibleIds()!=notifiedVisible)) schedule();
+}
+void ProjectGrid::showEvent(QShowEvent* e) {
+    QScrollArea::showEvent(e);
+    reflow();
+    syncLoading();
+    if (!hasNotifiedVisible || visibleIds()!=notifiedVisible) schedule();
+}
+void ProjectGrid::hideEvent(QHideEvent* e) {
+    QScrollArea::hideEvent(e);
+    hasNotifiedVisible=false;
+    notifiedVisible.clear();
+    syncLoading();
+}
+void ProjectGrid::changeEvent(QEvent* e) {
+    QScrollArea::changeEvent(e);
+    if (e->type()==QEvent::FontChange || e->type()==QEvent::StyleChange) {
+        layoutDirty=true;
+        for (auto& slot:panesById) { slot.labelDirty=true; slot.layoutDirty=true; slot.elidedWidth=-1; }
+        reflow();
+    }
+}
 QJsonObject ProjectGrid::describe(QWidget* window) const {
     QJsonArray panes;
     for (const auto& id:order) {
-        const auto& slot=panesById[id]; const auto p=slot.pane->mapTo(window,QPoint());
+        const auto it=panesById.constFind(id);
+        if (it==panesById.cend()) continue;
+        const auto& slot=it.value(); const auto p=slot.pane->mapTo(window,QPoint());
         const auto c=slot.choices->mapTo(window,QPoint());
         panes.append(QJsonObject{{"project",id},{"current",slot.current},{"x",p.x()},{"y",p.y()},
             {"loading",slot.empty->property("loading").toBool()},

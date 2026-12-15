@@ -1,9 +1,11 @@
 #pragma once
-#include <QScrollArea>
+#include <QHash>
 #include <QJsonArray>
-#include <QMap>
 #include <QPointer>
+#include <QScrollArea>
+#include <QVector>
 #include <functional>
+#include <utility>
 class QComboBox;
 class QLabel;
 class QVBoxLayout;
@@ -24,6 +26,8 @@ public:
 protected:
     void resizeEvent(QResizeEvent*) override;
     void showEvent(QShowEvent*) override;
+    void hideEvent(QHideEvent*) override;
+    void changeEvent(QEvent*) override;
 private:
     struct Slot {
         QWidget* pane=nullptr;
@@ -34,14 +38,26 @@ private:
         QVBoxLayout* body=nullptr;
         QPointer<QWidget> card;
         QString current;
+        QString labelText;
+        QVector<std::pair<QString,QString>> choicesEntries;
+        int elidedWidth=-1;
+        bool labelDirty=true;
+        bool layoutDirty=true;
     };
     void reflow();
+    void updateLabel(Slot&,bool force=false);
+    void syncLoading();
     void schedule();
     void detach(Slot&);
     QWidget* content;
     QLabel* emptyState;
-    QMap<QString,Slot> panesById;
+    QHash<QString,Slot> panesById;
     QStringList order;
+    QStringList notifiedVisible;
     int density=0,columns=1,rows=1;
+    int layoutWidth=-1,layoutHeight=-1,layoutDensity=-1;
+    bool layoutDirty=true;
+    bool layoutVisible=false;
+    bool hasNotifiedVisible=false;
     bool pending=false;
 };
