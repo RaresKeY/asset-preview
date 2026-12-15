@@ -61,6 +61,7 @@ Run `asset-preview` afterward. Project generators execute on the host.
 | --- | --- | --- |
 | Ubuntu 24.04+ / Debian 13+ | `sudo apt install ./asset-preview_0.2.0_amd64.deb` | `sudo apt remove asset-preview` |
 | Fedora 42+ | `sudo dnf install ./asset-preview-0.2.0-1.x86_64.rpm` | `sudo dnf remove asset-preview` |
+| Slackware x86_64 with glibc 2.39+ (experimental) | `installpkg asset-preview-0.2.0-x86_64-1.txz` as root | `removepkg asset-preview` as root |
 | Arch Linux | `sudo pacman -U ./asset-preview-0.2.0-1-x86_64.pkg.tar.zst` | `sudo pacman -R asset-preview` |
 
 Packages are unsigned local download packages, verified through release

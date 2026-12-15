@@ -1,0 +1,11 @@
+asset-preview: asset-preview (desktop viewer for AI agent workflows)
+asset-preview:
+asset-preview: Keep one window open while agents send images, models, materials,
+asset-preview: audio, video, code and diffs into named project galleries.
+asset-preview:
+asset-preview: Requires glibc 2.39 or newer, X11 or XWayland, OpenGL, EGL,
+asset-preview: Vulkan loader, fontconfig and TrueType fonts.
+asset-preview:
+asset-preview: Includes private Qt and media libraries under /opt/asset-preview.
+asset-preview: https://github.com/RaresKeY/asset-preview
+asset-preview:

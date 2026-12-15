@@ -14,6 +14,7 @@ Keep Asset Preview open while your agent sends work. [Try the interactive demo](
   - AppImage: `asset-preview-0.2.0-linux-x86_64.AppImage`
   - Portable: `asset-preview-0.2.0-linux-x86_64.tar.gz` and `.run`
   - Native packages: `.deb` (Ubuntu 24.04+/Debian 13+), `.rpm` (Fedora 42+), `.pkg.tar.zst` (Arch) + `PKGBUILD`
+  - Experimental Slackware package, `asset-preview-0.2.0-x86_64-1.txz` (glibc 2.39+)
   - Flatpak: `asset-preview-0.2.0-linux-x86_64.flatpak` + host CLI bridge archive
   - Container: `ghcr.io/rareskey/asset-preview:0.2.0` (`latest` matches it)
   - ([Linux instructions](https://github.com/RaresKeY/asset-preview/blob/main/docs/install-linux.md))

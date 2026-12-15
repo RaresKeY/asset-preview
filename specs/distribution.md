@@ -129,3 +129,8 @@ the Windows x86_64 portable ZIP (`packaging/bundle-windows.py`, statically linke
 SHA256-pinned Python 3.12 embeddable runtime, MSYS2 UCRT64 DLL closure, `qt.conf`,
 and bundled MSYS2 license notices), merges all outputs into one unified `SHA256SUMS`,
 and publishes the GitHub Release.
+
+The experimental Slackware x86_64 TXZ uses the same native payload under
+`/opt/asset-preview` as DEB and RPM, with root ownership, a CLI wrapper and
+`install/slack-desc`. The packaging job verifies both executable modes and the
+package description. It requires glibc 2.39+ and the same host graphics stack.

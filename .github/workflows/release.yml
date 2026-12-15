@@ -86,7 +86,7 @@ jobs:
         if: ${{ !inputs.staged }}
         run: |
           docker build -f packaging/Packaging.Containerfile -t asset-preview-packaging .
-          docker run --rm -v "$PWD:/project" -w /project asset-preview-packaging python3 packaging/extra-formats.py release --formats appimage deb rpm
+          docker run --rm -v "$PWD:/project" -w /project asset-preview-packaging python3 packaging/extra-formats.py release --formats appimage deb rpm slackware
           docker run --rm -v "$PWD:/project" -w /project archlinux:base-devel bash packaging/build-arch.sh /project/release
           sudo apt-get update
           sudo apt-get install -y flatpak librsvg2-common

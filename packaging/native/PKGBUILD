@@ -1,4 +1,4 @@
-# Binary repackaging for private downloads: download the matching portable
+# Binary repackaging from GitHub Releases: download the matching portable
 # archive and SHA256SUMS with gh first, then run makepkg in this directory.
 pkgname=asset-preview
 pkgver=0.2.0

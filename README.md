@@ -15,7 +15,7 @@ Choose a build from the [latest stable release](https://github.com/RaresKeY/asse
 | Platform | Recommended download | Other options |
 | --- | --- | --- |
 | [Windows x64](docs/install-windows.md) | Portable ZIP, including Python | Launch `AssetPreview.exe` or use `asset-preview.exe` from a terminal |
-| [Linux x64](docs/install-linux.md) | AppImage for glibc 2.39+ | Portable archive, self-extracting installer, Debian, RPM and Arch packages |
+| [Linux x64](docs/install-linux.md) | AppImage for glibc 2.39+ | Portable archive, self-extracting installer, Debian, RPM, Arch and experimental Slackware packages |
 | [Other Linux distributions](docs/install-linux.md#flatpak) | Flatpak with Freedesktop 25.08 | Download the Flatpak client archive for host CLI integration |
 
 macOS CI exercises portable Qt components. Desktop downloads are available for Windows and Linux.

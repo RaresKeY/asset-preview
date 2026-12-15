@@ -6,7 +6,7 @@ from pathlib import Path
 APP_ID='io.github.RaresKeY.AssetPreview'
 ROOT=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('release',type=Path)
-parser.add_argument('--formats',nargs='+',choices=['appimage','deb','rpm','flatpak'],default=['appimage','deb','rpm','flatpak'])
+parser.add_argument('--formats',nargs='+',choices=['appimage','deb','rpm','slackware','flatpak'],default=['appimage','deb','rpm','slackware','flatpak'])
 args=parser.parse_args();release=args.release.resolve();version=(ROOT/'VERSION').read_text().strip()
 archive=release/f'asset-preview-{version}-linux-x86_64.tar.gz'
 def run(*command):subprocess.run([str(c) for c in command],check=True)
@@ -91,6 +91,22 @@ Description: Live asset previews for AI agent workflows
         (top/'asset-preview.spec').write_text(spec)
         run('rpmbuild','-bb','--define',f'_topdir {top}',top/'asset-preview.spec')
         for p in (top/'RPMS').rglob('*.rpm'):shutil.copy2(p,release/p.name)
+    if 'slackware' in args.formats:
+        package=release/f'asset-preview-{version}-x86_64-1.txz'
+        install=payload/'install'
+        install.mkdir()
+        shutil.copyfile(ROOT/'packaging/native/slack-desc',install/'slack-desc')
+        def root_owned(info):
+            info.uid=info.gid=0
+            info.uname=info.gname='root'
+            return info
+        with tarfile.open(package,'w:xz',preset=1) as output:
+            for directory in ('opt','usr','install'):
+                output.add(payload/directory,arcname=directory,filter=root_owned)
+        with tarfile.open(package) as check:
+            assert check.getmember('usr/bin/asset-preview').mode & 0o111
+            assert check.getmember('opt/asset-preview/asset-preview').mode & 0o111
+            assert check.extractfile('install/slack-desc').read()==(install/'slack-desc').read_bytes()
     if 'flatpak' in args.formats:
         manifest=json.loads((ROOT/'packaging/flatpak'/f'{APP_ID}.json').read_text())
         build=work/'flatpak-build';repo=work/'flatpak-repo'
