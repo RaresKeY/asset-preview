@@ -40,7 +40,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
-#include <QStylePainter>
+#include "preview_combo.h"
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QFile>
@@ -259,25 +259,6 @@ QJsonObject inspectionConfig(const Entry& entry) {
     return config;
 }
 
-class PreviewComboBox final : public QComboBox {
-public:
-    using QComboBox::QComboBox;
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QStyleOptionComboBox option;
-        initStyleOption(&option);
-        QStylePainter p(this);
-        p.drawComplexControl(QStyle::CC_ComboBox,option);
-        const int space=width()-34-(option.currentIcon.isNull()?0:option.iconSize.width()+4);
-        option.currentText=fontMetrics().elidedText(option.currentText,Qt::ElideMiddle,std::max(0,space-4));
-        p.drawControl(QStyle::CE_ComboBoxLabel,option);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(palette().color(QPalette::ButtonText),1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-        const QPoint middle(width()-14,height()/2+2);
-        p.drawPolyline(QPolygon{middle-QPoint(4,4),middle,middle+QPoint(4,-4)});
-    }
-};
-
 class PreviewCheckBox final : public QCheckBox {
 public:
     using QCheckBox::QCheckBox;
@@ -287,7 +268,7 @@ protected:
         // Card overlays stay dark even when the application uses a light theme.
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const QRectF box((width()-16)/2.0,(height()-16)/2.0,16,16);
-        painter.setBrush(QColor(underMouse()?"#394453":"#171c22"));
+        painter.setBrush(QColor(underMouse()?"#262628":"#171c22"));
         painter.setPen(QPen(QColor(hasFocus()?"#62e7d5":"#87939f"),1));
         painter.drawRect(box);
         if (isChecked()) {
@@ -307,12 +288,12 @@ public:
         // Small native overlays share the container's stacking context with the
         // embedded OpenGL window. A full-window overlay would intercept orbiting.
         setNativeOverlay(header,native);
-        const QString style="QFrame#viewOverlay {background:#15191f;border:1px solid #48505a;border-radius:4px;}"
+        const QString style="QFrame#viewOverlay {background:#101011;border:1px solid #343436;border-radius:4px;}"
             "QFrame#viewOverlay QLabel {color:#e8edf3;background:transparent;border:none;}"
             "QToolButton {color:#e8edf3;background:transparent;border:1px solid transparent;border-radius:4px;padding:2px;}"
-            "QToolButton:hover {background:#394453;} QToolButton:pressed {background:#485566;}"
+            "QToolButton:hover {background:#262628;} QToolButton:pressed {background:#343436;}"
             "QToolButton:focus {border-color:#62e7d5;}"
-            "QToolButton:checked {background:#183837;border-color:#62e7d5;}";
+            "QToolButton:checked {background:#1b2926;border-color:#62e7d5;}";
         header->setStyleSheet(style);
         auto* row=new QHBoxLayout(header); row->setContentsMargins(7,1,7,1); row->setSpacing(0);
         name=new QLabel(title,header); name->setTextFormat(Qt::PlainText); name->setToolTip(title+"\n"+path);
@@ -335,7 +316,7 @@ public:
         buttons->addWidget(selectBox);
         footer=new LoadingLabel(this); footer->setTextFormat(Qt::PlainText); setNativeOverlay(footer,native);
         footer->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        footer->setStyleSheet("color:#e8edf3;background:#15191f;border:1px solid #48505a;border-radius:4px;padding:2px 5px;");
+        footer->setStyleSheet("color:#e8edf3;background:#101011;border:1px solid #343436;border-radius:4px;padding:2px 5px;");
         triangles=new QLabel(this); triangles->setTextFormat(Qt::PlainText); setNativeOverlay(triangles,native);
         triangles->setStyleSheet(footer->styleSheet()); triangles->setAccessibleName("Triangle count"); triangles->hide();
         if(kind=="model" || kind=="material") for(const auto& text:{"Perspective","Front","Right","Top"}) {
@@ -3414,7 +3395,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     previous->setToolTip("Previous preview / page (Left)"); next->setToolTip("Next preview / page (Right)");
     selection=new PreviewComboBox; selection->setObjectName("previewSelection"); selection->setAccessibleName("Selected preview"); selection->setMinimumHeight(25); selection->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
     selection->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); selection->setMinimumContentsLength(30); selection->setMinimumWidth(62); selection->setMaximumWidth(320);
-    density=new PreviewComboBox; density->addItems({"Single","2×2","3×3","4×4","Overview","Projects","Gallery"}); density->setMinimumHeight(25);
+    density=new PreviewComboBox; density->setObjectName("layoutPicker"); density->addItems({"Single","2×2","3×3","4×4","Overview","Projects","Gallery"}); density->setMinimumHeight(25);
     density->setMinimumWidth(density->fontMetrics().horizontalAdvance("Overview")+42);
     density->setToolTip("Single / live grid / all open previews as lightweight thumbnails (Ctrl+0)");
     inspectionMode=new PreviewComboBox; inspectionMode->setObjectName("inspectionMode");

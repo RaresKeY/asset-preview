@@ -428,10 +428,10 @@ void OverviewGrid::syncHeadingButtons(const QHash<QString,int>* preservedSlots) 
         auto* closeButton=new QToolButton(viewport());
         closeButton->setObjectName("overviewCloseGroupButton");
         const auto actions=QStringLiteral(R"(
-            QToolButton { color:#f5f7fa; background:#212830; border:1px solid #48505a;
+            QToolButton { color:palette(window-text); background:transparent; border:1px solid transparent;
                           border-radius:4px; padding:0 5px; }
             QToolButton#overviewCloseGroupButton { padding:0; }
-            QToolButton:hover, QToolButton:focus { color:#10191c; background:#62e7d5; }
+            QToolButton:hover, QToolButton:focus { color:palette(window-text); background:palette(midlight); border-color:palette(mid); }
             QToolButton#overviewCloseGroupButton:hover { background:#ffaaa5; color:#301614; }
         )");
         button->setStyleSheet(actions);
@@ -515,18 +515,10 @@ void OverviewGrid::syncProtectedThumbnails() {
 void OverviewGrid::paintEvent(QPaintEvent* event) {
     QPainter p(viewport()); p.setRenderHint(QPainter::Antialiasing);
     const auto pal=QApplication::palette();
-    const bool dark=pal.color(QPalette::Window).lightness()<128;
     const auto accent=pal.color(QPalette::Highlight);
     const auto text=pal.color(QPalette::WindowText);
     const auto muted=pal.color(QPalette::PlaceholderText);
     p.fillRect(viewport()->rect(),pal.color(QPalette::Base));
-    QLinearGradient sheen(0,0,viewport()->width(),viewport()->height());
-    auto tint=Theme::mint(dark);
-    tint.setAlpha(dark?15:10);
-    sheen.setColorAt(0,tint);
-    tint.setAlpha(0);
-    sheen.setColorAt(.65,tint);
-    p.fillRect(viewport()->rect(),sheen);
     if (items.isEmpty()) {
         QString message="No open previews\nOpen or drop assets to build your overview.";
         if (selectionOnly || searching()) message="No matching previews";
@@ -568,34 +560,38 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
                 cached.second=(topLevel?topHeadingFm:nestedHeadingFm).elidedText(heading.label,Qt::ElideRight,availWidth);
             }
             p.drawText(r.adjusted(27,0,-reserve,0),Qt::AlignVCenter,cached.second);
+            if(topLevel) {
+                const int start=r.x()+38+topHeadingFm.horizontalAdvance(cached.second);
+                const int end=r.right()-reserve-6;
+                if(end>start) {
+                    p.setPen(pal.color(QPalette::Mid));
+                    p.drawLine(start,r.center().y(),end,r.center().y());
+                }
+            }
         }
     }
 
     const auto [firstT,endT]=visibleTileRange(dirtyBounds,2);
     bool missingVisible=false;
     if(firstT<endT) {
-        QLinearGradient glass(0,0,0,1);
-        glass.setCoordinateMode(QGradient::ObjectMode);
-        glass.setColorAt(0,dark?QColor(255,255,255,21):QColor(255,255,255,235));
-        glass.setColorAt(1,dark?QColor(255,255,255,9):QColor(255,255,255,145));
-        const QBrush glassBrush(glass);
-        const auto edge=dark?QColor(224,243,255,40):QColor(55,84,108,58);
-        const auto wellColor=dark?QColor(4,8,14,135):QColor(125,155,165,28);
+        const QBrush glassBrush(pal.color(QPalette::AlternateBase));
+        const auto edge=pal.color(QPalette::Mid);
+        const auto wellColor=pal.color(QPalette::Base);
         const auto placeholderColor=pal.color(QPalette::PlaceholderText);
         const auto highlightColor=pal.color(QPalette::Highlight);
         const auto mintTrue=Theme::mint(true);
-        const QColor checkboxIdleBg(13,23,29,200);
+        const QColor checkboxIdleBg(10,10,11,200);
         const QColor checkboxIdleBorder("#b7c8d3");
         const QColor checkMarkColor("#10191c");
         const QColor bundleBadgePen(220,242,250,70);
-        const QColor bundleBadgeBg(13,23,29,220);
+        const QColor bundleBadgeBg(10,10,11,220);
 
         const QPen activePen(accent,2);
         const QPen hoverPen(accent,1);
         const QPen edgePen(edge,1);
         const QPen spinnerPen(highlightColor,2,Qt::SolidLine,Qt::RoundCap);
-        const QPen bundleIconPen(mintTrue,1.4,Qt::SolidLine,Qt::RoundCap);
-        const QPen bundleChevronPen(accent,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
+        const QPen bundleIconPen(QColor("#dedee0"),1.4,Qt::SolidLine,Qt::RoundCap);
+        const QPen bundleChevronPen(muted,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
         const QPen checkboxActivePen(mintTrue,1.4);
         const QPen checkboxIdlePen(checkboxIdleBorder,1.4);
         const QPen checkMarkPen(checkMarkColor,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);

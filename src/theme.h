@@ -27,7 +27,7 @@ inline QString controls(bool dark) {
         QCheckBox { spacing:4px; padding:0 4px; border-color:transparent; background:transparent; }
         QCheckBox::indicator { width:9px; height:9px; border-radius:2px; border:1px solid %4; }
         QCheckBox::indicator:checked { background:%5; border-color:%5; }
-        QCheckBox:checked, QToolButton:checked { background:%6; color:%5; }
+        QToolButton:checked { background:%6; color:%5; }
         QComboBox:hover, QToolButton:hover, QCheckBox:hover, QLineEdit:hover { border-color:%4; background:%7; }
         QComboBox:focus, QToolButton:focus, QCheckBox:focus, QLineEdit:focus { border-color:%5; }
         QToolButton:pressed { background:%6; }
@@ -38,11 +38,16 @@ inline QString controls(bool dark) {
         QToolButton#closeAll:hover { border-color:%9; }
         QComboBox::drop-down { width:20px; border:none; }
         QComboBox::down-arrow { width:0; height:0; }
-        QComboBox { padding-right:3px; }
+        QComboBox { combobox-popup:0; padding-right:3px; background:transparent; border-color:transparent; }
+        QComboBox:on { background:%7; border-color:%3; }
+        QComboBox QAbstractItemView {
+            color:palette(text); background:palette(alternate-base);
+            border:1px solid palette(mid); padding:3px 0;
+        }
         QLineEdit { padding:0 7px; }
         QLabel#previewCount { color:%5; font-weight:600; }
     )").arg("palette(button)","palette(button-text)","palette(mid)",
-            "palette(placeholder-text)","palette(highlight)",dark?"#203538":"#daefed",
+            "palette(placeholder-text)","palette(highlight)",dark?"#1b2926":"#daefed",
             "palette(midlight)","palette(highlighted-text)",dark?"#ffafa9":"#a33732");
 }
 
@@ -57,34 +62,34 @@ inline void apply(const QString& mode) {
     }
     const bool dark=mode=="dark";
     const QColor foreground(dark ? "#f5f7fa" : "#15191f");
-    const QColor muted(dark ? "#a3b0bf" : "#596675");
-    palette.setColor(QPalette::Window, QColor(dark ? "#15191f" : "#f5f7fa"));
+    const QColor muted(dark ? "#97979b" : "#596675");
+    palette.setColor(QPalette::Window, QColor(dark ? "#09090a" : "#f5f7fa"));
     palette.setColor(QPalette::WindowText, foreground);
-    palette.setColor(QPalette::Base, QColor(dark ? "#10141a" : "#ffffff"));
-    palette.setColor(QPalette::AlternateBase, QColor(dark ? "#212830" : "#f2f6f8"));
+    palette.setColor(QPalette::Base, QColor(dark ? "#09090a" : "#ffffff"));
+    palette.setColor(QPalette::AlternateBase, QColor(dark ? "#131314" : "#f2f6f8"));
     palette.setColor(QPalette::Text, foreground);
-    palette.setColor(QPalette::Button, QColor(dark ? "#252c35" : "#f5f7fa"));
+    palette.setColor(QPalette::Button, QColor(dark ? "#141415" : "#f5f7fa"));
     palette.setColor(QPalette::ButtonText, foreground);
     palette.setColor(QPalette::BrightText, QColor(dark ? "#ffffff" : "#a51c30"));
-    palette.setColor(QPalette::Light, QColor(dark ? "#596372" : "#ffffff"));
-    palette.setColor(QPalette::Midlight, QColor(dark ? "#343e49" : "#e2e5e7"));
-    palette.setColor(QPalette::Mid, QColor(dark ? "#48505a" : "#a4acb2"));
-    palette.setColor(QPalette::Dark, QColor(dark ? "#0e1217" : "#7d878f"));
-    palette.setColor(QPalette::Shadow, QColor(dark ? "#090b0c" : "#535c63"));
+    palette.setColor(QPalette::Light, QColor(dark ? "#515154" : "#ffffff"));
+    palette.setColor(QPalette::Midlight, QColor(dark ? "#262628" : "#e2e5e7"));
+    palette.setColor(QPalette::Mid, QColor(dark ? "#353536" : "#a4acb2"));
+    palette.setColor(QPalette::Dark, QColor(dark ? "#060607" : "#7d878f"));
+    palette.setColor(QPalette::Shadow, QColor(dark ? "#040405" : "#535c63"));
     palette.setColor(QPalette::Highlight, QColor(dark ? "#62e7d5" : "#00685f"));
     palette.setColor(QPalette::HighlightedText, QColor(dark ? "#10191c" : "#ffffff"));
     palette.setColor(QPalette::Link, QColor(dark ? "#62e7d5" : "#00685f"));
     palette.setColor(QPalette::LinkVisited, QColor(dark ? "#c59be8" : "#6d3c91"));
-    palette.setColor(QPalette::ToolTipBase, QColor(dark ? "#252c35" : "#ffffdc"));
+    palette.setColor(QPalette::ToolTipBase, QColor(dark ? "#141415" : "#ffffdc"));
     palette.setColor(QPalette::ToolTipText, foreground);
-    palette.setColor(QPalette::PlaceholderText, QColor(dark ? "#c3ccd6" : "#626b72"));
+    palette.setColor(QPalette::PlaceholderText, QColor(dark ? "#b2b2b6" : "#626b72"));
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     palette.setColor(QPalette::Accent, QColor(dark ? "#62e7d5" : "#00685f"));
 #endif
     for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText,
                             QPalette::PlaceholderText})
         palette.setColor(QPalette::Disabled, role, muted);
-    palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor(dark ? "#40464b" : "#d7dbde"));
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor(dark ? "#303032" : "#d7dbde"));
     palette.setColor(QPalette::Disabled, QPalette::HighlightedText, muted);
     QApplication::setPalette(palette);
     QToolTip::setPalette(QApplication::palette());

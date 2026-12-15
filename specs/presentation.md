@@ -1,11 +1,11 @@
 # Preview presentation by type
 
-Source ownership: `src/preview_presentation.h`, card/menu routes in
+Source ownership: `src/preview_presentation.h`, `src/preview_combo.h`, `src/theme.h`, card/menu routes in
 `src/service.cpp` and each native view. Add a row when introducing a kind or a
 distinct content mode. This is the inventory of visible information and controls.
 
 Auto follows desktop palette roles and native menu and status bar styling.
-Explicit dark and light palettes use Granite Dictation charcoal, mint and coral.
+Dark uses a shared near-black canvas and window, subtle graphite surfaces, mint focus and coral warnings.
 On wide windows, navigation and a preview picker up to 320 logical pixels wide
 sit on the left. Spare width separates them from the right-aligned actions.
 Search is capped at 330 px on the shared row and uses the full width when stacked.
@@ -70,3 +70,20 @@ See [preview lifecycle](preview.md) for shared ownership and interaction rules.
 The Gallery window layout adds a compact left thumbnail grid beside the selected
 ordinary preview, retaining the controls above. Project filtering/grouping and
 the resizable divider belong to [Projects](projects.md#gallery).
+
+
+## Interface laws
+
+- Dark window and canvas share one neutral base. Raised surfaces are lighter
+  than the canvas. Selection, text and tooltip contrast stay at least 4.5:1.
+  Auto releases every forced palette role when selected.
+- A selector opens without changing the active entry. The tick denotes the
+  committed selection even while a different row is highlighted. Closing
+  without activation preserves the selection and current layout.
+- Selectors keep Qt keyboard navigation and a uniform row height. Show up
+  to 14 rows before scrolling. Long labels elide in the middle.
+- Resize redistributes space between navigation and actions. Only the search
+  row stacks. Existing project membership, selection and scroll anchors survive.
+
+The theme test checks palette and selector invariants. The Overview resize
+fixture covers narrow and wide layouts with the same 21 registrations.
