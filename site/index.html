@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asset Preview · Interactive gallery</title>
+<meta name="description" content="Try a project gallery, browse an Arctic expedition and simulate a background delivery from an agent.">
+<link rel="stylesheet" href="style.css">
+<script defer src="demo.js"></script>
+</head>
+<body>
+<header><a href="./" class="brand"><svg viewBox="0 0 32 32" width="30" aria-hidden="true"><rect x="2" y="7" width="25" height="21" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 3h18q6 0 6 6v12M6 22l6-8 4 5 3-3 5 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>Asset Preview</a><nav><a href="https://github.com/RaresKeY/asset-preview">GitHub ↗</a><a class="download" href="https://github.com/RaresKeY/asset-preview/releases/latest">Download</a></nav></header>
+<main>
+<section class="intro"><div><small>Interactive demo</small><h1>Keep your work in view.</h1><p>Browse a bundle, then send a new render. The agent adds it to your inbox while your current preview stays in place.</p></div>
+<div class="actions"><button id="send">Send from agent ↗</button><label><input id="sound" type="checkbox" checked> Play demo chime</label></div></section>
+<section class="app" aria-label="Simulated desktop viewer">
+<div class="bar"><button id="home">Overview</button><strong>Arctic expedition</strong><button id="bell" aria-expanded="false" aria-controls="inbox"><svg width="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 17h16l-2-4V9a6 6 0 00-12 0v4zM10 20q2 3 4 0"/></svg>Incoming <b id="count">0</b></button></div>
+<div id="inbox" hidden></div>
+<div id="stage"></div>
+<div class="status"><span id="status" role="status">Choose a collection to open Gallery.</span><button id="reset">Reset demo</button></div>
+</section>
+<section class="guide"><div><h2>Try it on your desktop</h2><p>Open Asset Preview, then run this command from a folder containing a render. Reuse its ID to update the same entry on the next pass.</p></div>
+<pre><code>asset-preview add rover.png --id rover \
+  --project expedition --group vehicles \
+  --group-label Vehicles --no-current</code></pre></section>
+</main>
+<footer>Local simulation with nine Omni Flow illustrations. Sound is optional here. Desktop agent deliveries are quiet by default.</footer>
+</body></html>

@@ -13,3 +13,12 @@
 /evidence/
 /docs/plans/
 /TODO.md
+
+# Local CMake presets, editor state and profiling output
+/CMakeUserPresets.json
+/cmake-build-*/
+/.cache/
+/.idea/
+/.vscode/
+*.profraw
+.DS_Store

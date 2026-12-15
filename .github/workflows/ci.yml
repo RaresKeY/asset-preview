@@ -53,6 +53,23 @@ jobs:
           print(f"Public hygiene check passed across {len(files)} tracked files.")
           PY
 
+  macos-components:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt for the native component tests
+        run: brew install qtbase
+      - name: Build and exercise portable components
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python3 -m py_compile bin/asset-preview packaging/*.py tools/*.py
+          python3 bin/asset-preview --help
+          cmake -S tests/portable -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)"
+          cmake --build build --parallel 3
+          ctest --test-dir build --output-on-failure
+
   linux-x86_64:
     runs-on: ubuntu-24.04
     container:

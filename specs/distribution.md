@@ -1,8 +1,12 @@
 # Distribution
 
 Source ownership: `packaging/`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
-`CMakeLists.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md`. Current release version: `0.1.0`;
+`CMakeLists.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md`. Current release version: `0.2.0`;
 platforms: Linux x86_64 and Windows x86_64.
+macOS CI compiles and runs the portable Qt project grid and metadata suites
+and checks the CLI. The full service still needs platform-specific process support.
+The Pages workflow publishes only the self-contained site/ simulation.
+Its optional sound uses Web Audio after a user action. No agent connection is made.
 
 The Ubuntu 24.04 build image compiles FFmpeg 7.1.5 without GPL/nonfree components,
 libmpv 0.41.0 in LGPL mode, VTK 9.7.2, F3D 4.0.1 with native/Assimp 6.0.5 readers,

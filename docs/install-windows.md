@@ -4,7 +4,7 @@ Downloads: [latest release](https://github.com/RaresKeY/asset-preview/releases).
 
 ## Portable ZIP (Windows 10 / 11 x64)
 
-1. Download `asset-preview-0.1.0-windows-x86_64.zip` (and optionally `SHA256SUMS` to verify with `Get-FileHash`).
+1. Download `asset-preview-0.2.0-windows-x86_64.zip` (and optionally `SHA256SUMS` to verify with `Get-FileHash`).
 2. Extract the archive to any writable folder (for example `C:\Tools\asset-preview`).
 3. Launch or connect files:
    - **GUI:** double-click `AssetPreview.exe`, or drag and drop `.glb`, `.png`, `.mp4`, `.wav`, or `.md` files onto `AssetPreview.exe`.

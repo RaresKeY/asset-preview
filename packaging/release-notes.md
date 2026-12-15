@@ -1,22 +1,21 @@
-Multi-platform desktop release (Windows x86_64 and Linux x86_64), including the MIT application license.
+Keep Asset Preview open while your agent sends work. [Try the interactive demo](https://rareskey.github.io/asset-preview/).
 
-### Highlights in 0.1.0
+### New in 0.2.0
 
-- **Windows x86_64 portable release** with bundled Python, Qt 6, F3D 4, VTK, libmpv, FFmpeg, and MD4C (`AssetPreview.exe` GUI launcher + `asset-preview.exe` CLI).
-- **Per-project galleries and Overview:** organize previews by project and sub-gallery, browse all open assets in Overview (`Ctrl+0`), Image Gallery (`Ctrl+8`), Projects grid (`Ctrl+9`), or Explorer sidebar (`Ctrl+B`), with state preserved across restarts.
-- **Non-intrusive background queue:** agent sends update in the background without stealing focus or notifying by default, queuing incoming previews in the top-right menu until you open them.
-- **3D inspection and playback:** part selection, hide/isolate, X/Y/Z cut planes, and 0-200% exploded views (VTK 9.7+), 4-View orthographic layout (`Ctrl+Alt+Q`), glTF/GLB animation timeline and stepped playback, and fast 1024 px GLB preview cache.
-- **Files, diffs, and selection cards:** native MD4C Markdown preview, syntax-colored code, inline/split diffs, before/after image toggle (`T`), `.selection.json` decision cards, and Undo Close (`Ctrl+Shift+T`).
+- Group related previews under a single cover in Overview. Open the cover in Gallery or search for a particular file.
+- Fit more work on screen with tighter cards, desktop palette colors and a search field that adapts to the available space.
+- Keep visible thumbnails in the cache while the rest of the project loads.
+- Send revisions with a stable ID and `--no-current` to preserve the current view.
 
 ### Downloads
 
-- **Windows x86_64 (portable, no Python needed):** `asset-preview-0.1.0-windows-x86_64.zip` ([Windows instructions](https://github.com/RaresKeY/asset-preview/blob/main/docs/install-windows.md))
+- **Windows x86_64 (portable, no Python needed):** `asset-preview-0.2.0-windows-x86_64.zip` ([Windows instructions](https://github.com/RaresKeY/asset-preview/blob/main/docs/install-windows.md))
 - **Linux x86_64:**
-  - AppImage: `asset-preview-0.1.0-linux-x86_64.AppImage`
-  - Portable: `asset-preview-0.1.0-linux-x86_64.tar.gz` and `.run`
+  - AppImage: `asset-preview-0.2.0-linux-x86_64.AppImage`
+  - Portable: `asset-preview-0.2.0-linux-x86_64.tar.gz` and `.run`
   - Native packages: `.deb` (Ubuntu 24.04+/Debian 13+), `.rpm` (Fedora 42+), `.pkg.tar.zst` (Arch) + `PKGBUILD`
-  - Flatpak: `asset-preview-0.1.0-linux-x86_64.flatpak` + host CLI bridge archive
-  - Container: `ghcr.io/rareskey/asset-preview:0.1.0` (`latest` matches it)
+  - Flatpak: `asset-preview-0.2.0-linux-x86_64.flatpak` + host CLI bridge archive
+  - Container: `ghcr.io/rareskey/asset-preview:0.2.0` (`latest` matches it)
   - ([Linux instructions](https://github.com/RaresKeY/asset-preview/blob/main/docs/install-linux.md))
 - **Verification:** `SHA256SUMS` covers every Windows and Linux download.
 

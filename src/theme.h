@@ -18,12 +18,12 @@ inline QColor mint(bool dark) { return QColor(dark ? "#62e7d5" : "#00685f"); }
 inline QString controls(bool dark) {
     return QStringLiteral(R"(
         QComboBox, QToolButton, QLineEdit, QCheckBox {
-            background:%1; color:%2; border:1px solid %3; border-radius:14px;
-            padding:0 8px; min-height:28px;
+            background:%1; color:%2; border:1px solid %3; border-radius:5px;
+            padding:0 5px; min-height:23px;
         }
         QToolButton#explorerToggle, QToolButton:disabled { padding:0; }
-        QCheckBox { spacing:5px; padding:0 6px; }
-        QCheckBox::indicator { width:9px; height:9px; border-radius:5px; border:1px solid %4; }
+        QCheckBox { spacing:4px; padding:0 4px; border-color:transparent; background:transparent; }
+        QCheckBox::indicator { width:9px; height:9px; border-radius:2px; border:1px solid %4; }
         QCheckBox::indicator:checked { background:%5; border-color:%5; }
         QCheckBox:checked, QToolButton:checked { background:%6; color:%5; }
         QComboBox:hover, QToolButton:hover, QCheckBox:hover, QLineEdit:hover { border-color:%4; background:%7; }
@@ -37,11 +37,11 @@ inline QString controls(bool dark) {
         QComboBox::drop-down { width:20px; border:none; }
         QComboBox::down-arrow { width:0; height:0; }
         QComboBox { padding-right:3px; }
-        QLineEdit { padding:0 12px; }
+        QLineEdit { padding:0 7px; }
         QLabel#previewCount { color:%5; font-weight:600; }
-    )").arg(dark?"#20262e":"#ffffff",dark?"#f5f7fa":"#15191f",dark?"#48505a":"#bac7ce",
-            dark?"#9eacbc":"#596675",mint(dark).name(),dark?"#183837":"#d5f5ee",
-            dark?"#303944":"#e7eef2",dark?"#10191c":"#ffffff",dark?"#ffafa9":"#a33732");
+    )").arg("palette(button)","palette(button-text)","palette(mid)",
+            "palette(placeholder-text)","palette(highlight)",dark?"#203538":"#daefed",
+            "palette(midlight)","palette(highlighted-text)",dark?"#ffafa9":"#a33732");
 }
 
 inline void apply(const QString& mode) {

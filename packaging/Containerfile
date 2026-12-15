@@ -41,7 +41,7 @@ FROM runtime-base AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libopengl0 fontconfig-config \
  && rm -rf /var/lib/apt/lists/*
 ARG SOURCE_COMMIT=unknown
-ARG ASSET_PREVIEW_VERSION=0.1.0
+ARG ASSET_PREVIEW_VERSION=0.2.0
 ARG DEBIAN_FRONTEND=noninteractive
 LABEL org.opencontainers.image.source="https://github.com/RaresKeY/asset-preview" \
  org.opencontainers.image.version="${ASSET_PREVIEW_VERSION}" \

@@ -1,27 +1,55 @@
 # Asset Preview
 
-One persistent desktop window for images, 3D models, baked materials, video, audio, Markdown, code, and diffs. Open files directly or let scripts and AI agents push outputs into per-project galleries in the background.
+Keep one desktop window open while your AI agents send images, 3D models, materials, videos, audio and code for review. New work lands in the inbox without taking focus. Save a file again and its preview refreshes.
 
-![Asset Preview Gallery showing a selected render beside project thumbnails](docs/screenshots/hauler-gallery.png)
+[**Try the interactive demo**](https://rareskey.github.io/asset-preview/) · [Downloads](#downloads) · [Quick start](#quick-start) · [Agent workflow](docs/agent-flow.md) · [Shortcuts](#key-shortcuts) · [Build](#build-from-source)
 
-## Highlights
+[![CI](https://github.com/RaresKeY/asset-preview/actions/workflows/ci.yml/badge.svg)](https://github.com/RaresKeY/asset-preview/actions/workflows/ci.yml)
 
-- **Per-project galleries and session persistence:** organize assets by project and sub-gallery in **Overview** (`Ctrl+0`), **Image Gallery** (`Ctrl+8`), **Projects** (`Ctrl+9`), or the **Explorer** sidebar (`Ctrl+B`). Grouped Overview shows one cover per bundle. Open it to browse the gallery or search for any member. Layouts, cameras, zoom/pan, and open galleries persist across restarts.
-- **Non-intrusive background queue:** agent sends update files in the background without stealing focus or popping notifications; incoming items collect in the top-right queue until you choose to open them.
-- **3D inspection and playback:** orbit/pan/zoom, orthographic presets (`1`/`3`/`7`/`9`/`5`), 4-View (`Ctrl+Alt+Q`), wireframe/quad edges (`E`), triangle counts (`M`), glTF/GLB animation timeline and stepped playback, synced side-by-side 3D compare, fast 1024 px GLB cache, plus **Part mode** and **Cut mode** (component selection, hide/isolate, X/Y/Z section planes, 0-200% exploded views, and JSON/Markdown review comments).
-- **Rich media, files, and diffs:** rendered Markdown, syntax-highlighted code, inline or side-by-side diffs, linked before/after image toggle (`T`), `.selection.json` accept/deny cards, live `.ptex` material graphs, music-reactive audio, and libmpv video playback.
-- **Low idle footprint:** static/paused views run no render loop, media players unload when off-page or hidden, and image/thumbnail caches stay strictly bounded.
-
-More screenshots: [image comparison](docs/screenshots/image-preview-hauler.png) · [3D model preview](docs/screenshots/model-preview-hauler.png).
+![The desktop Gallery showing an expedition rover beside three grouped sets of renders](docs/screenshots/expedition.png)
 
 ## Downloads
 
-Grab the latest builds from [GitHub Releases](https://github.com/RaresKeY/asset-preview/releases) (`SHA256SUMS` covers every archive):
+Choose a build from the [latest stable release](https://github.com/RaresKeY/asset-preview/releases/latest). Verify your download against `SHA256SUMS`.
 
-- **Windows x64 (portable ZIP, no Python required):** `asset-preview-0.1.0-windows-x86_64.zip` (`AssetPreview.exe` GUI + `asset-preview.exe` CLI). See [Windows installation](docs/install-windows.md).
-- **Linux x64:** AppImage, portable `.tar.gz`/`.run`, `.deb`, `.rpm`, Arch `.pkg.tar.zst` + `PKGBUILD`, and Flatpak (+ host CLI bridge). See [Linux installation](docs/install-linux.md).
+| Platform | Recommended download | Other options |
+| --- | --- | --- |
+| [Windows x64](docs/install-windows.md) | Portable ZIP, including Python | Launch `AssetPreview.exe` or use `asset-preview.exe` from a terminal |
+| [Linux x64](docs/install-linux.md) | AppImage for glibc 2.39+ | Portable archive, self-extracting installer, Debian, RPM and Arch packages |
+| [Other Linux distributions](docs/install-linux.md#flatpak) | Flatpak with Freedesktop 25.08 | Download the Flatpak client archive for host CLI integration |
+
+macOS CI exercises portable Qt components. Desktop downloads are available for Windows and Linux.
 
 ## Quick start
+
+Open Asset Preview, then run these commands where you keep your renders.
+
+```sh
+asset-preview add rover.png --id rover --project expedition --group vehicles --group-label Vehicles --no-current
+asset-preview add skiff.png --id skiff --project expedition --group vehicles --group-label Vehicles --no-current
+```
+
+Open **Overview** with `Ctrl+0`. One Vehicles cover holds both renders. Open it to browse the gallery, search for a member with `Ctrl+F`, or press `Esc` to return. Reuse an ID for each revision and keep the same group when a new session picks up the project.
+
+### Give an agent a standing instruction
+
+> Send reviewable outputs to Asset Preview as you work. Check existing previews first, reuse stable IDs, and organize earlier and new work in named project bundles. Use `--no-current` to preserve my view and verify registration with `asset-preview status --json`.
+
+See the [agent guide](docs/agent-flow.md) for automation, generators and sender detection.
+
+## What you can review
+
+| Image comparison | 3D inspection |
+| --- | --- |
+| ![Two render variants](docs/screenshots/image-preview-hauler.png) | ![A model in the desktop viewer](docs/screenshots/model-preview-hauler.png) |
+| Toggle before and after, link pan and zoom, or review selection cards. | Orbit, compare cameras, isolate parts, cut sections and leave annotations. |
+
+- Scrub animations frame by frame or switch to four orthographic views. Use the optional 1024 px texture cache for heavy GLBs.
+- Inspect baked materials and live `.ptex` graphs, play video and audio, or compare code and Markdown side by side.
+- Return to your saved layout, cameras and projects. Hidden players unload, caches are bounded and paused views have no continuous render loop.
+
+<details>
+<summary>More command examples</summary>
 
 ```sh
 asset-preview                                            # open the window
@@ -39,6 +67,8 @@ asset-preview stop
 On Windows, run `asset-preview.exe` for CLI commands or double-click / drag files onto `AssetPreview.exe`.
 To rebuild an asset automatically on source saves while its view is visible, attach a finite command with `--watch SOURCE --cwd DIR --exec CMD ...` (put `--exec` last).
 
+</details>
+
 ## Key shortcuts
 
 | Area | Shortcuts / controls |
@@ -51,7 +81,7 @@ To rebuild an asset automatically on source saves while its view is visible, att
 
 ## Build from source
 
-**Linux:** requires CMake 3.22+, C++20 compiler, Python 3, Qt 6.4+ (Widgets, Network, OpenGL, OpenGLWidgets), F3D 3.5+ (4.0+ recommended), VTK 9.7+ (for Part/Cut/Exploded inspection), MD4C, libmpv, and FFmpeg (`libavformat`, `libavcodec`, `libavutil`). Optional KF6 Parts enables the embedded Konsole Codex sidebar.
+**Linux** requires CMake 3.22+, C++20 compiler, Python 3, Qt 6.4+ (Widgets, Network, OpenGL, OpenGLWidgets), F3D 3.5+ (4.0+ recommended), VTK 9.7+ (for Part/Cut/Exploded inspection), MD4C, libmpv, and FFmpeg (`libavformat`, `libavcodec`, `libavutil`). Optional KF6 Parts enables the embedded Konsole Codex sidebar.
 
 ```sh
 ./tools/build.sh
@@ -59,7 +89,7 @@ python3 tools/install.py   # optional desktop entry, fish completion, and skill 
 ./bin/asset-preview
 ```
 
-**Windows (MSYS2 UCRT64):** install `qt6-base`, `qt6-svg`, `qt6-imageformats`, `f3d`, `vtk`, `mpv`, `ffmpeg`, `md4c`, `cmake`, `ninja`, and `pkgconf`, then build:
+**Windows (MSYS2 UCRT64)** requires you to install `qt6-base`, `qt6-svg`, `qt6-imageformats`, `f3d`, `vtk`, `mpv`, `ffmpeg`, `md4c`, `cmake`, `ninja`, and `pkgconf`, then build:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -76,4 +106,4 @@ cmake --build build --parallel 4
 
 ## License
 
-[MIT](LICENSE) for Asset Preview. Bundled dependencies retain their own licenses; run `asset-preview licenses` or see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) for Asset Preview. Bundled dependencies retain their own licenses. Run `asset-preview licenses` or see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

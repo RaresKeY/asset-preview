@@ -16,11 +16,13 @@ on:
         default: false
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   linux-x86_64:
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     outputs:
@@ -222,6 +224,8 @@ jobs:
           retention-days: 7
 
   publish-release:
+    permissions:
+      contents: write
     if: ${{ !inputs.staged }}
     needs: [linux-x86_64, windows-x86_64]
     runs-on: ubuntu-24.04
@@ -256,6 +260,10 @@ jobs:
             DRAFT_FLAG="--draft"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+              echo "Refusing to overwrite an existing published release" >&2
+              exit 1
+            fi
             gh release upload "$TAG" dist/* --clobber
             if [ -z "$DRAFT_FLAG" ]; then
               gh release edit "$TAG" --draft=false --title "Asset Preview ${VERSION}" --notes-file packaging/release-notes.md
