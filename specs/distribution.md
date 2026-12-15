@@ -137,5 +137,5 @@ package description. It requires glibc 2.39+ and the same host graphics stack.
 
 Windows defaults to the stock F3D glTF reader. The MSYS2 DLL omits importer
 symbols required by the optional strided-byte adapter. The inspection module
-links vtksys directly on Windows. Linux retains the optimized reader where
+links VTK CommonExecutionModel explicitly and vtksys directly on Windows. Linux retains the optimized reader where
 the SDK supports it.
