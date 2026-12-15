@@ -123,6 +123,53 @@ QString projectLimitMessage() {
 QJsonObject projectLimitReached() {
     return failure(projectLimitMessage());
 }
+bool isValidRegistryId(QStringView value) {
+    if (value.isEmpty() || value.size() > 64) return false;
+    for (const QChar c : value) {
+        const ushort u = c.unicode();
+        if (!((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
+              (u >= '0' && u <= '9') || u == '_' || u == '-'))
+            return false;
+    }
+    return true;
+}
+bool overviewIncludes(const Service& service, const QString& id) {
+    const auto it = service.entries.constFind(id);
+    if (it == service.entries.cend()) return false;
+    const auto project = (*it)->config.value(QLatin1StringView("project")).toString();
+    if (!service.matchesProject(project, service.projectFilterId)) return false;
+    return !service.overviewIncomingOnly || service.incomingEntryIds().contains(id);
+}
+QString validateProjectParentsBulk(const QJsonObject& projects, const QStringList& ids) {
+    QSet<QString> parentsWithChildren;
+    bool builtChildren = false;
+    const auto kParent = QLatin1StringView("parent");
+    for (const auto& id : ids) {
+        const auto metadata = projects.value(id).toObject();
+        const auto parentVal = metadata.value(kParent);
+        if (parentVal.isUndefined()) continue;
+        if (!parentVal.isString())
+            return QStringLiteral("Project parent must be a project ID or an empty string");
+        const auto parent = parentVal.toString();
+        if (parent.isEmpty()) continue;
+        const auto parentMeta = projects.value(parent);
+        if (parent == id || !parentMeta.isObject())
+            return QStringLiteral("Project parent must be a different existing project");
+        if (!parentMeta[kParent].toString().isEmpty())
+            return QStringLiteral("Groups belong directly to a top-level project");
+        if (!builtChildren) {
+            builtChildren = true;
+            parentsWithChildren.reserve(projects.size());
+            for (const auto& item : projects) {
+                const auto p = item[kParent].toString();
+                if (!p.isEmpty()) parentsWithChildren.insert(p);
+            }
+        }
+        if (parentsWithChildren.contains(id))
+            return QStringLiteral("A project containing groups cannot itself be a group");
+    }
+    return {};
+}
 QString compactTriangleCount(qint64 count) {
     const QLocale locale;
     constexpr char suffixes[]={'\0','K','M','B'};
@@ -664,118 +711,151 @@ bool Service::start(QString& error) {
         if (!state.open(QIODevice::ReadOnly) || state.size() > preview::MaxRegistryBytes) { error="Cannot read preview state"; return false; }
         QJsonParseError parse;
         auto doc=QJsonDocument::fromJson(state.readAll(), &parse);
-        if (parse.error != QJsonParseError::NoError || !doc.isObject() || doc.object()["version"].toInt() != 1 || !doc.object()["entries"].isArray()) {
+        const auto stateObj=doc.object();
+        if (parse.error != QJsonParseError::NoError || !doc.isObject() || stateObj.value(QLatin1StringView("version")).toInt() != 1 || !stateObj.value(QLatin1StringView("entries")).isArray()) {
             error="Invalid preview state; preserved at " + state.fileName(); return false;
         }
-        if (doc.object().contains("theme")) {
-            const QJsonValue saved=doc.object()["theme"];
+        if (stateObj.contains(QLatin1StringView("theme"))) {
+            const QJsonValue saved=stateObj.value(QLatin1StringView("theme"));
             if (!saved.isString() || !Theme::valid(saved.toString())) { error="Invalid saved theme"; return false; }
             theme=saved.toString();
         }
-        if (doc.object().contains("preferences") && !doc.object()["preferences"].isObject()) { error="Invalid saved preferences"; return false; }
-        if (doc.object().contains("close_behavior")) {
-            const QJsonValue saved=doc.object()["close_behavior"];
+        if (stateObj.contains(QLatin1StringView("preferences")) && !stateObj.value(QLatin1StringView("preferences")).isObject()) { error="Invalid saved preferences"; return false; }
+        if (stateObj.contains(QLatin1StringView("close_behavior"))) {
+            const QJsonValue saved=stateObj.value(QLatin1StringView("close_behavior"));
             if (!saved.isString() || (saved!="left" && saved!="last")) { error="Invalid saved close behavior"; return false; }
             closeBehavior=saved.toString();
         }
-        preferences=doc.object()["preferences"].toObject();
+        preferences=stateObj.value(QLatin1StringView("preferences")).toObject();
+        static const QSet<QString> validPreferenceGroups{QStringLiteral("3d"),QStringLiteral("image"),QStringLiteral("video"),QStringLiteral("audio"),QStringLiteral("file")};
         for (auto i=preferences.begin();i!=preferences.end();++i) {
-            if (!QSet<QString>{"3d","image","video","audio","file"}.contains(i.key()) || !i.value().isObject()) { error="Invalid saved preference group"; return false; }
-            QJsonObject config{{"path",statePath+"/preference-validation"},{"kind",i.key()=="3d"?"model":i.key()},{"settings",i.value()}};
+            if (!validPreferenceGroups.contains(i.key()) || !i.value().isObject()) { error="Invalid saved preference group"; return false; }
+            QJsonObject config{{QStringLiteral("path"),statePath+"/preference-validation"},{QStringLiteral("kind"),i.key()=="3d"?QStringLiteral("model"):i.key()},{QStringLiteral("settings"),i.value()}};
             const auto invalid=validate(config,true);
             if (!invalid.isEmpty()) { error="Invalid saved preferences: "+invalid; return false; }
         }
-        const auto savedEntries=doc.object()["entries"].toArray();
+        const auto savedEntries=stateObj.value(QLatin1StringView("entries")).toArray();
         QSet<QString> savedIds;
-        for (const auto& row:savedEntries) savedIds.insert(row.toObject()["id"].toString());
+        savedIds.reserve(savedEntries.size());
+        order.reserve(savedEntries.size());
+        for (const auto& row:savedEntries) savedIds.insert(row[QLatin1StringView("id")].toString());
         auto pairSlots=MaxPreviewRegistrations-savedEntries.size();
         for (const auto& row:savedEntries) {
             auto config=row.toObject();
             // Older shortcut lookups inserted a null partner into unpaired registrations.
-            if (config.value("toggle_with").isNull()) config.remove("toggle_with");
-            const bool recoverPair=pairSlots>0 && config["kind"]=="file" && config.contains("before") &&
-                !savedIds.contains(beforeImageId(config["id"].toString()));
+            if (config.value(QLatin1StringView("toggle_with")).isNull()) config.remove(QLatin1StringView("toggle_with"));
+            const bool recoverPair=pairSlots>0 && config.value(QLatin1StringView("kind")).toString()==QLatin1StringView("file") && config.contains(QLatin1StringView("before")) &&
+                !savedIds.contains(beforeImageId(config.value(QLatin1StringView("id")).toString()));
             auto result=add(config,true,true,{},false,recoverPair);
-            if (!result["ok"].toBool()) { error="Invalid saved preview: " + result["error"].toString(); return false; }
-            if (result.contains("before_id")) --pairSlots;
+            if (!result.value(QLatin1StringView("ok")).toBool()) { error="Invalid saved preview: " + result.value(QLatin1StringView("error")).toString(); return false; }
+            if (result.contains(QLatin1StringView("before_id"))) --pairSlots;
         }
-        layout=doc.object()["layout"].toString("overview");
+        layout=stateObj.value(QLatin1StringView("layout")).toString(QStringLiteral("overview"));
         if (layout != "single" && layout != "grid" && layout != "overview" && layout != "projects" && layout != "gallery") { error="Invalid saved layout"; return false; }
-        gridSize=doc.object()["grid_size"].toInt(2);
-        if (gridSize<2 || gridSize>4 || (doc.object().contains("grid_size") && doc.object()["grid_size"].toDouble()!=gridSize)) { error="Invalid saved grid size"; return false; }
-        const auto state=doc.object();
-        if (state.contains("projects") && !state["projects"].isArray()) { error="Invalid saved projects"; return false; }
-        if (state["projects"].toArray().size()>MaxProjects) { error=projectLimitMessage(); return false; }
-        for (const auto& value:state["projects"].toArray()) {
-            const auto project=value.toObject(); const auto id=project["id"].toString();
-            static const QRegularExpression valid("^[A-Za-z0-9_-]{1,64}$");
-            if (!valid.match(id).hasMatch() || projectOrder.contains(id) || !project["label"].isString() ||
-                project["label"].toString().trimmed().isEmpty() || project["label"].toString().size()>256 || !project["current"].isString()) { error="Invalid saved project"; return false; }
-            const auto current=project["current"].toString();
-            if (!current.isEmpty() && (!entries.contains(current) || entries[current]->config.value("project")!=id)) { error="Invalid saved project current preview"; return false; }
-            projects[id]=QJsonObject{{"label",project["label"]},{"current",current}};
-            if(project.contains("parent")) {
-                auto metadata=projects.value(id).toObject(); metadata["parent"]=project["parent"]; projects[id]=metadata;
+        gridSize=stateObj.value(QLatin1StringView("grid_size")).toInt(2);
+        if (gridSize<2 || gridSize>4 || (stateObj.contains(QLatin1StringView("grid_size")) && stateObj.value(QLatin1StringView("grid_size")).toDouble()!=gridSize)) { error="Invalid saved grid size"; return false; }
+        const auto& state=stateObj;
+        const auto savedProjectsValue=state.value(QLatin1StringView("projects"));
+        if (!savedProjectsValue.isUndefined() && !savedProjectsValue.isArray()) { error="Invalid saved projects"; return false; }
+        const auto savedProjects=savedProjectsValue.toArray();
+        if (savedProjects.size()>MaxProjects) { error=projectLimitMessage(); return false; }
+        projectOrder.reserve(savedProjects.size());
+        const auto kIdV=QLatin1StringView("id"), kLabelV=QLatin1StringView("label"), kCurrentV=QLatin1StringView("current"), kParentV=QLatin1StringView("parent"), kProjectV=QLatin1StringView("project");
+        const auto kLabelKey=QStringLiteral("label"), kCurrentKey=QStringLiteral("current"), kParentKey=QStringLiteral("parent");
+        for (const auto& value:savedProjects) {
+            const auto project=value.toObject(); const auto id=project.value(kIdV).toString();
+            const auto labelVal=project.value(kLabelV); const auto label=labelVal.toString();
+            const auto currentVal=project.value(kCurrentV);
+            if (!isValidRegistryId(id) || projects.contains(id) || !labelVal.isString() ||
+                label.trimmed().isEmpty() || label.size()>256 || !currentVal.isString()) { error="Invalid saved project"; return false; }
+            const auto current=currentVal.toString();
+            if (!current.isEmpty()) {
+                const auto entryIt=entries.constFind(current);
+                if (entryIt==entries.cend() || (*entryIt)->config.value(kProjectV).toString()!=id) { error="Invalid saved project current preview"; return false; }
             }
+            QJsonObject metadata{{kLabelKey,labelVal},{kCurrentKey,current}};
+            if (const auto parentVal=project.value(kParentV); !parentVal.isUndefined())
+                metadata.insert(kParentKey,parentVal);
+            projects.insert(id,std::move(metadata));
             projectOrder.append(id);
         }
         // Legacy raw clients may have project membership without a registry.
         for (const auto& id:order) {
-            const auto project=entries[id]->config.value("project").toString();
+            const auto entryIt=entries.constFind(id);
+            if (entryIt==entries.cend()) continue;
+            const auto project=(*entryIt)->config.value(kProjectV).toString();
             if (!project.isEmpty() && !projects.contains(project)) {
                 if (projects.size()>=MaxProjects) { error=projectLimitMessage(); return false; }
-                projects[project]=QJsonObject{{"label",project},{"current",id}}; projectOrder.append(project);
+                projects.insert(project,QJsonObject{{kLabelKey,project},{kCurrentKey,id}});
+                projectOrder.append(project);
             }
         }
-        for(const auto& id:projectOrder) {
-            const auto metadata=projects.value(id).toObject();
-            if(metadata.contains("parent")) {
-                const auto invalid=validateProjectParent(id,metadata["parent"]);
-                if(!invalid.isEmpty()) { error="Invalid saved project parent: "+invalid; return false; }
-            }
+        if (const auto invalid=validateProjectParentsBulk(projects,projectOrder); !invalid.isEmpty()) {
+            error="Invalid saved project parent: "+invalid; return false;
         }
-        if ((state.contains("group_projects") && !state["group_projects"].isBool()) ||
-            (state.contains("project_filter") && !state["project_filter"].isString())) { error="Invalid saved project filters"; return false; }
-        groupByProject=state["group_projects"].toBool(true); projectFilterId=state["project_filter"].toString();
-        if (state.contains("overview_unviewed_only") && !state["overview_unviewed_only"].isBool()) { error="Invalid saved unviewed filter"; return false; }
-        if (state.contains("overview_incoming_only") && !state["overview_incoming_only"].isBool()) { error="Invalid saved incoming filter"; return false; }
-        overviewUnviewedOnly=state["overview_unviewed_only"].toBool();
-        overviewIncomingOnly=state["overview_incoming_only"].toBool();
+        if ((state.contains(QLatin1StringView("group_projects")) && !state.value(QLatin1StringView("group_projects")).isBool()) ||
+            (state.contains(QLatin1StringView("project_filter")) && !state.value(QLatin1StringView("project_filter")).isString())) { error="Invalid saved project filters"; return false; }
+        groupByProject=state.value(QLatin1StringView("group_projects")).toBool(true); projectFilterId=state.value(QLatin1StringView("project_filter")).toString();
+        if (state.contains(QLatin1StringView("overview_unviewed_only")) && !state.value(QLatin1StringView("overview_unviewed_only")).isBool()) { error="Invalid saved unviewed filter"; return false; }
+        if (state.contains(QLatin1StringView("overview_incoming_only")) && !state.value(QLatin1StringView("overview_incoming_only")).isBool()) { error="Invalid saved incoming filter"; return false; }
+        overviewUnviewedOnly=state.value(QLatin1StringView("overview_unviewed_only")).toBool();
+        overviewIncomingOnly=state.value(QLatin1StringView("overview_incoming_only")).toBool();
         if (overviewUnviewedOnly && overviewIncomingOnly) { error="Invalid saved overview filters"; return false; }
-        if (!projectFilterId.isEmpty() && projectFilterId!="@ungrouped" && !projects.contains(projectFilterId)) { error="Unknown saved project filter"; return false; }
-        projectGridSize=state["project_grid_size"].toInt(0);
-        if ((state.contains("project_grid_size") && (!state["project_grid_size"].isDouble() || state["project_grid_size"].toDouble()!=projectGridSize)) ||
+        if (!projectFilterId.isEmpty() && projectFilterId!=QLatin1StringView("@ungrouped") && !projects.contains(projectFilterId)) { error="Unknown saved project filter"; return false; }
+        projectGridSize=state.value(QLatin1StringView("project_grid_size")).toInt(0);
+        if ((state.contains(QLatin1StringView("project_grid_size")) && (!state.value(QLatin1StringView("project_grid_size")).isDouble() || state.value(QLatin1StringView("project_grid_size")).toDouble()!=projectGridSize)) ||
             (projectGridSize!=0 && (projectGridSize<2 || projectGridSize>4))) { error="Invalid saved project grid size"; return false; }
-        selected=state["selected"].toString(order.value(0));
+        selected=state.value(QLatin1StringView("selected")).toString(order.value(0));
         newestUngrouped=projectCurrent({});
-        ungroupedCurrent=state["ungrouped_current"].toString(newestUngrouped);
-        if(!entries.contains(ungroupedCurrent) || !entries[ungroupedCurrent]->config.value("project").toString().isEmpty())
+        ungroupedCurrent=state.value(QLatin1StringView("ungrouped_current")).toString(newestUngrouped);
+        if (!ungroupedCurrent.isEmpty()) {
+            const auto it=entries.constFind(ungroupedCurrent);
+            if (it==entries.cend() || !(*it)->config.value(kProjectV).toString().isEmpty())
+                ungroupedCurrent=newestUngrouped;
+        } else {
             ungroupedCurrent=newestUngrouped;
-        if (doc.object().contains("comparison")) {
-            if (!doc.object()["comparison"].isArray()) { error="Invalid saved comparison"; return false; }
-            for (const auto& id:doc.object()["comparison"].toArray()) {
-                const auto entry=entries.value(id.toString());
-                if (!id.isString() || !entry || comparisonGroup(entry->config).isEmpty() || comparison.contains(id.toString()) ||
+        }
+        if (state.contains(QLatin1StringView("comparison"))) {
+            const auto savedComparison=state.value(QLatin1StringView("comparison"));
+            if (!savedComparison.isArray()) { error="Invalid saved comparison"; return false; }
+            for (const auto& id:savedComparison.toArray()) {
+                const auto idStr=id.toString();
+                const auto entry=entries.value(idStr);
+                if (!id.isString() || !entry || comparisonGroup(entry->config).isEmpty() || comparison.contains(idStr) ||
                     (!comparison.isEmpty() && comparisonGroup(entry->config)!=comparisonGroup(entries[comparison.first()]->config))) { error="Invalid saved comparison preview"; return false; }
-                comparison.append(id.toString());
+                comparison.append(idStr);
             }
             if (!comparison.isEmpty() && comparison.size()!=2) { error="Comparison requires two previews"; return false; }
         }
-        if (doc.object().contains("camera_sync") && !doc.object()["camera_sync"].isBool()) { error="Invalid saved camera sync"; return false; }
-        cameraSync=doc.object()["camera_sync"].toBool(true);
+        if (state.contains(QLatin1StringView("camera_sync")) && !state.value(QLatin1StringView("camera_sync")).isBool()) { error="Invalid saved camera sync"; return false; }
+        cameraSync=state.value(QLatin1StringView("camera_sync")).toBool(true);
         // Older registries retained empty groups forever. Waiting groups now
         // belong to the creating session, so restore only populated projects.
         QSet<QString> populated;
+        populated.reserve(projects.size());
         for (const auto& id : order) {
-            const auto project = entries[id]->config.value("project").toString();
-            if (!project.isEmpty()) {
+            const auto entryIt=entries.constFind(id);
+            if (entryIt==entries.cend()) continue;
+            const auto project=(*entryIt)->config.value(kProjectV).toString();
+            if (!project.isEmpty() && !populated.contains(project)) {
                 populated.insert(project);
-                populated.insert(projects.value(project).toObject()["parent"].toString());
+                const auto parent=projects.value(project)[kParentV].toString();
+                if (!parent.isEmpty()) populated.insert(parent);
             }
         }
-        for(const auto& id:QStringList(projectOrder)) if(!populated.contains(id)) {
-            projects.remove(id); projectOrder.removeAll(id); prunedProjects=true;
-            if(projectFilterId==id)projectFilterId.clear();
+        if (populated.size()<projectOrder.size()) {
+            QStringList kept;
+            kept.reserve(populated.size());
+            for (const auto& id : projectOrder) {
+                if (populated.contains(id)) {
+                    kept.append(id);
+                } else {
+                    projects.remove(id);
+                    prunedProjects=true;
+                    if (projectFilterId==id) projectFilterId.clear();
+                }
+            }
+            projectOrder=std::move(kept);
         }
     }
     if (!selected.isEmpty() && !entries.contains(selected)) selected=order.value(0);
@@ -793,70 +873,130 @@ bool Service::start(QString& error) {
     return true;
 }
 void Service::save() {
-    QJsonArray rows;
-    QHash<QString,QString> lastMembers;
-    QSet<QString> memberIds;
-    memberIds.reserve(order.size());
-    for (const auto& id : order) {
-        const auto& config = entries[id]->config;
-        rows.append(config);
-        lastMembers[config.value("project").toString()] = id;
-        memberIds.insert(id);
-    }
-    auto currentFor = [&](const QString& project) -> QString {
-        const auto current = projects.value(project).toObject()["current"].toString();
-        if (memberIds.contains(current) && entries[current]->config.value("project").toString() == project) return current;
-        return lastMembers.value(project);
+    const auto kProjectV=QLatin1StringView("project");
+    const auto kCurrentV=QLatin1StringView("current");
+    const auto kParentV=QLatin1StringView("parent");
+    const auto kCurrentKey=QStringLiteral("current");
+    const auto kIdKey=QStringLiteral("id");
+
+    struct ProjectSaveRow {
+        QString id;
+        QJsonObject metadata;
+        QString savedCurrent;
+        QString parent;
+        QString lastMember;
+        bool currentValid=false;
     };
-    QJsonArray projectState;
-    QJsonObject nextProjects; QStringList nextProjectOrder;
-    QSet<QString> persistedProjects;
+
+    const qsizetype projectCount=projectOrder.size();
+    QList<ProjectSaveRow> projectRows;
+    projectRows.reserve(projectCount);
+    QHash<QString,qsizetype> indexByProject;
+    indexByProject.reserve(projectCount);
+    for (const auto& id : projectOrder) {
+        auto metadata=projects.value(id).toObject();
+        auto savedCurrent=metadata.value(kCurrentV).toString();
+        auto parent=metadata.value(kParentV).toString();
+        indexByProject.insert(id,projectRows.size());
+        projectRows.append({id,std::move(metadata),std::move(savedCurrent),std::move(parent),{},false});
+    }
+
+    QJsonArray rows;
+    QString ungroupedLast;
+    bool ungroupedValid=false;
+    QString lastProject;
+    ProjectSaveRow* lastRow=nullptr;
+    for (const auto& id : order) {
+        const auto entryIt=entries.constFind(id);
+        if (entryIt==entries.cend()) continue;
+        const auto& config=(*entryIt)->config;
+        rows.append(config);
+        const auto project=config.value(kProjectV).toString();
+        if (project.isEmpty()) {
+            ungroupedLast=id;
+            if (!ungroupedValid && id==ungroupedCurrent) ungroupedValid=true;
+        } else {
+            ProjectSaveRow* row=nullptr;
+            if (lastRow && project==lastProject) {
+                row=lastRow;
+            } else if (const auto idxIt=indexByProject.constFind(project); idxIt!=indexByProject.cend()) {
+                row=&projectRows[*idxIt];
+                lastProject=project;
+                lastRow=row;
+            }
+            if (row) {
+                row->lastMember=id;
+                if (!row->currentValid && id==row->savedCurrent) row->currentValid=true;
+            }
+        }
+    }
+
     QSet<QString> parentsWithMembers;
-    for(const auto& id:projectOrder)if(!currentFor(id).isEmpty())
-        parentsWithMembers.insert(projects.value(id).toObject()["parent"].toString());
-    for(const auto& id:projectOrder) {
-        auto metadata=projects.value(id).toObject(); const auto current=currentFor(id);
+    QSet<QString> parentsWithLiveChildren;
+    for (const auto& row : projectRows) {
+        if (row.parent.isEmpty()) continue;
+        if (!row.lastMember.isEmpty()) {
+            parentsWithMembers.insert(row.parent);
+            parentsWithLiveChildren.insert(row.parent);
+        } else if (row.savedCurrent.isEmpty()) {
+            // Retain the parent in RAM while a session-only waiting child still references it.
+            parentsWithLiveChildren.insert(row.parent);
+        }
+    }
+
+    QJsonArray projectState;
+    QJsonObject nextProjects;
+    QStringList nextProjectOrder;
+    nextProjectOrder.reserve(projectCount);
+    QSet<QString> persistedProjects;
+    persistedProjects.reserve(projectCount);
+    for (auto& row : projectRows) {
+        const QString& current=row.currentValid?row.savedCurrent:row.lastMember;
         // Membership comes from order, since bulk close persists before tearing
         // down live entries. Keep never-populated waiting groups only in RAM.
-        if(current.isEmpty() && !metadata["current"].toString().isEmpty() && !parentsWithMembers.contains(id))continue;
-        metadata["current"]=current; nextProjects[id]=metadata; nextProjectOrder.append(id);
-        if(current.isEmpty() && !parentsWithMembers.contains(id))continue;
-        persistedProjects.insert(id);
-        auto row=metadata; row["id"]=id; projectState.append(row);
+        if (current.isEmpty() && !row.savedCurrent.isEmpty() && !parentsWithLiveChildren.contains(row.id)) continue;
+        row.metadata.insert(kCurrentKey,current);
+        nextProjects.insert(row.id,row.metadata);
+        nextProjectOrder.append(row.id);
+        if (current.isEmpty() && !parentsWithMembers.contains(row.id)) continue;
+        persistedProjects.insert(row.id);
+        auto persisted=row.metadata;
+        persisted.insert(kIdKey,row.id);
+        projectState.append(std::move(persisted));
     }
     auto nextFilter=projectFilterId;
-    if(!nextFilter.isEmpty() && nextFilter!="@ungrouped" && !nextProjects.contains(nextFilter))nextFilter.clear();
+    if(!nextFilter.isEmpty() && nextFilter!=QLatin1StringView("@ungrouped") && !nextProjects.contains(nextFilter))nextFilter.clear();
     auto savedFilter=nextFilter;
-    if(!savedFilter.isEmpty() && savedFilter!="@ungrouped" && !persistedProjects.contains(savedFilter))savedFilter.clear();
+    if(!savedFilter.isEmpty() && savedFilter!=QLatin1StringView("@ungrouped") && !persistedProjects.contains(savedFilter))savedFilter.clear();
     QSaveFile file(statePath + "/previews.json");
     if (!file.open(QIODevice::WriteOnly)) throw std::runtime_error(file.errorString().toStdString());
     file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
     // Ungrouped has no project record. Keep its current pane through background sends and later unrelated saves.
-    const auto latest=currentFor({});
+    const auto& latest=ungroupedLast;
     auto ungrouped=ungroupedCurrent;
-    if((!backgroundPublication && latest!=newestUngrouped) || !memberIds.contains(ungrouped) ||
-       !entries[ungrouped]->config.value("project").toString().isEmpty())ungrouped=latest;
-    const QJsonDocument document(QJsonObject{{"version",1},{"ungrouped_current",ungrouped},{"entries",rows},{"selected",selected},{"layout",layout},{"grid_size",gridSize},{"preferences",preferences},
-        {"comparison",QJsonArray::fromStringList(comparison)},{"camera_sync",cameraSync},{"theme",theme},{"close_behavior",closeBehavior},
-        {"projects",projectState},{"project_grid_size",projectGridSize},{"group_projects",groupByProject},{"project_filter",savedFilter},
-        {"overview_unviewed_only",overviewUnviewedOnly},{"overview_incoming_only",overviewIncomingOnly}});
+    if((!backgroundPublication && latest!=newestUngrouped) || !ungroupedValid)ungrouped=latest;
+    const QJsonDocument document(QJsonObject{{QStringLiteral("version"),1},{QStringLiteral("ungrouped_current"),ungrouped},{QStringLiteral("entries"),std::move(rows)},{QStringLiteral("selected"),selected},{QStringLiteral("layout"),layout},{QStringLiteral("grid_size"),gridSize},{QStringLiteral("preferences"),preferences},
+        {QStringLiteral("comparison"),QJsonArray::fromStringList(comparison)},{QStringLiteral("camera_sync"),cameraSync},{QStringLiteral("theme"),theme},{QStringLiteral("close_behavior"),closeBehavior},
+        {QStringLiteral("projects"),std::move(projectState)},{QStringLiteral("project_grid_size"),projectGridSize},{QStringLiteral("group_projects"),groupByProject},{QStringLiteral("project_filter"),savedFilter},
+        {QStringLiteral("overview_unviewed_only"),overviewUnviewedOnly},{QStringLiteral("overview_incoming_only"),overviewIncomingOnly}});
     auto data=document.toJson();
     if (data.size()>preview::MaxRegistryBytes) data=document.toJson(QJsonDocument::Compact);
     if (data.size()>preview::MaxRegistryBytes) throw std::runtime_error("Preview registry exceeds its saved size limit");
     if (file.write(data) != data.size() || !file.commit()) throw std::runtime_error("Cannot save preview registry");
     // Publish cleanup and fallback pointers only after the atomic write succeeds.
-    projects=nextProjects; projectOrder=nextProjectOrder; projectFilterId=nextFilter;
-    newestUngrouped=latest; ungroupedCurrent=ungrouped;
+    projects=std::move(nextProjects); projectOrder=std::move(nextProjectOrder); projectFilterId=std::move(nextFilter);
+    newestUngrouped=latest; ungroupedCurrent=std::move(ungrouped);
 }
 QString Service::validate(QJsonObject& c, bool restore) {
     if (QJsonDocument(c).toJson(QJsonDocument::Compact).size()>8192) return "Preview configuration exceeds 8 KiB";
     if (restore && c.contains("viewed") && !c["viewed"].isBool()) return "Invalid saved viewed status";
     if (const auto error=validateAgentOrigin(c); !error.isEmpty()) return error;
     if (c.contains("agy_channel")) return "agy_channel belongs on the request, outside the saved entry";
-    static const QRegularExpression validId("^[A-Za-z0-9_-]{1,64}$");
-    if (c.contains("project") && (!c.value("project").isString() ||
-        (!c.value("project").toString().isEmpty() && !validId.match(c.value("project").toString()).hasMatch())))
-        return "Project ID must use 1..64 letters, digits, underscores or hyphens";
+    if (const auto projectVal=c.value(QLatin1StringView("project")); !projectVal.isUndefined()) {
+        const auto project=projectVal.toString();
+        if (!projectVal.isString() || (!project.isEmpty() && !isValidRegistryId(project)))
+            return "Project ID must use 1..64 letters, digits, underscores or hyphens";
+    }
     QString path=c["path"].toString();
     if (path.isEmpty() || !QFileInfo(path).isAbsolute()) return "An absolute output file path is required";
     if (!restore && QFileInfo(path).isDir()) return "Output must be a file";
@@ -919,11 +1059,11 @@ QString Service::validate(QJsonObject& c, bool restore) {
     }
     QString id=c["id"].toString();
     if (id.isEmpty()) id=QUuid::createUuid().toString(QUuid::Id128).left(12);
-    if (!validId.match(id).hasMatch()) return "ID must use letters, digits, underscores or dashes (max 64)";
+    if (!isValidRegistryId(id)) return "ID must use letters, digits, underscores or dashes (max 64)";
     c["id"]=id;
     if (c.contains("toggle_with")) {
         const auto partner=c["toggle_with"].toString();
-        if (kind!="image" || partner==id || !validId.match(partner).hasMatch())
+        if (kind!="image" || partner==id || !isValidRegistryId(partner))
             return "toggle_with requires the ID of a different image preview";
     }
     QString label=c["label"].toString(QFileInfo(path).fileName());
@@ -967,70 +1107,80 @@ QString Service::validate(QJsonObject& c, bool restore) {
         if(!settings.contains("four_view"))settings.insert("four_view",settings.value("quad_view"));
         settings.remove("quad_view");
     }
-    const QSet<QString> known{"edge_topology","four_view","grid","axes","edges","orthographic","nearest","light","background","shape","roughness","metallic","materials","textures","texture_quality","ovoxel_mode","lock_horizon","up_axis","front_axis","lighting","paused","muted","loop","triangles","animation","animation_speed","animation_stepped","animation_fps","animation_smooth_holds","preview_model","preview_shape","file_mode","file_wrap","file_context"};
+    static const QSet<QString> known{"edge_topology","four_view","grid","axes","edges","orthographic","nearest","light","background","shape","roughness","metallic","materials","textures","texture_quality","ovoxel_mode","lock_horizon","up_axis","front_axis","lighting","paused","muted","loop","triangles","animation","animation_speed","animation_stepped","animation_fps","animation_smooth_holds","preview_model","preview_shape","file_mode","file_wrap","file_context"};
+    static const QSet<QString> edgeTopologies{"source","triangles"};
+    static const QSet<QString> fileModes{"source","rendered","inline","split"};
+    static const QSet<QString> shapes{"sphere","cube","plane"};
+    static const QSet<QString> backgrounds{"dark","light","checker"};
+    static const QSet<QString> frontAxes{"+x","-x","+y","-y","+z","-z"};
+    static const QSet<QString> upAxes{"y","z"};
+    static const QSet<QString> lightings{"studio","lightkit"};
+    static const QSet<QString> ovoxelModes{"surface","cells","voxels","vertices"};
+    static const QSet<QString> textureQualities{"original","preview"};
     for (auto i=settings.begin();i!=settings.end();++i) {
-        if (!known.contains(i.key())) return "Unknown setting: " + i.key();
-        if(i.key()=="edge_topology") {
-            if((kind!="model" && kind!="material") || !QSet<QString>{"source","triangles"}.contains(i.value().toString()))return "Edge topology requires a 3D preview and source or triangles";
+        const auto key=i.key();
+        if (!known.contains(key)) return "Unknown setting: " + key;
+        if(key=="edge_topology") {
+            if((kind!="model" && kind!="material") || !edgeTopologies.contains(i.value().toString()))return "Edge topology requires a 3D preview and source or triangles";
         }
-        else if(i.key()=="four_view") {
+        else if(key=="four_view") {
             if((kind!="model" && kind!="material") || !i.value().isBool())return "4 View requires a 3D preview and boolean";
         }
-        else if(i.key()=="nearest" && i.value()=="auto") {
+        else if(key=="nearest" && i.value()=="auto") {
             if(kind!="image") return "Automatic filtering requires an image preview";
         }
-        else if(i.key()=="file_mode") {
-            if(kind!="file" || !QSet<QString>{"source","rendered","inline","split"}.contains(i.value().toString())) return "File mode requires a file preview and source, rendered, inline or split";
+        else if(key=="file_mode") {
+            if(kind!="file" || !fileModes.contains(i.value().toString())) return "File mode requires a file preview and source, rendered, inline or split";
         }
-        else if(i.key()=="file_wrap" || i.key()=="file_context") {
+        else if(key=="file_wrap" || key=="file_context") {
             if(kind!="file" || !i.value().isBool()) return "File display options require a file preview and boolean";
         }
-        else if(i.key()=="preview_model") {
+        else if(key=="preview_model") {
             const auto model=i.value().toString();
             if(kind!="graph" || !i.value().isString() || model.size()>4096 || (!model.isEmpty() && (!QFileInfo(model).isAbsolute() || !model.endsWith(".glb",Qt::CaseInsensitive) || QFileInfo(model).isDir())))return "Graph preview model requires an absolute GLB file path or empty string";
         }
-        else if(i.key()=="preview_shape") {
-            if(kind!="graph" || !QSet<QString>{"sphere","cube","plane"}.contains(i.value().toString()))return "Graph preview shape must be sphere, cube or plane";
+        else if(key=="preview_shape") {
+            if(kind!="graph" || !shapes.contains(i.value().toString()))return "Graph preview shape must be sphere, cube or plane";
         }
-        else if (i.key()=="animation") {
+        else if (key=="animation") {
             const double index=i.value().toDouble(-1);
             if (kind!="model" || !i.value().isDouble() || !std::isfinite(index) || index<0 || index>255 || std::floor(index)!=index)
                 return "Animation clip requires a model and integer index from 0 to 255";
         }
-        else if (i.key()=="animation_fps") {
+        else if (key=="animation_fps") {
             const double fps=i.value().toDouble();
             if (kind!="model" || !i.value().isDouble() || !std::isfinite(fps) || fps<1 || fps>120 || std::floor(fps)!=fps)
                 return "Animation frame rate requires a model and integer from 1 to 120";
         }
-        else if (i.key()=="animation_stepped") {
+        else if (key=="animation_stepped") {
             if (kind!="model" || !i.value().isBool()) return "Stepped animation requires a model and boolean";
         }
-        else if (i.key()=="animation_smooth_holds") {
+        else if (key=="animation_smooth_holds") {
             if (kind!="model" || !i.value().isBool()) return "Interpolate holds requires a model and boolean";
         }
-        else if (i.key()=="animation_speed") {
+        else if (key=="animation_speed") {
             const double speed=i.value().toDouble();
             if (kind!="model" || !i.value().isDouble() || !std::isfinite(speed) || speed<preview::MinAnimationSpeed || speed>preview::MaxAnimationSpeed)
                 return "Animation speed requires a model and a value from 0.001 to 16";
         }
-        else if (i.key()=="background") { if (!QSet<QString>{"dark","light","checker"}.contains(i.value().toString())) return "Invalid background"; }
-        else if (i.key()=="shape") { if (!QSet<QString>{"sphere","cube","plane"}.contains(i.value().toString())) return "Invalid material shape"; }
-        else if (i.key()=="front_axis") {
-            if (kind!="model" || !QSet<QString>{"+x","-x","+y","-y","+z","-z"}.contains(i.value().toString())) return "Front axis requires a model and signed x, y or z";
+        else if (key=="background") { if (!backgrounds.contains(i.value().toString())) return "Invalid background"; }
+        else if (key=="shape") { if (!shapes.contains(i.value().toString())) return "Invalid material shape"; }
+        else if (key=="front_axis") {
+            if (kind!="model" || !frontAxes.contains(i.value().toString())) return "Front axis requires a model and signed x, y or z";
         }
-        else if (i.key()=="up_axis") { if (!QSet<QString>{"y","z"}.contains(i.value().toString())) return "Up axis must be y or z"; }
-        else if (i.key()=="lighting") { if (!QSet<QString>{"studio","lightkit"}.contains(i.value().toString())) return "Lighting must be studio or lightkit"; }
-        else if (i.key()=="ovoxel_mode") {
-            if(kind!="model" || !QSet<QString>{"surface","cells","voxels","vertices"}.contains(i.value().toString()))
+        else if (key=="up_axis") { if (!upAxes.contains(i.value().toString())) return "Up axis must be y or z"; }
+        else if (key=="lighting") { if (!lightings.contains(i.value().toString())) return "Lighting must be studio or lightkit"; }
+        else if (key=="ovoxel_mode") {
+            if(kind!="model" || !ovoxelModes.contains(i.value().toString()))
                 return "O-Voxel mode requires a model and surface, cells, voxels or vertices";
         }
-        else if (i.key()=="texture_quality") {
-            if((kind!="model" && kind!="material") || !QSet<QString>{"original","preview"}.contains(i.value().toString()))
+        else if (key=="texture_quality") {
+            if((kind!="model" && kind!="material") || !textureQualities.contains(i.value().toString()))
                 return "Texture quality requires a 3D preview and original or preview";
         }
-        else if (i.key()=="light" || i.key()=="roughness" || i.key()=="metallic") {
-            if (!i.value().isDouble() || i.value().toDouble()<0 || i.value().toDouble()>(i.key()=="light"?5.0:1.0)) return "Invalid numeric setting";
-        } else if (!i.value().isBool()) return "Boolean setting required: " + i.key();
+        else if (key=="light" || key=="roughness" || key=="metallic") {
+            if (!i.value().isDouble() || i.value().toDouble()<0 || i.value().toDouble()>(key=="light"?5.0:1.0)) return "Invalid numeric setting";
+        } else if (!i.value().isBool()) return "Boolean setting required: " + key;
     }
     if (c.contains("timeout") && (!c.value("timeout").isDouble() || c.value("timeout").toDouble()<1 || c.value("timeout").toDouble()>3600)) return "Timeout must be 1–3600 seconds";
     const auto front=settings.value("front_axis").toString();
@@ -1145,13 +1295,23 @@ QJsonObject Service::add(QJsonObject config, bool restore, bool makeCurrent, con
             (oldPartner["path"]!=partnerConfig["path"] || oldPartner.value("project")!=partnerConfig.value("project")))
             return failure("The before image is in use. Send the pair with a separate preview ID.");
     }
+    bool projectMutated=false;
     if (!restore && !project.isEmpty()) {
-        if (!projects.contains(project) && projects.size()>=MaxProjects) return projectLimitReached();
-        auto metadata=projects.value(project).toObject();
-        if (!projects.contains(project)) { metadata["label"]=project; projectOrder.append(project); }
-        if (!projectLabel.isEmpty()) metadata["label"]=projectLabel;
-        if (makeCurrent || metadata["current"].toString().isEmpty()) metadata["current"]=id;
-        projects[project]=metadata;
+        const auto existingProject=projects.value(project);
+        const bool hasProject=existingProject.isObject();
+        if (!hasProject && projects.size()>=MaxProjects) return projectLimitReached();
+        auto metadata=hasProject
+            ? existingProject.toObject()
+            : QJsonObject{{QStringLiteral("label"),project},{QStringLiteral("current"),QString()}};
+        if (!hasProject) { projectOrder.append(project); projectMutated=true; }
+        if (!projectLabel.isEmpty() && metadata.value(QLatin1StringView("label")).toString()!=projectLabel) {
+            metadata.insert(QStringLiteral("label"),projectLabel); projectMutated=true;
+        }
+        const auto existingCurrent=metadata.value(QLatin1StringView("current")).toString();
+        if ((makeCurrent || existingCurrent.isEmpty()) && existingCurrent!=id) {
+            metadata.insert(QStringLiteral("current"),id); projectMutated=true;
+        }
+        if (projectMutated) projects.insert(project,std::move(metadata));
     }
     const bool partnerChanged=!partnerId.isEmpty() && partnerConfig!=oldPartner;
     // Publish both image registrations in the same registry write. Keep the
@@ -1166,9 +1326,9 @@ QJsonObject Service::add(QJsonObject config, bool restore, bool makeCurrent, con
     const auto rollbackPartner=qScopeGuard([&] {
         if (committed || !partnerChanged) return;
         if (partner) partner->config=oldPartner;
-        else { entries.remove(partnerId); order.removeAll(partnerId); }
+        else { entries.remove(partnerId); order.removeOne(partnerId); }
     });
-    const bool projectChanged=projectMetadataChanged || projects!=previousProjects;
+    const bool projectChanged=projectMetadataChanged || projectMutated;
     QJsonObject response{{"id",id}};
     if (!partnerId.isEmpty()) response["before_id"]=partnerId;
     auto refreshPartner=[&] {
@@ -1283,7 +1443,7 @@ QJsonObject Service::select(const QString& id,bool updateViews,bool single,bool 
     const auto oldProject=projects.value(project);
     const bool promote=makeCurrent && oldProject.toObject()["current"]!=id;
     if (!promote && selected==id && (!single || (layout=="single" && comparison.isEmpty() && inspectionId.isEmpty())) &&
-        (layout!="single" || overviewOrder().contains(id))) return success();
+        (layout!="single" || overviewIncludes(*this,id))) return success();
     if (window && !window->commitInspectionControls()) return failure("Could not apply the pending cut adjustment");
     const auto oldInspectionId=inspectionId;
     const auto inspected=entries.value(oldInspectionId);
@@ -1310,9 +1470,9 @@ QJsonObject Service::select(const QString& id,bool updateViews,bool single,bool 
     if (single) layout="single";
     // A single preview must remain reachable by its picker and arrows, even
     // when it was opened from outside the current category or incoming filter.
-    if (layout=="single" && !overviewOrder().contains(id)) {
+    if (layout=="single" && !overviewIncludes(*this,id)) {
         projectFilterId.clear();
-        if (!overviewOrder().contains(id)) overviewIncomingOnly=false;
+        if (!overviewIncludes(*this,id)) overviewIncomingOnly=false;
     }
     const auto oldComparison=comparison;
     if (single || (!comparison.isEmpty() && !comparison.contains(id))) comparison.clear();
@@ -1350,10 +1510,16 @@ qsizetype Service::closedPreviewCount() const {
 Service::CloseAction Service::prepareClose(const QStringList& oldOrder, const QString& oldSelected,
                                            const QJsonObject& oldProjects, const QStringList& oldProjectOrder) const {
     CloseAction action{{},{},oldSelected,oldProjects,oldProjectOrder};
-    const QSet<QString> surviving(order.cbegin(),order.cend());
+    if (oldOrder.size()>order.size()) action.entries.reserve(oldOrder.size()-order.size());
+    qsizetype kept=0;
     for (qsizetype index=0; index<oldOrder.size(); ++index) {
         const auto& id=oldOrder[index];
-        if (!surviving.contains(id)) action.entries.append({entries.value(id)->config,index});
+        if (kept<order.size() && order[kept]==id) {
+            ++kept;
+            continue;
+        }
+        if (const auto it=entries.constFind(id); it!=entries.cend())
+            action.entries.append({(*it)->config,index});
     }
     return action;
 }
@@ -1381,20 +1547,25 @@ QJsonObject Service::reopenClosed() {
         if (!inspectionId.isEmpty() && !action.entries.isEmpty())
             return failure("Return to Preview before reopening another asset");
         QList<ClosedEntry> restoring;
+        restoring.reserve(action.entries.size());
         QSet<QString> missingProjects;
         QStringList ids;
+        ids.reserve(action.entries.size());
         QString inspected;
+        bool hasActionSelected=false;
+        const auto kIdV=QLatin1StringView("id"), kProjectV=QLatin1StringView("project"), kParentV=QLatin1StringView("parent"), kInspectionV=QLatin1StringView("inspection"), kEnabledV=QLatin1StringView("enabled");
         for (auto closed:action.entries) {
-            const auto id=closed.config["id"].toString();
+            const auto id=closed.config.value(kIdV).toString();
             if (entries.contains(id)) continue;
             if (const auto invalid=validate(closed.config,true); !invalid.isEmpty()) return failure(invalid);
-            const auto project=closed.config.value("project").toString();
-            if (!project.isEmpty() && !projects.contains(project)) {
+            const auto project=closed.config.value(kProjectV).toString();
+            if (!project.isEmpty() && !projects.contains(project) && !missingProjects.contains(project)) {
                 missingProjects.insert(project);
-                const auto parent=action.projects.value(project).toObject()["parent"].toString();
+                const auto parent=action.projects.value(project)[kParentV].toString();
                 if (!parent.isEmpty() && !projects.contains(parent)) missingProjects.insert(parent);
             }
-            if (closed.config.value("inspection").toObject()["enabled"].toBool()) inspected=id;
+            if (closed.config.value(kInspectionV)[kEnabledV].toBool()) inspected=id;
+            if (id==action.selected) hasActionSelected=true;
             ids.append(id);
             restoring.append(std::move(closed));
         }
@@ -1430,28 +1601,44 @@ QJsonObject Service::reopenClosed() {
             for (const auto& id:ids) entries.remove(id);
             order=oldOrder; selected=oldSelected; comparison=oldComparison;
         });
-        for (qsizetype index=0; index<action.projectOrder.size(); ++index) {
-            const auto& project=action.projectOrder[index];
-            if (!missingProjects.contains(project)) continue;
-            projects[project]=action.projects.value(project);
-            projectOrder.insert(std::min(index,projectOrder.size()),project);
-        }
-        for (const auto& project:missingProjects) {
-            const auto metadata=projects.value(project).toObject();
-            if (metadata.contains("parent")) {
-                const auto invalid=validateProjectParent(project,metadata["parent"]);
-                if (!invalid.isEmpty()) return failure(invalid);
+        if (!missingProjects.isEmpty()) {
+            QStringList nextProjectOrder;
+            nextProjectOrder.reserve(projectOrder.size()+missingProjects.size());
+            QStringList restoredProjects;
+            restoredProjects.reserve(missingProjects.size());
+            qsizetype existingProjectIndex=0;
+            for (qsizetype index=0; index<action.projectOrder.size(); ++index) {
+                const auto& project=action.projectOrder[index];
+                if (!missingProjects.contains(project)) continue;
+                projects.insert(project,action.projects.value(project));
+                restoredProjects.append(project);
+                while (nextProjectOrder.size()<index && existingProjectIndex<projectOrder.size())
+                    nextProjectOrder.append(projectOrder[existingProjectIndex++]);
+                nextProjectOrder.append(project);
             }
+            while (existingProjectIndex<projectOrder.size())
+                nextProjectOrder.append(projectOrder[existingProjectIndex++]);
+            projectOrder=std::move(nextProjectOrder);
+            if (const auto invalid=validateProjectParentsBulk(projects,restoredProjects); !invalid.isEmpty())
+                return failure(invalid);
         }
+        QStringList nextOrder;
+        nextOrder.reserve(order.size()+restoring.size());
+        qsizetype existingOrderIndex=0;
         for (qsizetype index=0; index<restoring.size(); ++index) {
             const auto& closed=restoring[index];
             const auto& id=ids[index];
             auto entry=std::make_shared<Entry>();
             entry->config=closed.config;
-            entries[id]=entry;
-            order.insert(std::min(closed.index,order.size()),id);
+            entries.insert(id,std::move(entry));
+            while (nextOrder.size()<closed.index && existingOrderIndex<order.size())
+                nextOrder.append(order[existingOrderIndex++]);
+            nextOrder.append(id);
         }
-        selected=ids.contains(action.selected)?action.selected:ids.last();
+        while (existingOrderIndex<order.size())
+            nextOrder.append(order[existingOrderIndex++]);
+        order=std::move(nextOrder);
+        selected=hasActionSelected?action.selected:ids.last();
         if (!inspected.isEmpty()) selected=inspected;
         comparison.clear();
         save();
@@ -1466,8 +1653,10 @@ QJsonObject Service::reopenClosed() {
             }
         }
         closeHistory.removeLast();
-        const QSet<QString> restoredSet(ids.cbegin(),ids.cend());
-        selectionHistory.removeIf([&restoredSet](const QString& id) { return restoredSet.contains(id); });
+        if (!selectionHistory.isEmpty()) {
+            const QSet<QString> restoredSet(ids.cbegin(),ids.cend());
+            selectionHistory.removeIf([&restoredSet](const QString& id) { return restoredSet.contains(id); });
+        }
         if (!oldSelected.isEmpty()) {
             selectionHistory.removeAll(oldSelected);
             selectionHistory.append(oldSelected);
@@ -1486,15 +1675,19 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
     QScopedValueRollback<bool> publication(backgroundPublication,backgroundPublication || protect);
     const auto rememberCrashContext = [this,&r] {
         QJsonArray previews;
+        const auto kId=QStringLiteral("id"), kPath=QStringLiteral("path"), kKind=QStringLiteral("kind"), kSettings=QStringLiteral("settings"), kStatus=QStringLiteral("status"), kActive=QStringLiteral("active");
         for (const auto& key:order) {
-            const auto& entry=*entries[key];
+            const auto it=entries.constFind(key);
+            if (it==entries.cend()) continue;
+            const auto& entry=**it;
             if (!entry.active && key!=selected && !comparison.contains(key)) continue;
-            previews.append(QJsonObject{{"id",key},{"path",entry.config["path"]},{"kind",entry.config["kind"]},
-                {"settings",entry.config["settings"]},{"status",entry.status},{"active",entry.active}});
+            previews.append(QJsonObject{{kId,key},{kPath,entry.config.value(QLatin1StringView("path"))},{kKind,entry.config.value(QLatin1StringView("kind"))},
+                {kSettings,entry.config.value(QLatin1StringView("settings"))},{kStatus,entry.status},{kActive,entry.active}});
         }
-        QJsonObject state{{"selected",selected},{"comparison",QJsonArray::fromStringList(comparison)},{"layout",layout},{"previews",previews}};
-        const auto method=r["method"].toString();
-        if (method!="ping" && method!="list") state["last_request"]=QJsonObject{{"method",method},{"id",r["id"]}};
+        QJsonObject state{{QStringLiteral("selected"),selected},{QStringLiteral("comparison"),QJsonArray::fromStringList(comparison)},{QStringLiteral("layout"),layout},{QStringLiteral("previews"),std::move(previews)}};
+        const auto method=r.value(QLatin1StringView("method")).toString();
+        if (method!=QLatin1StringView("ping") && method!=QLatin1StringView("list"))
+            state.insert(QStringLiteral("last_request"),QJsonObject{{QStringLiteral("method"),method},{kId,r.value(QLatin1StringView("id"))}});
         preview::CrashLog::context(state);
     };
     rememberCrashContext();
@@ -1505,7 +1698,13 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
         if (method=="ping") return success({{"pid",qint64(QCoreApplication::applicationPid())},{"protocol",1},{"platform",QGuiApplication::platformName()}});
         if (method=="list") {
             QJsonArray rows; int active=0;
-            for (const auto& key:order) { rows.append(describe(*entries[key])); active+=entries[key]->active; }
+            for (const auto& key:order) {
+                const auto it=entries.constFind(key);
+                if (it==entries.cend()) continue;
+                const auto& entry=**it;
+                rows.append(describe(entry));
+                active+=entry.active;
+            }
             return success({{"entries",rows},{"selected",selected},{"layout",layout},{"active",active},{"grid_size",gridSize},
                 {"presentation",window?window->presentation():QJsonObject{}},{"performance",runtimeTiming},{"cache",cache.metrics()},
                 {"protect_agent_view",protectView},{"incoming",incoming},
@@ -1525,17 +1724,29 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
                 (method=="quit" && !r["restarting"].toBool()) ||
                 (method=="restart_state" && r["action"]=="restore" && window && window->isVisible()) ||
                 (method=="theme" && r.contains("mode")) || (method=="annotations" && r["action"]=="restore")) return held();
-            auto removesVisibleContent=[&](const QString& target) {
-                if(protectsEntry(target))return true;
-                if(layout!="grid" || !comparison.isEmpty() || !window || !window->isVisible())return false;
-                const int index=order.indexOf(target), page=order.indexOf(selected)/pageSize();
-                return index>=0 && index<page*pageSize();
-            };
-            if(method=="remove" && removesVisibleContent(id))return held();
+            const bool checkGridPrefix=layout=="grid" && comparison.isEmpty() && window && window->isVisible();
+            const qsizetype gridPageStart=checkGridPrefix?(order.indexOf(selected)/pageSize())*pageSize():0;
+            if (method=="remove") {
+                if (protectsEntry(id)) return held();
+                if (gridPageStart>0) {
+                    const auto index=order.indexOf(id);
+                    if (index>=0 && index<gridPageStart) return held();
+                }
+            }
             if ((method=="settings" || method=="seek" || method=="camera_view" ||
                  method=="animation_step" || method=="reload") && protectsEntry(id)) return held();
-            if (method=="remove_many") for(const auto& target:r["ids"].toArray())
-                if(removesVisibleContent(target.toString()))return held();
+            if (method=="remove_many") {
+                QSet<QString> protectedPrefix;
+                if (gridPageStart>0) {
+                    const qsizetype limit=std::min(gridPageStart,order.size());
+                    protectedPrefix.reserve(limit);
+                    for (qsizetype i=0; i<limit; ++i) protectedPrefix.insert(order[i]);
+                }
+                for (const auto& target:r.value(QLatin1StringView("ids")).toArray()) {
+                    const auto targetId=target.toString();
+                    if (protectsEntry(targetId) || protectedPrefix.contains(targetId)) return held();
+                }
+            }
             if (method=="inspect" && r["action"]!="open" && r["action"]!="state" && r["action"]!="parts") return held();
         }
         if (method=="cache") {
@@ -1589,66 +1800,128 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             return success();
         }
         if (method=="project") {
-            if (r["action"].toString()=="list") return success({{"projects",projectRows()}});
-            if (!QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(id).hasMatch()) return failure("Invalid project ID");
-            if (r.contains("label") && (!r["label"].isString() || r["label"].toString().trimmed().isEmpty() || r["label"].toString().size()>256)) return failure("Project label must contain 1..256 characters");
-            if (r.contains("current") && (!r["current"].isString() || !entries.contains(r["current"].toString()) || entries[r["current"].toString()]->config.value("project")!=id)) return failure("Current preview must belong to the project");
-            const auto action=r["action"].toString("upsert");
-            if (action!="upsert" && action!="remove") return failure("Project action must be upsert, remove or list");
-            if(r.contains("parent")) {
-                const auto invalid=validateProjectParent(id,r["parent"]);
-                if(!invalid.isEmpty())return failure(invalid);
+            if (r.value(QLatin1StringView("action")).toString()==QLatin1StringView("list")) return success({{QStringLiteral("projects"),projectRows()}});
+            if (!isValidRegistryId(id)) return failure("Invalid project ID");
+            if (const auto labelVal=r.value(QLatin1StringView("label")); !labelVal.isUndefined()) {
+                const auto labelStr=labelVal.toString();
+                if (!labelVal.isString() || labelStr.trimmed().isEmpty() || labelStr.size()>256) return failure("Project label must contain 1..256 characters");
             }
-            if (protect && action=="remove" && id==projectFilterId) return held();
-            if (action=="remove") {
-                if (!projects.contains(id)) return failure("Unknown project");
-                for (const auto& entry:entries) if (entry->config.value("project")==id) return failure("Remove a project's previews before removing the project");
-                for(const auto& value:projects)if(value.toObject()["parent"]==id)return failure("Remove or move the project's groups first");
-            } else if (!projects.contains(id) && projects.size()>=MaxProjects) return projectLimitReached();
+            if (const auto currentVal=r.value(QLatin1StringView("current")); !currentVal.isUndefined()) {
+                const auto currentId=currentVal.toString();
+                const auto entryIt=entries.constFind(currentId);
+                if (!currentVal.isString() || entryIt==entries.cend() || (*entryIt)->config.value(QLatin1StringView("project")).toString()!=id)
+                    return failure("Current preview must belong to the project");
+            }
+            const auto action=r.value(QLatin1StringView("action")).toString(QStringLiteral("upsert"));
+            if (action!=QLatin1StringView("upsert") && action!=QLatin1StringView("remove")) return failure("Project action must be upsert, remove or list");
+            if (const auto parentVal=r.value(QLatin1StringView("parent")); !parentVal.isUndefined()) {
+                const auto invalid=validateProjectParent(id,parentVal);
+                if (!invalid.isEmpty()) return failure(invalid);
+            }
+            if (protect && action==QLatin1StringView("remove") && id==projectFilterId) return held();
+            const auto existingVal=projects.value(id);
+            const bool hasProject=existingVal.isObject();
+            if (action==QLatin1StringView("remove")) {
+                if (!hasProject) return failure("Unknown project");
+                const auto kProjectV=QLatin1StringView("project");
+                for (const auto& entry:std::as_const(entries))
+                    if (entry->config.value(kProjectV).toString()==id) return failure("Remove a project's previews before removing the project");
+                const auto kParentV=QLatin1StringView("parent");
+                for (const auto& value:std::as_const(projects))
+                    if (value[kParentV].toString()==id) return failure("Remove or move the project's groups first");
+            } else if (!hasProject && projects.size()>=MaxProjects) return projectLimitReached();
             const auto oldProjects=projects; const auto oldOrder=projectOrder; const auto oldFilter=projectFilterId;
-            if (action=="remove") { projects.remove(id); projectOrder.removeAll(id); if (projectFilterId==id) projectFilterId.clear(); }
-            else {
-                auto metadata=projects.value(id).toObject();
-                if (!projects.contains(id)) { metadata={{"label",id},{"current",""}}; projectOrder.append(id); }
-                for (const auto& key:{"label","current","parent"}) if (r.contains(key) && !(protect && QString(key)=="current")) metadata[key]=r[key];
-                projects[id]=metadata;
+            if (action==QLatin1StringView("remove")) {
+                projects.remove(id); projectOrder.removeOne(id);
+                if (projectFilterId==id) projectFilterId.clear();
+            } else {
+                auto metadata=hasProject
+                    ? existingVal.toObject()
+                    : QJsonObject{{QStringLiteral("label"),id},{QStringLiteral("current"),QString()}};
+                if (!hasProject) projectOrder.append(id);
+                if (const auto labelVal=r.value(QLatin1StringView("label")); !labelVal.isUndefined()) metadata.insert(QStringLiteral("label"),labelVal);
+                if (const auto currentVal=r.value(QLatin1StringView("current")); !currentVal.isUndefined() && !protect) metadata.insert(QStringLiteral("current"),currentVal);
+                if (const auto parentVal=r.value(QLatin1StringView("parent")); !parentVal.isUndefined()) metadata.insert(QStringLiteral("parent"),parentVal);
+                projects.insert(id,std::move(metadata));
             }
             try { save(); } catch (...) { projects=oldProjects; projectOrder=oldOrder; projectFilterId=oldFilter; throw; }
             reconcile();
-            auto result=protect && r.contains("current") ? notifyFiles({r["current"]}) : success();
-            result["id"]=id;
-            result["projects"]=projectRows();
+            auto result=protect && r.contains(QLatin1StringView("current")) ? notifyFiles({r.value(QLatin1StringView("current"))}) : success();
+            result.insert(QStringLiteral("id"),id);
+            result.insert(QStringLiteral("projects"),projectRows());
             return result;
         }
         if (method=="add") {
-            if (r.contains("make_current") && !r["make_current"].isBool()) return failure("make_current must be boolean");
-            if (r.contains("project_label") && (!r["project_label"].isString() || r["project_label"].toString().trimmed().isEmpty() || r["project_label"].toString().size()>256)) return failure("Invalid project label");
+            if (r.contains(QLatin1StringView("make_current")) && !r.value(QLatin1StringView("make_current")).isBool()) return failure("make_current must be boolean");
+            if (const auto labelVal=r.value(QLatin1StringView("project_label")); !labelVal.isUndefined()) {
+                const auto labelStr=labelVal.toString();
+                if (!labelVal.isString() || labelStr.trimmed().isEmpty() || labelStr.size()>256) return failure("Invalid project label");
+            }
+            const auto entryObj=r.value(QLatin1StringView("entry")).toObject();
             // The parent and group are part of the same registration transaction.
             const auto oldProjects=projects; const auto oldOrder=projectOrder;
             bool committed=false;
+            bool parentMetadataChanged=false;
             const auto rollback=qScopeGuard([&] { if(!committed) { projects=oldProjects; projectOrder=oldOrder; } });
-            if(r.contains("parent_project")) {
-                const auto parent=r["parent_project"].toString();
-                const auto group=r["entry"].toObject()["project"].toString();
-                if(!r["parent_project"].isString() || !QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(parent).hasMatch() || group.isEmpty())return failure("A parent project requires valid project and group IDs");
-                if(r.contains("parent_project_label") && (!r["parent_project_label"].isString() || r["parent_project_label"].toString().trimmed().isEmpty() || r["parent_project_label"].toString().size()>256))return failure("Invalid parent project label");
-                const int needed=(!projects.contains(parent)?1:0)+(!projects.contains(group)?1:0);
-                if(projects.size()+needed>MaxProjects)return projectLimitReached();
-                if(!projects.contains(parent)) { projects[parent]=QJsonObject{{"label",parent},{"current",""}}; projectOrder.append(parent); }
+            if (const auto parentVal=r.value(QLatin1StringView("parent_project")); !parentVal.isUndefined()) {
+                const auto parent=parentVal.toString();
+                const auto groupVal=entryObj.value(QLatin1StringView("project"));
+                const auto group=groupVal.toString();
+                if (!parentVal.isString() || !isValidRegistryId(parent) || !groupVal.isString() || !isValidRegistryId(group))
+                    return failure("A parent project requires valid project and group IDs");
+                if (const auto parentLabelVal=r.value(QLatin1StringView("parent_project_label")); !parentLabelVal.isUndefined()) {
+                    const auto parentLabel=parentLabelVal.toString();
+                    if (!parentLabelVal.isString() || parentLabel.trimmed().isEmpty() || parentLabel.size()>256)
+                        return failure("Invalid parent project label");
+                }
+                if (parent==group) return failure("Project parent must be a different existing project");
+                const auto existingParent=projects.value(parent);
+                const auto existingGroup=projects.value(group);
+                const bool hasParent=existingParent.isObject();
+                const bool hasGroup=existingGroup.isObject();
+                const int needed=(!hasParent?1:0)+(!hasGroup?1:0);
+                if (projects.size()+needed>MaxProjects) return projectLimitReached();
+                auto parentMeta=hasParent
+                    ? existingParent.toObject()
+                    : QJsonObject{{QStringLiteral("label"),parent},{QStringLiteral("current"),QString()}};
+                bool parentChanged=!hasParent;
+                if (const auto parentLabelVal=r.value(QLatin1StringView("parent_project_label")); !parentLabelVal.isUndefined()) {
+                    if (parentMeta.value(QLatin1StringView("label"))!=parentLabelVal) {
+                        parentMeta.insert(QStringLiteral("label"),parentLabelVal);
+                        parentChanged=true;
+                    }
+                }
+                if (!hasParent) {
+                    projects.insert(parent,parentMeta);
+                    projectOrder.append(parent);
+                    parentMetadataChanged=true;
+                }
                 const auto invalid=validateProjectParent(group,parent);
-                if(!invalid.isEmpty())return failure(invalid);
-                auto metadata=projects.value(parent).toObject();
-                if(r.contains("parent_project_label"))metadata["label"]=r["parent_project_label"];
-                projects[parent]=metadata;
-                if(!projects.contains(group)) { projects[group]=QJsonObject{{"label",group},{"current",""}}; projectOrder.append(group); }
-                metadata=projects.value(group).toObject(); metadata["parent"]=parent; projects[group]=metadata;
-            } else if(r.contains("parent_project_label"))return failure("parent_project_label requires parent_project");
-            auto result=add(r["entry"].toObject(),false,!protect && r["make_current"].toBool(true),r["project_label"].toString(),projects!=oldProjects);
-            committed=result["ok"].toBool();
+                if (!invalid.isEmpty()) return failure(invalid);
+                if (hasParent && parentChanged) {
+                    projects.insert(parent,std::move(parentMeta));
+                    parentMetadataChanged=true;
+                }
+                auto groupMeta=hasGroup
+                    ? existingGroup.toObject()
+                    : QJsonObject{{QStringLiteral("label"),group},{QStringLiteral("current"),QString()}};
+                bool groupChanged=!hasGroup;
+                if (!hasGroup) projectOrder.append(group);
+                if (groupMeta.value(QLatin1StringView("parent")).toString()!=parent) {
+                    groupMeta.insert(QStringLiteral("parent"),parent);
+                    groupChanged=true;
+                }
+                if (groupChanged) {
+                    projects.insert(group,std::move(groupMeta));
+                    parentMetadataChanged=true;
+                }
+            } else if (r.contains(QLatin1StringView("parent_project_label"))) return failure("parent_project_label requires parent_project");
+            auto result=add(entryObj,false,!protect && r.value(QLatin1StringView("make_current")).toBool(true),r.value(QLatin1StringView("project_label")).toString(),parentMetadataChanged);
+            committed=result.value(QLatin1StringView("ok")).toBool();
             if (protect && committed) {
-                auto notice=notifyFiles({result["id"]});
-                notice["id"]=result["id"];
-                if (result.contains("before_id")) notice["before_id"]=result["before_id"];
+                auto notice=notifyFiles({result.value(QLatin1StringView("id"))});
+                notice.insert(QStringLiteral("id"),result.value(QLatin1StringView("id")));
+                if (result.contains(QLatin1StringView("before_id"))) notice.insert(QStringLiteral("before_id"),result.value(QLatin1StringView("before_id")));
                 return notice;
             }
             return result;
@@ -1699,12 +1972,17 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             cache.clear(false,"close_all"); reconcile(); return success();
         }
         if (method=="remove_many") {
-            if (!r["ids"].isArray() || r["ids"].toArray().isEmpty() || r["ids"].toArray().size()>MaxPreviewRegistrations)
+            const auto rawIdsVal=r.value(QLatin1StringView("ids"));
+            const auto rawIds=rawIdsVal.toArray();
+            if (!rawIdsVal.isArray() || rawIds.isEmpty() || rawIds.size()>MaxPreviewRegistrations)
                 return failure(QStringLiteral("Close selected requires 1 to %1 preview IDs").arg(MaxPreviewRegistrations));
             QSet<QString> ids;
-            for (const auto& value:r["ids"].toArray()) {
-                if (!value.isString() || !entries.contains(value.toString())) return failure("Unknown preview in close selection");
-                ids.insert(value.toString());
+            ids.reserve(rawIds.size());
+            for (const auto& value:rawIds) {
+                if (!value.isString()) return failure("Unknown preview in close selection");
+                const auto itemId=value.toString();
+                if (!entries.contains(itemId)) return failure("Unknown preview in close selection");
+                ids.insert(itemId);
             }
             const auto previousOrder=order, previousComparison=comparison;
             const auto previousSelected=selected;
@@ -1712,12 +1990,11 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             order.removeIf([&ids](const QString& id) { return ids.contains(id); });
             if (ids.contains(selected)) {
                 selected.clear();
-                const QSet<QString> surviving(order.cbegin(),order.cend());
                 if (closeBehavior=="last") for (auto it=selectionHistory.crbegin();it!=selectionHistory.crend();++it)
-                    if (surviving.contains(*it)) { selected=*it; break; }
-                const int index=previousOrder.indexOf(previousSelected);
-                for (int i=index-1;selected.isEmpty() && i>=0;--i)
-                    if (surviving.contains(previousOrder[i])) selected=previousOrder[i];
+                    if (!ids.contains(*it) && entries.contains(*it)) { selected=*it; break; }
+                const auto index=previousOrder.indexOf(previousSelected);
+                for (qsizetype i=index-1;selected.isEmpty() && i>=0;--i)
+                    if (!ids.contains(previousOrder[i])) selected=previousOrder[i];
                 if (selected.isEmpty()) selected=order.value(0);
             }
             if (std::any_of(comparison.cbegin(),comparison.cend(),[&ids](const QString& id) { return ids.contains(id); })) comparison.clear();
@@ -1732,45 +2009,58 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             reconcile(); return success();
         }
         if (method=="open") {
-            if (!r["paths"].isArray() || r["paths"].toArray().size()>MaxPreviewRegistrations)
+            const auto rawPathsVal=r.value(QLatin1StringView("paths"));
+            const auto rawPaths=rawPathsVal.toArray();
+            if (!rawPathsVal.isArray() || rawPaths.size()>MaxPreviewRegistrations)
                 return failure(QStringLiteral("Open requires an array of at most %1 file paths").arg(MaxPreviewRegistrations));
             QStringList paths;
-            QMap<QString,QJsonObject> candidates;
-            QMap<QString,QString> byPath;
+            paths.reserve(rawPaths.size());
+            QHash<QString,QJsonObject> candidates;
+            QHash<QString,QString> byPath;
+            byPath.reserve(order.size()+rawPaths.size());
             QSet<QString> allocated;
-            for(const auto& id:order) {
-                const auto path=entries[id]->config["path"].toString();
-                if(!byPath.contains(path)) byPath.insert(path,id);
+            allocated.reserve(order.size()+rawPaths.size());
+            const auto kPathV=QLatin1StringView("path");
+            for (const auto& id:order) {
+                const auto it=entries.constFind(id);
+                if (it==entries.cend()) continue;
+                const auto path=(*it)->config.value(kPathV).toString();
+                if (!byPath.contains(path)) byPath.insert(path,id);
                 allocated.insert(id);
             }
             // Validate the whole batch before registering anything. Reopening
             // an existing path must preserve its generator, settings and camera.
-            for (const auto& value:r["paths"].toArray()) {
-                if (!value.isString() || value.toString().isEmpty() || !QFileInfo(value.toString()).isAbsolute())
+            for (const auto& value:rawPaths) {
+                if (!value.isString()) return failure("Open requires absolute file paths");
+                const auto rawPath=value.toString();
+                if (rawPath.isEmpty() || !QFileInfo(rawPath).isAbsolute())
                     return failure("Open requires absolute file paths");
-                const auto path=absolute(value.toString());
+                const auto path=absolute(rawPath);
                 if (QFileInfo(path).isDir()) return failure("Open requires files, not directories");
                 paths.append(path);
                 if (!byPath.contains(path)) {
-                    QJsonObject config{{"path",path}};
-                    for (const auto* key:{"codex","agy"}) if (r.contains(key)) config[key]=r[key];
+                    QJsonObject config{{QStringLiteral("path"),path}};
+                    for (const auto* key:{"codex","agy"}) if (r.contains(QLatin1StringView(key))) config[QLatin1StringView(key)]=r.value(QLatin1StringView(key));
                     auto error=validate(config);
                     if (!error.isEmpty()) return failure(error);
-                    config["settings"]=preferences.value(preferenceGroup(config["kind"].toString())).toObject();
+                    config.insert(QStringLiteral("settings"),preferences.value(preferenceGroup(config.value(QLatin1StringView("kind")).toString())).toObject());
                     error=validate(config);
                     if (!error.isEmpty()) return failure(error);
-                    while(allocated.contains(config["id"].toString()))
-                        config["id"]=QUuid::createUuid().toString(QUuid::Id128).left(12);
-                    const auto id=config["id"].toString();
-                    allocated.insert(id); byPath.insert(path,id);
-                    candidates.insert(path,config);
+                    auto candidateId=config.value(QLatin1StringView("id")).toString();
+                    while (allocated.contains(candidateId)) {
+                        candidateId=QUuid::createUuid().toString(QUuid::Id128).left(12);
+                        config.insert(QStringLiteral("id"),candidateId);
+                    }
+                    allocated.insert(candidateId); byPath.insert(path,candidateId);
+                    candidates.insert(path,std::move(config));
                 }
             }
             if (entries.size()+candidates.size()>MaxPreviewRegistrations) return previewLimitReached();
             QJsonArray ids;
             QStringList added;
+            added.reserve(candidates.size());
             const auto previousOrder=order;
-            QMap<QString,QJsonObject> previousConfigs;
+            QHash<QString,QJsonObject> previousConfigs;
             auto rollback=[&] {
                 for (auto it=previousConfigs.begin();it!=previousConfigs.end();++it) entries[it.key()]->config=it.value();
                 for (const auto& id:added) entries.remove(id);
@@ -1778,20 +2068,21 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             };
             const auto caller=agentOrigin(r);
             for (const auto& path:paths) {
-                const auto id=byPath[path];
-                if (!entries.contains(id)) {
-                    auto entry=std::make_shared<Entry>(); entry->config=candidates[path];
-                    entries.insert(id,entry); order.append(id); added.append(id);
-                } else if (!caller.isEmpty() && agentOrigin(entries[id]->config)!=caller) {
-                    auto updated=entries[id]->config;
-                    updated.remove("codex"); updated.remove("agy");
-                    updated[r.contains("agy")?"agy":"codex"]=caller;
+                const auto id=byPath.value(path);
+                const auto existingIt=entries.constFind(id);
+                if (existingIt==entries.cend()) {
+                    auto entry=std::make_shared<Entry>(); entry->config=candidates.value(path);
+                    entries.insert(id,std::move(entry)); order.append(id); added.append(id);
+                } else if (!caller.isEmpty() && agentOrigin((*existingIt)->config)!=caller) {
+                    auto updated=(*existingIt)->config;
+                    updated.remove(QLatin1StringView("codex")); updated.remove(QLatin1StringView("agy"));
+                    updated.insert(r.contains(QLatin1StringView("agy"))?QStringLiteral("agy"):QStringLiteral("codex"),caller);
                     if (QJsonDocument(updated).toJson(QJsonDocument::Compact).size()>8192) {
                         rollback();
                         return failure("Preview configuration exceeds 8 KiB");
                     }
-                    previousConfigs.insert(id,entries[id]->config);
-                    entries[id]->config=updated;
+                    previousConfigs.insert(id,(*existingIt)->config);
+                    (*existingIt)->config=std::move(updated);
                 }
                 ids.append(id);
             }
@@ -1809,7 +2100,7 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
                 auto result=notifyFiles(ids); result["ids"]=ids;
                 return result;
             }
-            if (!agentOrigin(r).isEmpty()) fallbackAgentOrigin=agentOrigin(r);
+            if (!caller.isEmpty()) fallbackAgentOrigin=caller;
             if(window && window->isVisible()) {
                 window->present();
                 if(!added.isEmpty() || changedSelection) reconcile();
@@ -1893,15 +2184,17 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             if (r.contains("selected")) selected=r["selected"].toString();
             // Entering Single may reveal a selection outside the old filter,
             // but an explicitly supplied filter is the caller's current intent.
-            if(next=="single" && entries.contains(selected) && !overviewOrder().contains(selected)) {
+            if(next=="single" && entries.contains(selected) && !overviewIncludes(*this,selected)) {
                 if(!r.contains("project_filter"))projectFilterId.clear();
-                if(!r.contains("overview_incoming_only") && !overviewOrder().contains(selected))overviewIncomingOnly=false;
+                if(!r.contains("overview_incoming_only") && !overviewIncludes(*this,selected))overviewIncomingOnly=false;
             }
-            if(next=="single" && r.contains("overview_incoming_only") && overviewIncomingOnly && !r.contains("selected")) {
-                const auto ids=overviewOrder(); if(!ids.contains(selected) && !ids.isEmpty())selected=ids.first();
+            if(next=="single" && r.contains("overview_incoming_only") && overviewIncomingOnly && !r.contains("selected") && !overviewIncludes(*this,selected)) {
+                const auto ids=overviewOrder(); if(!ids.isEmpty())selected=ids.first();
             }
             if (r.contains("layout") || r.contains("grid_size")) comparison.clear();
-            if(next=="gallery") { const auto ids=overviewOrder(); if(!ids.contains(selected))selected=ids.isEmpty()?QString():ids.first(); }
+            if(next=="gallery" && !overviewIncludes(*this,selected)) {
+                const auto ids=overviewOrder(); selected=ids.isEmpty()?QString():ids.first();
+            }
             try { save(); } catch (...) {
                 projectGridSize=oldProjectSize; projectFilterId=oldFilter; groupByProject=oldGrouping;
                 overviewUnviewedOnly=oldUnviewedOnly; overviewIncomingOnly=oldIncomingOnly;
@@ -1926,7 +2219,7 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
             const auto oldComparison=comparison;
             const auto oldProjects=projects; const auto oldProjectOrder=projectOrder;
             const auto destination=selected==id?closeTarget(id):selected;
-            order.removeAll(id);
+            order.removeOne(id);
             if (comparison.contains(id)) comparison.clear();
             selected=destination;
             try { save(); } catch (...) {
@@ -2514,74 +2807,303 @@ void Service::preloadReturnTarget(bool settled) {
     preloader.target(id,entry->config["kind"].toString(),entry->config["path"].toString(),dependencies(*entry));
 }
 QString Service::projectCurrent(const QString& project) const {
-    const auto current=projects.value(project).toObject()["current"].toString();
-    if (order.contains(current) && entries.value(current) && entries[current]->config.value("project").toString()==project) return current;
-    for (auto it=order.crbegin();it!=order.crend();++it)
-        if (entries[*it]->config.value("project").toString()==project) return *it;
+    const auto kProject=QLatin1StringView("project");
+    if (!project.isEmpty()) {
+        const auto current=projects.value(project)[QLatin1StringView("current")].toString();
+        if (!current.isEmpty()) {
+            const auto entryIt=entries.constFind(current);
+            if (entryIt!=entries.cend() && (*entryIt)->config.value(kProject).toString()==project && order.contains(current))
+                return current;
+        }
+    }
+    for (auto it=order.crbegin();it!=order.crend();++it) {
+        const auto entryIt=entries.constFind(*it);
+        if (entryIt!=entries.cend() && (*entryIt)->config.value(kProject).toString()==project) return *it;
+    }
     return {};
 }
 QString Service::validateProjectParent(const QString& id,const QJsonValue& value) const {
-    if(!value.isString())return "Project parent must be a project ID or an empty string";
+    if(!value.isString())return QStringLiteral("Project parent must be a project ID or an empty string");
     const auto parent=value.toString();
     if(parent.isEmpty())return {};
-    if(parent==id || !projects.contains(parent))return "Project parent must be a different existing project";
-    if(!projects.value(parent).toObject()["parent"].toString().isEmpty())return "Groups belong directly to a top-level project";
-    for(const auto& metadata:projects)if(metadata.toObject()["parent"]==id)return "A project containing groups cannot itself be a group";
+    const auto kParent=QLatin1StringView("parent");
+    const auto parentMeta=projects.value(parent);
+    if(parent==id || !parentMeta.isObject())return QStringLiteral("Project parent must be a different existing project");
+    if(!parentMeta[kParent].toString().isEmpty())return QStringLiteral("Groups belong directly to a top-level project");
+    if(!id.isEmpty() && projects.contains(id)) {
+        for(const auto& metadata:projects)
+            if(metadata[kParent].toString()==id)return QStringLiteral("A project containing groups cannot itself be a group");
+    }
     return {};
 }
 QStringList Service::orderedProjects() const {
+    if (projectOrder.size()<=1) return projectOrder;
+    const auto kParent=QLatin1StringView("parent");
     QHash<QString,QStringList> children;
     QStringList roots;
-    for(const auto& id:projectOrder) {
-        const auto parent=projects.value(id).toObject()["parent"].toString();
-        if(parent.isEmpty())roots.append(id);
-        else children[parent].append(id);
+    bool nested=false;
+    for (qsizetype i=0; i<projectOrder.size(); ++i) {
+        const auto& id=projectOrder[i];
+        const auto parent=projects.value(id)[kParent].toString();
+        if (parent.isEmpty()) {
+            if (nested) roots.append(id);
+        } else {
+            if (!nested) {
+                nested=true;
+                roots.reserve(projectOrder.size());
+                for (qsizetype j=0; j<i; ++j) roots.append(projectOrder[j]);
+            }
+            children[parent].append(id);
+        }
     }
+    if (!nested) return projectOrder;
     QStringList result;
     result.reserve(projectOrder.size());
-    for(const auto& id:roots) {
+    for (const auto& id : roots) {
         result.append(id);
-        result.append(children.value(id));
+        if (const auto it=children.constFind(id); it!=children.cend())
+            result.append(*it);
     }
     return result;
 }
 bool Service::matchesProject(const QString& project,const QString& filter) const {
-    return filter.isEmpty() || (filter=="@ungrouped"?project.isEmpty():project==filter || projects.value(project).toObject()["parent"]==filter);
+    if (filter.isEmpty()) return true;
+    if (filter==QLatin1StringView("@ungrouped")) return project.isEmpty();
+    return project==filter || (!project.isEmpty() && projects.value(project)[QLatin1StringView("parent")].toString()==filter);
 }
 QJsonArray Service::projectRows() const {
-    QJsonArray result; QMap<QString,QJsonArray> groups;
-    QHash<QString,QString> lastMembers;
-    QSet<QString> members;
-    for(const auto& asset:order) {
-        const auto& config=entries[asset]->config;
-        const auto project=config.value("project").toString();
-        groups[project].append(QJsonObject{{"id",asset},{"label",config["label"]}});
-        lastMembers[project]=asset; members.insert(asset);
-    }
-    auto append=[&](const QString& id,const QString& label) {
-        auto current=id.isEmpty()?ungroupedCurrent:projects.value(id).toObject()["current"].toString();
-        if(!members.contains(current) || entries[current]->config.value("project").toString()!=id) current=lastMembers.value(id);
-        const auto parent=projects.value(id).toObject()["parent"].toString();
-        result.append(QJsonObject{{"id",id},{"label",label},{"current",current},{"entries",groups.value(id)},
-            {"parent",parent},{"parent_label",projects.value(parent).toObject()["label"].toString()}});
+    const auto kId=QStringLiteral("id");
+    const auto kLabel=QStringLiteral("label");
+    const auto kCurrent=QStringLiteral("current");
+    const auto kEntries=QStringLiteral("entries");
+    const auto kParent=QStringLiteral("parent");
+    const auto kParentLabel=QStringLiteral("parent_label");
+    const auto kProjectV=QLatin1StringView("project");
+    const auto kLabelV=QLatin1StringView("label");
+    const auto kCurrentV=QLatin1StringView("current");
+    const auto kParentV=QLatin1StringView("parent");
+
+    struct RowState {
+        QString id;
+        QString label;
+        QString savedCurrent;
+        QString parent;
+        QString parentLabel;
+        QString lastMember;
+        QJsonArray members;
+        bool currentValid=false;
     };
-    for (const auto& id:orderedProjects()) append(id,projects.value(id).toObject()["label"].toString());
-    if(groups.contains({})) append({},"Ungrouped");
+
+    const qsizetype projectCount=projectOrder.size();
+    QList<RowState> rows;
+    rows.reserve(projectCount);
+    QHash<QString,qsizetype> indexById;
+    indexById.reserve(projectCount);
+    QList<qsizetype> roots;
+    QHash<QString,QList<qsizetype>> childrenByParent;
+    bool nested=false;
+
+    for (qsizetype i=0; i<projectCount; ++i) {
+        const auto& id=projectOrder[i];
+        const auto meta=projects.value(id).toObject();
+        RowState row;
+        row.id=id;
+        row.label=meta.value(kLabelV).toString();
+        row.savedCurrent=meta.value(kCurrentV).toString();
+        row.parent=meta.value(kParentV).toString();
+        if (row.parent.isEmpty()) {
+            if (nested) roots.append(i);
+        } else {
+            if (!nested) {
+                nested=true;
+                roots.reserve(projectCount);
+                for (qsizetype j=0; j<i; ++j) roots.append(j);
+            }
+            childrenByParent[row.parent].append(i);
+        }
+        indexById.insert(id,i);
+        rows.append(std::move(row));
+    }
+    if (nested) {
+        for (auto& row : rows) {
+            if (!row.parent.isEmpty()) {
+                if (const auto pit=indexById.constFind(row.parent); pit!=indexById.cend())
+                    row.parentLabel=rows[*pit].label;
+            }
+        }
+    }
+
+    RowState ungrouped;
+    ungrouped.label=QStringLiteral("Ungrouped");
+    ungrouped.savedCurrent=ungroupedCurrent;
+
+    QString lastProject;
+    RowState* lastBucket=nullptr;
+    for (const auto& asset : order) {
+        const auto entryIt=entries.constFind(asset);
+        if (entryIt==entries.cend()) continue;
+        const auto& config=(*entryIt)->config;
+        const auto project=config.value(kProjectV).toString();
+        RowState* bucket=nullptr;
+        if (project.isEmpty()) bucket=&ungrouped;
+        else if (lastBucket && project==lastProject) bucket=lastBucket;
+        else if (const auto idxIt=indexById.constFind(project); idxIt!=indexById.cend()) {
+            bucket=&rows[*idxIt];
+            lastProject=project;
+            lastBucket=bucket;
+        } else continue;
+        bucket->members.append(QJsonObject{{kId,asset},{kLabel,config.value(kLabelV)}});
+        bucket->lastMember=asset;
+        if (!bucket->currentValid && asset==bucket->savedCurrent) bucket->currentValid=true;
+    }
+
+    QJsonArray result;
+    auto emitRow=[&](RowState& row) {
+        const QString& effectiveCurrent=row.currentValid?row.savedCurrent:row.lastMember;
+        // Keys inserted in sorted order to avoid element shifts in QCborContainerPrivate.
+        result.append(QJsonObject{
+            {kCurrent,effectiveCurrent},
+            {kEntries,std::move(row.members)},
+            {kId,row.id},
+            {kLabel,row.label},
+            {kParent,row.parent},
+            {kParentLabel,row.parentLabel},
+        });
+    };
+    if (!nested) {
+        for (auto& row : rows) emitRow(row);
+    } else {
+        for (const qsizetype rootIndex : roots) {
+            emitRow(rows[rootIndex]);
+            if (const auto cit=childrenByParent.constFind(rows[rootIndex].id); cit!=childrenByParent.cend()) {
+                for (const qsizetype childIndex : *cit) emitRow(rows[childIndex]);
+            }
+        }
+    }
+    if (!ungrouped.members.isEmpty()) emitRow(ungrouped);
     return result;
 }
 QStringList Service::overviewOrder() const {
     const auto source=overviewIncomingOnly?incomingEntryIds():order;
-    QStringList result;
-    auto accepts=[&](const QString& id) {
-        const auto project=entries[id]->config.value("project").toString();
-        return matchesProject(project,projectFilterId);
-    };
-    if (groupByProject) {
-        QHash<QString,QStringList> groups;
-        for(const auto& id:source) if(accepts(id)) groups[entries[id]->config.value("project").toString()].append(id);
-        for(const auto& project:orderedProjects()) result.append(groups.value(project));
-        result.append(groups.value({}));
-    } else for (const auto& id:source) if (accepts(id)) result.append(id);
+    if (source.isEmpty()) return {};
+    if (projectFilterId.isEmpty() && !groupByProject) return source;
+    const auto kProject=QLatin1StringView("project");
+    if (projectFilterId==QLatin1StringView("@ungrouped")) {
+        QStringList result;
+        result.reserve(source.size());
+        for (const auto& id : source) {
+            const auto it=entries.constFind(id);
+            if (it!=entries.cend() && (*it)->config.value(kProject).toString().isEmpty())
+                result.append(id);
+        }
+        return result;
+    }
+    if (!projectFilterId.isEmpty()) {
+        const auto kParent=QLatin1StringView("parent");
+        const auto filterValue=projects.value(projectFilterId);
+        if (groupByProject && !filterValue.isObject()) return {};
+        // Collect matching projects in hierarchy order: [filter, direct children in projectOrder].
+        // A child group cannot have nested children, so skip scanning projectOrder for it.
+        QStringList matchingOrder;
+        if (filterValue.isObject() && filterValue[kParent].toString().isEmpty()) {
+            for (const auto& pid : projectOrder) {
+                if (pid!=projectFilterId && projects.value(pid)[kParent].toString()==projectFilterId) {
+                    if (matchingOrder.isEmpty()) matchingOrder.append(projectFilterId);
+                    matchingOrder.append(pid);
+                }
+            }
+        }
+        if (matchingOrder.isEmpty()) {
+            QStringList result;
+            for (const auto& id : source) {
+                const auto it=entries.constFind(id);
+                if (it!=entries.cend() && (*it)->config.value(kProject).toString()==projectFilterId)
+                    result.append(id);
+            }
+            return result;
+        }
+        if (!groupByProject) {
+            QSet<QString> matching(matchingOrder.cbegin(),matchingOrder.cend());
+            QStringList result;
+            for (const auto& id : source) {
+                const auto it=entries.constFind(id);
+                if (it!=entries.cend() && matching.contains((*it)->config.value(kProject).toString()))
+                    result.append(id);
+            }
+            return result;
+        }
+        const qsizetype bucketCount=matchingOrder.size();
+        QHash<QString,qsizetype> slotByProject;
+        slotByProject.reserve(bucketCount);
+        for (qsizetype i=0; i<bucketCount; ++i) slotByProject.insert(matchingOrder[i],i);
+        QList<qsizetype> counts(bucketCount,0);
+        QList<qsizetype> entrySlot(source.size(),-1);
+        qsizetype total=0;
+        for (qsizetype i=0; i<source.size(); ++i) {
+            const auto entryIt=entries.constFind(source[i]);
+            if (entryIt==entries.cend()) continue;
+            const auto slotIt=slotByProject.constFind((*entryIt)->config.value(kProject).toString());
+            if (slotIt!=slotByProject.cend()) {
+                entrySlot[i]=*slotIt;
+                ++counts[*slotIt];
+                ++total;
+            }
+        }
+        if (!total) return {};
+        qsizetype cursor=0;
+        for (qsizetype& c : counts) { const qsizetype n=c; c=cursor; cursor+=n; }
+        QStringList result(total);
+        for (qsizetype i=0; i<source.size(); ++i) {
+            if (const qsizetype slot=entrySlot[i]; slot>=0) result[counts[slot]++]=source[i];
+        }
+        return result;
+    }
+    // Grouped all-project Overview / Home bundle order: projects in hierarchy order, Ungrouped last.
+    if (projectOrder.isEmpty()) {
+        QStringList result;
+        result.reserve(source.size());
+        for (const auto& id : source) {
+            const auto it=entries.constFind(id);
+            if (it!=entries.cend() && (*it)->config.value(kProject).toString().isEmpty())
+                result.append(id);
+        }
+        return result;
+    }
+    const auto ordered=orderedProjects();
+    const qsizetype projectCount=ordered.size();
+    QHash<QString,qsizetype> slotByProject;
+    slotByProject.reserve(projectCount);
+    for (qsizetype i=0; i<projectCount; ++i) slotByProject.insert(ordered[i],i);
+    QList<qsizetype> counts(projectCount+1,0);
+    QList<qsizetype> entrySlot(source.size(),-1);
+    qsizetype total=0;
+    QString lastProject;
+    qsizetype lastSlot=-1;
+    for (qsizetype i=0; i<source.size(); ++i) {
+        const auto entryIt=entries.constFind(source[i]);
+        if (entryIt==entries.cend()) continue;
+        const auto project=(*entryIt)->config.value(kProject).toString();
+        qsizetype slot=-1;
+        if (project.isEmpty()) slot=projectCount;
+        else if (lastSlot>=0 && project==lastProject) slot=lastSlot;
+        else if (const auto slotIt=slotByProject.constFind(project); slotIt!=slotByProject.cend()) {
+            slot=*slotIt;
+            lastProject=project;
+            lastSlot=slot;
+        }
+        if (slot>=0) {
+            entrySlot[i]=slot;
+            ++counts[slot];
+            ++total;
+        }
+    }
+    if (!total) return {};
+    qsizetype cursor=0;
+    for (qsizetype& c : counts) { const qsizetype n=c; c=cursor; cursor+=n; }
+    QStringList result(total);
+    for (qsizetype i=0; i<source.size(); ++i) {
+        if (const qsizetype slot=entrySlot[i]; slot>=0) result[counts[slot]++]=source[i];
+    }
     return result;
 }
 void Service::reconcile() {

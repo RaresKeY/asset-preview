@@ -59,6 +59,13 @@ class ProjectsIntegration(OverviewIntegration):
         self.restart_stopped()
 
         full = rf'Project limit reached \({limit}\)'
+        with self.assertRaisesRegex(RuntimeError, r'different existing project'):
+            self.rpc({'method': 'add', 'entry': {'id': 'self-parent', 'path': str(self.root / 'self-parent.png'), 'project': 'same-id'},
+                      'parent_project': 'same-id'})
+        with self.assertRaisesRegex(RuntimeError, r'valid project and group IDs'):
+            self.rpc({'method': 'add', 'entry': {'id': 'bad-group', 'path': str(self.root / 'bad-group.png'), 'project': '../bad'},
+                      'parent_project': 'valid-parent'})
+        self.assertEqual(len(self.projects()), limit - 1)
         with self.assertRaisesRegex(RuntimeError, full):
             self.rpc({'method': 'add', 'entry': {'id': 'pair-child', 'path': str(self.root / 'pair-child.png'), 'project': 'new-group'},
                       'parent_project': 'new-parent'})
@@ -142,6 +149,128 @@ class ProjectsIntegration(OverviewIntegration):
         finally: registry.rmdir(); backup.rename(registry)
         self.rpc({'method':'project','id':'characters','parent':''})
         self.assertEqual(self.projects()['characters']['parent'],'')
+
+    def test_parent_survives_in_memory_for_waiting_child_and_persists_cleanly(self):
+        # Removing a parent's last direct preview while a session-only waiting child
+        # still references it must keep the parent in memory (preventing a dangling
+        # parent and corrupted save on later population), without persisting empty rows.
+        self.send('flagship','fleet')
+        self.rpc({'method':'project','id':'fleet','label':'Fleet'})
+        self.rpc({'method':'project','id':'ships','parent':'fleet','label':'Ships'})
+        self.rpc({'method':'remove','id':'flagship'})
+        self.assertEqual(list(self.projects()),['fleet','ships'])
+        self.assertEqual(self.projects()['fleet']['current'],'')
+        self.assertEqual(self.projects()['ships']['parent'],'fleet')
+        registry=self.fixture.state_dir/'previews.json'
+        self.assertEqual(json.loads(registry.read_text())['projects'],[])
+        self.send('hull','ships')
+        saved_projects=[p['id'] for p in json.loads(registry.read_text())['projects']]
+        self.assertEqual(saved_projects,['fleet','ships'])
+        self.restart()
+        self.assertEqual(list(self.projects()),['fleet','ships'])
+        self.assertEqual(self.projects()['ships']['parent'],'fleet')
+        self.assertEqual(self.projects()['ships']['current'],'hull')
+        # A childless project still prunes immediately when its last member closes.
+        self.send('solo-item','solo')
+        self.rpc({'method':'remove','id':'solo-item'})
+        self.assertNotIn('solo',self.projects())
+        # Session-only parent/waiting-child pairs that stay empty still drop on restart.
+        self.send('temp-direct','temp-parent')
+        self.rpc({'method':'project','id':'temp-child','parent':'temp-parent','label':'Waiting child'})
+        self.rpc({'method':'remove','id':'temp-direct'})
+        self.assertIn('temp-parent',self.projects())
+        self.assertIn('temp-child',self.projects())
+        self.restart()
+        self.assertNotIn('temp-parent',self.projects())
+        self.assertNotIn('temp-child',self.projects())
+        self.assertEqual(list(self.projects()),['fleet','ships'])
+
+    def test_bundle_hierarchy_queries_filters_and_undo_parity(self):
+        # Interleave direct parent entries, multi-member sibling groups, single-member
+        # groups, flat projects and ungrouped previews to verify counting-sort ordering,
+        # home bundles, descendant/leaf filters, single membership checks and undo merges.
+        self.rpc({'method':'project','id':'fleet','label':'Fleet'})
+        self.rpc({'method':'project','id':'ships','parent':'fleet','label':'Ships'})
+        self.rpc({'method':'project','id':'gear','parent':'fleet','label':'Gear'})
+        self.rpc({'method':'project','id':'solo','label':'Solo'})
+        self.rpc({'method':'project','id':'studio','label':'Studio'})
+        self.rpc({'method':'project','id':'props','parent':'studio','label':'Props'})
+        self.rpc({'method':'project','id':'waiting','label':'Waiting'})
+        registrations=[
+            ('f1','fleet'),('s1','ships'),('u1',''),('g1','gear'),
+            ('p1','props'),('solo1','solo'),('f2','fleet'),('s2','ships'),
+            ('u2',''),('p2','props'),('solo2','solo'),('s3','ships'),
+        ]
+        for key,project in registrations:
+            self.send(key,project,current=(key in ('f1','s1','g1','p1','solo1')))
+        # Unchanged reconnect must keep explicit current pointers and hierarchy metadata.
+        self.rpc({'method':'add','entry':{'id':'s2','path':str(self.root/'s2.png'),'project':'ships'},'make_current':False})
+        rows=self.state()['projects']
+        self.assertEqual([r['id'] for r in rows],['fleet','ships','gear','solo','studio','props','waiting',''])
+        by_id={r['id']:r for r in rows}
+        self.assertEqual(by_id['fleet']['current'],'f1')
+        self.assertEqual([e['id'] for e in by_id['fleet']['entries']],['f1','f2'])
+        self.assertEqual(by_id['ships']['current'],'s1')
+        self.assertEqual(by_id['ships']['parent'],'fleet')
+        self.assertEqual(by_id['ships']['parent_label'],'Fleet')
+        self.assertEqual([e['id'] for e in by_id['ships']['entries']],['s1','s2','s3'])
+        self.assertEqual(by_id['waiting']['entries'],[])
+        self.assertEqual(by_id['']['entries'][0]['id'],'u1')
+        self.assertEqual([e['id'] for e in by_id['']['entries']],['u1','u2'])
+
+        # Home grouped Overview preserves parent direct bundle ("All Fleet") and sibling covers.
+        self.overview()
+        def grid(): return self.state()['presentation']['overview']
+        home=grid()
+        self.assertEqual([g['id'] for g in home['groups']],['fleet','solo','studio',''])
+        self.assertEqual(home['items'],7)
+        first_tiles=home['tiles'][:3]
+        self.assertEqual([(t['id'],t['project'],t['label'],t['bundle_size']) for t in first_tiles],[
+            ('f1','fleet','All Fleet',6),
+            ('s1','ships','Ships',3),
+            ('g1','gear','g1.png',0),
+        ])
+        self.assertEqual(first_tiles[0]['y'],first_tiles[1]['y'])
+        self.assertEqual(first_tiles[1]['y'],first_tiles[2]['y'])
+
+        # Descendant parent filter (grouped vs flat), child leaf filter and @ungrouped filter.
+        self.rpc({'method':'layout','layout':'gallery','group_projects':True,'project_filter':'fleet'})
+        self.assertEqual([t['id'] for t in grid()['tiles']],['f1','f2','s1','s2','s3','g1'])
+        self.assertEqual(self.state()['selected'],'f1')
+        self.rpc({'method':'select','id':'s2'})
+        self.assertEqual(self.state()['project_filter'],'fleet')
+        self.rpc({'method':'layout','layout':'single'})
+        self.assertEqual(self.state()['project_filter'],'fleet')
+        self.rpc({'method':'zoom','id':'solo1'})
+        self.assertEqual(self.state()['project_filter'],'')
+
+        self.rpc({'method':'layout','layout':'gallery','group_projects':False,'project_filter':'fleet'})
+        self.assertEqual([t['id'] for t in grid()['tiles']],['f1','s1','g1','f2','s2','s3'])
+        self.rpc({'method':'layout','layout':'gallery','group_projects':True,'project_filter':'ships'})
+        self.assertEqual([t['id'] for t in grid()['tiles']],['s1','s2','s3'])
+        self.rpc({'method':'layout','layout':'gallery','group_projects':True,'project_filter':'@ungrouped'})
+        self.assertEqual([t['id'] for t in grid()['tiles']],['u1','u2'])
+        self.rpc({'method':'zoom','id':'u2'})
+        self.assertEqual(self.state()['project_filter'],'@ungrouped')
+        self.rpc({'method':'zoom','id':'f1'})
+        self.assertEqual(self.state()['project_filter'],'')
+
+        # Partial remove_many + reopen restores exact interleaved order and project hierarchy.
+        expected_ids=[key for key,_ in registrations]
+        self.rpc({'method':'remove_many','ids':['f1','s2','p1','p2','u1']})
+        self.assertNotIn('props',self.projects())
+        self.rpc({'method':'reopen'})
+        self.assertEqual([e['id'] for e in self.state()['entries']],expected_ids)
+        self.assertEqual(self.projects()['props']['parent'],'studio')
+        self.assertEqual(self.projects()['props']['label'],'Props')
+        # Close all + reopen restores full hierarchy order and labels (excluding session waiting).
+        self.rpc({'method':'close_all'})
+        self.assertEqual(self.projects(),{})
+        self.rpc({'method':'reopen'})
+        self.assertEqual([e['id'] for e in self.state()['entries']],expected_ids)
+        self.assertEqual([r['id'] for r in self.state()['projects']],['fleet','ships','gear','solo','studio','props',''])
+        self.assertEqual(self.projects()['ships']['parent'],'fleet')
+        self.assertEqual(self.projects()['props']['parent'],'studio')
 
     def test_group_registration_is_atomic_and_metadata_reconnect_is_saved(self):
         path=self.root/'waiting.png'

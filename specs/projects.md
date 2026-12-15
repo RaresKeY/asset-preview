@@ -56,9 +56,12 @@ empty container-only panes and shows each group's own current preview.
 
 Version-1 saved project rows retain optional `parent`. A parent with populated
 groups persists even without a direct preview. Empty waiting groups remain
-session-only; startup retains populated groups and their parents, pruning other
-empty entries. Undo records include the parent label/order so Close all followed
-by reopen restores the hierarchy. Legacy flat registries need no migration.
+session-only; a parent that loses its last direct preview stays in memory with
+an empty current pointer while any session-only waiting child still references
+it (neither empty row persists until populated), preventing dangling parents.
+Startup retains populated groups and their parents, pruning other empty entries.
+Undo records include the parent label/order so Close all followed by reopen
+restores the hierarchy. Legacy flat registries need no migration.
 `list.projects` adds `parent`/`parent_label`; Overview headings report `nested`;
 explorer folder rows report `parent` alongside their direct `files`.
 
@@ -193,10 +196,15 @@ creation order, with Ungrouped last. They honor the Overview grouping toggle
 and project filter; flat mode follows registration order. Navigation clamps at
 the first and last displayed preview.
 
-Grouped navigation derives asset IDs directly from project/member order without
-building the public project JSON. Project listings collect membership and fallback
-current IDs in one registry pass, preserving valid explicit currents and empty
-groups. Both paths derive fresh state without a retained grouping cache.
+Grouped navigation and home/bundle ordering derive asset IDs directly from
+project/member order using linear single-pass counting placement (with zero-copy
+flat/unfiltered and leaf-filter fast paths) without building public project JSON
+or per-project temporary lists. Single-entry visibility checks evaluate project
+and incoming filters directly without materializing the full display order.
+Project listings, saves, startup validation/pruning and undo order merges resolve
+membership, hierarchy order and fallback current IDs in linear passes over
+projects and entries. All registry queries derive fresh state without a retained
+grouping cache.
 
 Stable marks share `projectIcon` across group headers, filters and live panes.
 Version-1 mapping is FNV-1a over UTF-16 `project:<id>`, four native vector motifs
