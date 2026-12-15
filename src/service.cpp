@@ -260,9 +260,9 @@ public:
         // Small native overlays share the container's stacking context with the
         // embedded OpenGL window. A full-window overlay would intercept orbiting.
         setNativeOverlay(header,native);
-        const QString style="QFrame#viewOverlay {background:#15191f;border:1px solid #48505a;border-radius:12px;}"
+        const QString style="QFrame#viewOverlay {background:#15191f;border:1px solid #48505a;border-radius:4px;}"
             "QFrame#viewOverlay QLabel {color:#e8edf3;background:transparent;border:none;}"
-            "QToolButton {color:#e8edf3;background:transparent;border:1px solid transparent;border-radius:9px;padding:2px;}"
+            "QToolButton {color:#e8edf3;background:transparent;border:1px solid transparent;border-radius:4px;padding:2px;}"
             "QToolButton:hover {background:#394453;} QToolButton:pressed {background:#485566;}"
             "QToolButton:focus {border-color:#62e7d5;}"
             "QToolButton:checked {background:#183837;border-color:#62e7d5;}";
@@ -273,7 +273,7 @@ public:
         auto font=name->font(); font.setBold(true); name->setFont(font); row->addWidget(name,1);
         controls=new QFrame(this); controls->setObjectName("viewOverlay"); setNativeOverlay(controls,native);
         controls->setStyleSheet(style);
-        auto* buttons=new QHBoxLayout(controls); buttons->setContentsMargins(3,1,3,1); buttons->setSpacing(3);
+        auto* buttons=new QHBoxLayout(controls); buttons->setContentsMargins(3,1,3,1); buttons->setSpacing(1);
         fit=new QToolButton(controls); fit->setText("Fit"); fit->setToolTip("Fit camera / image (also double click)");
         reset=new QToolButton(controls); reset->setText("Reset"); reset->setToolTip("Reset camera angle, pan and zoom");
         reset->setAccessibleName("Reset camera"); reset->hide();
@@ -288,7 +288,7 @@ public:
         buttons->addWidget(selectBox);
         footer=new LoadingLabel(this); footer->setTextFormat(Qt::PlainText); setNativeOverlay(footer,native);
         footer->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        footer->setStyleSheet("color:#e8edf3;background:#15191f;border:1px solid #48505a;border-radius:9px;padding:2px 7px;");
+        footer->setStyleSheet("color:#e8edf3;background:#15191f;border:1px solid #48505a;border-radius:4px;padding:2px 5px;");
         triangles=new QLabel(this); triangles->setTextFormat(Qt::PlainText); setNativeOverlay(triangles,native);
         triangles->setStyleSheet(footer->styleSheet()); triangles->setAccessibleName("Triangle count"); triangles->hide();
         if(kind=="model" || kind=="material") for(const auto& text:{"Perspective","Front","Right","Top"}) {
@@ -503,7 +503,7 @@ private:
             return;
         }
         name->ensurePolished(); footer->ensurePolished(); triangles->ensurePolished(); controls->ensurePolished();
-        const int inset=6;
+        const int inset=4;
         const bool dense=width()<300;
         fit->setVisible(!dense && presentation.fit); remove->setVisible(!dense);
         reset->setVisible(presentation.resetCamera && !dense);
@@ -4193,8 +4193,7 @@ void PreviewWindow::hoverCard(const QString& id,const QPoint& position,bool expl
 bool PreviewWindow::eventFilter(QObject* object,QEvent* event) {
     if(object==previewBody && filterRow && overviewSearch &&
        (event->type()==QEvent::Resize || event->type()==QEvent::LayoutRequest)) {
-        const auto available=previewBody->contentsRect().width()-previewBody->layout()->contentsMargins().left()
-                             -previewBody->layout()->contentsMargins().right();
+        const int available=previewBody->contentsRect().marginsRemoved(previewBody->layout()->contentsMargins()).width();
         const int required=projectTools->minimumSizeHint().width()+filterRow->spacing()
                            +std::max(180,overviewSearch->sizeHint().width());
         const auto direction=available<required?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight;

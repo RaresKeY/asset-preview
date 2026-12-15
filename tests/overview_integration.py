@@ -893,6 +893,29 @@ class OverviewIntegration(unittest.TestCase):
         self.assertFalse(scratch.exists(),'the next locked service startup reclaims its orphaned job and intermediates')
 
     @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_compact_overview_reflows_without_losing_members(self):
+        for index in range(21):
+            self.image(f'fleet-{index}', size=32)
+        self.overview()
+        display=XInput()
+        self.addCleanup(display.close)
+        display.x.XResizeWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_uint,ctypes.c_uint]
+        for width in (1916,565,1916):
+            display.x.XResizeWindow(display.display,display.window,width,720)
+            display.x.XFlush(display.display)
+            def resized():
+                p=self.rpc({'method':'list'})['presentation']
+                return p['overview'] if p['width']==width else None
+            grid=harness.eventually(resized)
+            self.assertEqual(grid['items'],21)
+            if width==1916:
+                self.assertGreaterEqual(grid['columns'],11)
+                self.assertEqual(len({tile['y'] for tile in grid['tiles']}),2)
+                self.assertEqual(len(grid['tiles']),21)
+            else:
+                self.assertLessEqual(grid['columns'],3)
+
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
     def test_thumbnail_resize_cancels_an_offscreen_tile_and_retries_on_return(self):
         for index in range(10): self.image(f'image-{index}')
         self.rpc({'method':'add','entry':{'id':'last-model','kind':'model','path':str(self.fixture.model)}})
