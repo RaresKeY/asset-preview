@@ -192,6 +192,12 @@ in single view through atomic `zoom`. Arrows/Home/End and scrolling navigate;
 failed saves preserve selection/layout. Palette styling, elided labels and full
 path tooltips follow the application.
 
+Reflow builds ordered row bounds and a registration index. Painting, hover,
+scroll and demand use the intersecting rows. Only visible headings borrow
+Gallery and close buttons from a reusable pool. Home cards have a minimum
+width of 162 logical pixels and a 5 px gutter. At 1916 px, 21 single-project
+cards occupy two rows. Gallery uses a narrower 110 px minimum and 4 px gaps.
+
 Overview and Gallery paint translucent rounded cards on an opaque gradient.
 The content well clips thumbnail corners and the selection ring stays outside
 the image. Bundle covers carry a stack mark, member count and chevron.
