@@ -187,7 +187,7 @@ reclamation records and absence of continuing idle logging.
 The layout picker, View > All Open Previews, Ctrl+0 and `layout overview` select
 one compact scrollable view of all registrations, including missing outputs.
 It persists separately from live 2×2/3×3/4×4 grids, activates zero ordinary
-previews and stops their players/generators. Click, Enter or Space opens a tile
+previews and stops their players/generators. Home [bundle cards](projects.md) open a filtered Gallery and reuse one member thumbnail. Click, Enter or Space opens an individual tile
 in single view through atomic `zoom`. Arrows/Home/End and scrolling navigate;
 failed saves preserve selection/layout. Palette styling, elided labels and full
 path tooltips follow the application.

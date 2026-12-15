@@ -76,7 +76,8 @@ void OverviewGrid::setMarked(const QSet<QString>& ids) {
     if (checked==ids) return;
     checked=ids; viewport()->update();
 }
-void OverviewGrid::setItems(QList<Item> next,const QString& id,bool groups,bool onlyUnviewed,bool onlyIncoming) {
+void OverviewGrid::setItems(QList<Item> next,const QString& id,bool groups,bool onlyUnviewed,bool onlyIncoming,bool home) {
+    bundleHome=home;
     if (unviewedOnly!=onlyUnviewed || incomingOnly!=onlyIncoming) viewport()->update();
     unviewedOnly=onlyUnviewed;
     incomingOnly=onlyIncoming;
@@ -93,12 +94,43 @@ void OverviewGrid::setSearchText(const QString& text,const QString& selected) {
 }
 QStringList OverviewGrid::itemIds() const {
     QStringList ids;
-    for (const auto& item:items) ids.append(item.id);
+    for (const auto& item:items) if(!item.bundleSize) ids.append(item.id);
     return ids;
 }
 void OverviewGrid::applyItems(const QString& id,bool groups) {
     QList<Item> next;
-    if (!searching()) next=allItems;
+    QString target=id;
+    const bool collapse=bundleHome && groups && !searching() && !unviewedOnly && !incomingOnly;
+    if (collapse) {
+        // A root Gallery also contains its subgroups. Count exactly what opens.
+        struct Summary { int size=0; bool viewed=true; };
+        QHash<QString,Summary> totals;
+        for(const auto& item:allItems) {
+            auto include=[&](const QString& project) {
+                auto& summary=totals[project];
+                ++summary.size;
+                summary.viewed &= item.viewed;
+            };
+            include(item.project);
+            if(!item.parent.isEmpty())include(item.parent);
+        }
+        for(int i=0;i<allItems.size();) {
+            const auto& first=allItems[i];
+            int end=i+1;
+            while(end<allItems.size() && allItems[end].project==first.project)++end;
+            if(first.project.isEmpty() || end==i+1) {
+                for(;i<end;++i)next.append(allItems[i]);
+                continue;
+            }
+            auto cover=first;
+            const auto summary=totals.value(first.project);
+            cover.bundleSize=summary.size;
+            cover.viewed=summary.viewed;
+            cover.label=summary.size>end-i?"All "+first.projectLabel:first.projectLabel;
+            next.append(cover);
+            for(;i<end;++i)if(allItems[i].id==id)target=cover.id;
+        }
+    } else if (!searching()) next=allItems;
     else {
         const auto words=searchPhrase.split(' ');
         auto containsWords=[&](const QString& text) {
@@ -122,7 +154,8 @@ void OverviewGrid::applyItems(const QString& id,bool groups) {
         for (const auto& match:matches) next.append(allItems[match.index]);
     }
     if (unviewedOnly) next.removeIf([](const Item& item) { return item.viewed; });
-    const bool changed=grouped!=groups || items!=next;
+    const bool changed=grouped!=groups || bundled!=collapse || items!=next;
+    bundled=collapse;
     grouped=groups;
     if (changed) {
         QSet<QString> surviving;
@@ -141,7 +174,6 @@ void OverviewGrid::applyItems(const QString& id,bool groups) {
         }
         items=std::move(next); keys=std::move(retained); reflow(anchor);
     }
-    QString target=id;
     if (std::none_of(items.begin(),items.end(),[&](const auto& item) { return item.id==target; })) target=items.isEmpty()?QString():items.first().id;
     if(queue && !hasWarmItems) {
         QList<ThumbnailQueue::Item> targets;
@@ -190,14 +222,16 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
         nextTiles.reserve(items.size());
         int y=Gap,col=0; QString previous,previousRoot; bool first=true;
         for(const auto& item:items) {
-            if(grouped && (first || item.project!=previous)) {
+            const bool nestedBundle=bundled && !item.parent.isEmpty();
+            const auto section=nestedBundle?item.parent:item.project;
+            if(grouped && (first || section!=previous)) {
                 if(col) { y+=TileHeight+Gap; col=0; }
                 const auto root=item.parent.isEmpty()?item.project:item.parent;
-                if(!item.parent.isEmpty() && (first || root!=previousRoot)) {
+                if(!nestedBundle && !item.parent.isEmpty() && (first || root!=previousRoot)) {
                     nextHeadings.append({root,item.parentLabel,QRect(Gap,y,std::max(1,extent.width()-2*Gap),28)}); y+=34;
                 }
-                const int indent=item.parent.isEmpty()?0:18;
-                nextHeadings.append({item.project,item.projectLabel,QRect(Gap+indent,y,std::max(1,extent.width()-2*Gap-indent),28),!item.parent.isEmpty()}); y+=34;
+                const int indent=section==root?0:18;
+                nextHeadings.append({section,nestedBundle?item.parentLabel:item.projectLabel,QRect(Gap+indent,y,std::max(1,extent.width()-2*Gap-indent),28),indent!=0}); y+=34;
                 previousRoot=root;
             }
             // Divide edges, so rounding remainder is distributed across columns.
@@ -205,7 +239,7 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
             const int right=Gap+col*Gap+(col+1)*available/cols;
             nextTiles.append(QRect(left,y,right-left,TileHeight));
             if(++col==cols) { col=0; y+=TileHeight+Gap; }
-            previous=item.project; first=false;
+            previous=section; first=false;
         }
         if(col)y+=TileHeight+Gap;
         tiles=std::move(nextTiles); headings=std::move(nextHeadings); layoutColumns=cols;
@@ -348,9 +382,20 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
         }
         p.drawText(title,Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.label,Qt::ElideMiddle,title.width()));
         p.setPen(pal.color(QPalette::PlaceholderText)); font.setPointSizeF(std::max(8.0,font.pointSizeF()-1)); p.setFont(font);
-        p.drawText(r.adjusted(9,r.height()-19,-9,-3),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.projectLabel+" · "+item.kind.toUpper(),Qt::ElideRight,r.width()-18));
+        p.drawText(r.adjusted(9,r.height()-19,-9,-3),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(item.bundleSize?QString("%1 previews · Open gallery").arg(item.bundleSize):item.projectLabel+" · "+item.kind.toUpper(),Qt::ElideRight,r.width()-18));
         p.setFont(viewport()->font());
         if (i==hover) { p.setBrush(pal.color(QPalette::Highlight).lighter(120)); p.setOpacity(.08); p.setPen(Qt::NoPen); p.drawRoundedRect(r.adjusted(2,2,-2,-2),4,4); p.setOpacity(1); }
+        if(item.bundleSize) {
+            p.save();
+            const QRect badge(r.left()+7,r.top()+7,30,26);
+            p.setPen(Qt::NoPen); p.setBrush(pal.brush(QPalette::Highlight));
+            p.drawRoundedRect(badge,5,5);
+            p.setPen(QPen(pal.color(QPalette::HighlightedText),1.6)); p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(badge.adjusted(7,10,-7,-5),2,2);
+            p.drawLine(badge.left()+9,badge.top()+6,badge.right()-9,badge.top()+6);
+            p.restore();
+            continue;
+        }
         if(selectionOnly)continue;
         const auto box=checkbox(i);
         p.fillRect(box,pal.brush(QPalette::Window));
@@ -429,6 +474,11 @@ void OverviewGrid::mousePressEvent(QMouseEvent* e) {
     setFocus(Qt::MouseFocusReason);
     for (int i=0;i<items.size();++i) if (tile(i).contains(e->position().toPoint())) {
         const auto id=items[i].id;
+        if(items[i].bundleSize) {
+            const auto project=items[i].project;
+            QTimer::singleShot(0,this,[this,project] { if(galleryRequested)galleryRequested(project); });
+            return;
+        }
         if (!selectionOnly && (checkbox(i).contains(e->position().toPoint()) || (e->modifiers() & (Qt::ControlModifier|Qt::ShiftModifier)))) {
             if (marked) marked(id,e->modifiers());
             return;
@@ -454,7 +504,10 @@ void OverviewGrid::contextMenuEvent(QContextMenuEvent* event) {
         for(int i=0;i<items.size();++i) {
             const auto rect=tile(i);
             if(keyboard ? items[i].id==current : rect.contains(event->pos())) {
-                fileMenuRequested(items[i].id,keyboard?viewport()->mapToGlobal(rect.center()):event->globalPos());
+                const auto position=keyboard?viewport()->mapToGlobal(rect.center()):event->globalPos();
+                if(items[i].bundleSize) {
+                    if(organizeRequested)organizeRequested(items[i].project,position);
+                } else fileMenuRequested(items[i].id,position);
                 event->accept(); return;
             }
         }
@@ -469,6 +522,10 @@ bool OverviewGrid::viewportEvent(QEvent* event) {
     if (event->type()==QEvent::ToolTip) {
         if (hover>=0 && hover<items.size()) {
             const auto& item=items[hover];
+            if(item.bundleSize) {
+                QToolTip::showText(QCursor::pos(),item.label+QString("\nOpen %1 previews in Gallery").arg(item.bundleSize),viewport());
+                return true;
+            }
             const QString status=selectionOnly?QString():item.viewed?"\nSeen":"\nNew";
             QToolTip::showText(QCursor::pos(),item.label+"\n"+item.path+status+
                 (selectionOnly?"\nClick to compare":"\nClick to open · Checkbox / Ctrl+click to select · Shift+click for a range"),viewport());
@@ -487,11 +544,17 @@ void OverviewGrid::moveSelection(int delta) {
     if (selected) selected(id);
 }
 void OverviewGrid::keyPressEvent(QKeyEvent* e) {
+    const bool open=e->key()==Qt::Key_Return || e->key()==Qt::Key_Enter || e->key()==Qt::Key_Space;
+    if(open)for(const auto& item:items)if(item.id==current && item.bundleSize) {
+        const auto project=item.project;
+        if(galleryRequested && !(e->modifiers() & Qt::ControlModifier))galleryRequested(project);
+        return;
+    }
     if (!selectionOnly && e->key()==Qt::Key_Space && (e->modifiers() & Qt::ControlModifier)) {
         if (!current.isEmpty() && marked) marked(current,e->modifiers());
         return;
     }
-    if (e->key()==Qt::Key_Return || e->key()==Qt::Key_Enter || e->key()==Qt::Key_Space) { if (!current.isEmpty() && activated) activated(current); return; }
+    if (open) { if (!current.isEmpty() && activated) activated(current); return; }
     switch(e->key()) {
         case Qt::Key_Left: moveSelection(-1); break;
         case Qt::Key_Right: moveSelection(1); break;
@@ -508,10 +571,10 @@ QJsonObject OverviewGrid::describe(QWidget* window) const {
         const auto r=tile(i); const auto origin=viewport()->mapTo(window,r.topLeft());
         const auto box=checkbox(i); const auto boxOrigin=viewport()->mapTo(window,box.topLeft());
         visible.append(QJsonObject{{"id",items[i].id},{"project",items[i].project},{"x",origin.x()},{"y",origin.y()},{"width",r.width()},{"height",r.height()},
-            {"viewed",items[i].viewed},
+            {"viewed",items[i].viewed},{"bundle_size",items[i].bundleSize},{"label",items[i].label},
             {"thumbnail_ready",!cache->peekThumbnail(keys.value(items[i].id)).isNull()},
-            {"checked",checked.contains(items[i].id)},
-            {"checkbox",QJsonObject{{"x",boxOrigin.x()},{"y",boxOrigin.y()},{"width",box.width()},{"height",box.height()}}}});
+            {"checked",!items[i].bundleSize && checked.contains(items[i].id)},
+            {"checkbox",items[i].bundleSize?QJsonObject{}:QJsonObject{{"x",boxOrigin.x()},{"y",boxOrigin.y()},{"width",box.width()},{"height",box.height()}}}});
     }
     QJsonArray groups;
     for(const auto& heading:headings) {

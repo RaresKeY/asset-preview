@@ -16,6 +16,37 @@ static void require(bool ok,const QString& error) { if(!ok)throw std::runtime_er
 static void settle(int ms) {
     QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec();
 }
+static void bundleNavigation() {
+    preview::PreviewCache cache;
+    OverviewGrid grid(&cache,{},nullptr,true);
+    grid.resize(760,440);
+    QList<OverviewGrid::Item> rows{
+        {"a","Halberd","a.png","image","ships","Ships","game","Game",true},
+        {"b","Hammer","b.png","image","ships","Ships","game","Game"},
+        {"c","Rock","c.png","image","props","Props","game","Game"}};
+    grid.setItems(rows,"b",true,false,false,true);
+    require(grid.itemCount()==2 && grid.selectedId()=="a","Selected member lost its cover");
+    const auto state=grid.describe(&grid);
+    require(state["groups"].toArray().size()==1,"Sibling cards must share a heading");
+    const auto cover=state["tiles"].toArray().first().toObject();
+    require(cover["label"]=="Ships" && cover["bundle_size"]==2 && !cover["viewed"].toBool(),"Bad cover metadata");
+    QString gallery;
+    grid.galleryRequested=[&](const QString& id) { gallery=id; };
+    QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+    QApplication::sendEvent(&grid,&enter);
+    require(gallery=="ships","Enter did not open the bundle");
+    gallery.clear();
+    const QPointF center(cover["x"].toInt()+40,cover["y"].toInt()+40);
+    QMouseEvent click(QEvent::MouseButtonPress,center,center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+    QApplication::sendEvent(grid.viewport(),&click); settle(1);
+    require(gallery=="ships","Click did not open the bundle");
+    grid.setSearchText("hammer","a");
+    require(grid.itemCount()==1 && grid.firstId()=="b","Hidden member not searchable");
+    grid.setSearchText({},"b");
+    require(grid.itemCount()==2 && grid.selectedId()=="a","Clearing search lost bundle");
+    grid.setItems(rows,"b",true,false,false,false);
+    require(grid.itemCount()==3 && grid.selectedId()=="b","Gallery retained collapsed rows");
+}
 static void suspensionAndDebounce() {
     QTemporaryDir root; require(root.isValid(),"Cannot create dispatch fixture");
     qputenv("ASSET_PREVIEW_SMALL_CACHE",root.filePath("cache").toUtf8());
@@ -159,6 +190,6 @@ int main(int argc,char** argv) {
     // Finite child fixture exercises a busy import without an engine or GPU.
     if(argc>1 && QString::fromLocal8Bit(argv[1])=="--thumbnail-job") { QThread::msleep(500); return 1; }
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
-    try { suspensionAndDebounce(); stableThumbnails(); hoverAfterOverflowWarming(); }
+    try { bundleNavigation(); suspensionAndDebounce(); stableThumbnails(); hoverAfterOverflowWarming(); }
     catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

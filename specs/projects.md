@@ -32,7 +32,19 @@ creation and group assignment are separate validated saves; a failed assignment
 can leave a session-only empty project. Parents cannot be removed while they
 still have groups. Counts/limits include both levels.
 
-Grouped Overview shows a project heading above its indented group headings.
+At home (grouped Overview, all projects, no search or incoming/new filter),
+each named group with multiple entries occupies one bundle card beneath its
+project heading. Siblings share rows. A single entry opens directly and
+Ungrouped stays individual. Multiple direct project entries get a project card,
+including descendants in its count and Gallery when present. Its title then
+starts with “All”. The cover uses the first registered member for thumbnail
+demand, and is seen only when every included entry is seen. Selecting a member
+maps back to its cover. Click, Enter or Space opens the matching Gallery.
+Right-click offers project organization. Bundle covers have no file checkbox
+and ranges skip them. Visible tile diagnostics expose label and bundle_size
+(zero for a file). This projection needs no migration and preserves registrations.
+
+Filtered or searched grouped Overview shows a project heading above its indented group headings.
 Project filters, project-header Gallery and Close actions include all descendant
 groups; group actions apply only to that gallery. Root and sibling creation order
 determine traversal, with each project's direct previews before its groups and

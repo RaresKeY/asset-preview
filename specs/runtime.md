@@ -6,6 +6,7 @@ user accept/deny choices separately from source. `.selection.json` auto-detects;
 
 [Projects](projects.md) owns persistent agent grouping, chosen current previews,
 the interactive Projects grid and Overview grouping/filtering.
+Agents publish reviewable outputs in the background and revisit earlier registrations from the same work to keep related outputs together.
 `--group`/`--group-label` register a separate gallery beneath the owning
 `--project`; project creation accepts `--parent` to organize existing groups.
 

@@ -15,11 +15,12 @@ public:
     struct Item {
         QString id,label,path,kind,project,projectLabel,parent={},parentLabel={};
         bool viewed=false;
+        int bundleSize=0;
         bool operator==(const Item&) const = default;
     };
     OverviewGrid(preview::PreviewCache*,const QString& jobDirectory,QWidget* parent=nullptr,bool selectionOnly=false);
     ~OverviewGrid() override;
-    void setItems(QList<Item>,const QString& selected,bool grouped=false,bool onlyUnviewed=false,bool onlyIncoming=false);
+    void setItems(QList<Item>,const QString& selected,bool grouped=false,bool onlyUnviewed=false,bool onlyIncoming=false,bool bundleHome=false);
     void setSearchText(const QString&,const QString& selected);
     QStringList itemIds() const;
     bool searching() const { return !searchPhrase.isEmpty(); }
@@ -79,6 +80,7 @@ private:
     QList<Item> allItems,items;
     QString searchPhrase;
     QString current;
+    bool bundleHome=false,bundled=false;
     bool grouped=false,compact=false,unviewedOnly=false,incomingOnly=false;
     bool selectionOnly=false,selectionOpen=false;
     QStringList selectionIds;

@@ -24,6 +24,31 @@ class ProjectsIntegration(OverviewIntegration):
         self.rpc({'method':'add','entry':{'id':key,'path':str(path),'project':project},'make_current':current})
         return path
 
+    def test_home_bundles_old_and_new_members(self):
+        self.send('hammer','ships')
+        self.rpc({'method':'project','id':'fleet','label':'Fleet'})
+        self.rpc({'method':'project','id':'ships','parent':'fleet','label':'Ships'})
+        self.overview()
+        def grid(): return self.state()['presentation']['overview']
+        self.assertEqual(grid()['tiles'][0]['bundle_size'],0)
+        self.send('halberd','ships')
+        self.send('pod','gear')
+        self.rpc({'method':'project','id':'gear','parent':'fleet','label':'Gear'})
+        home=grid()
+        self.assertEqual([g['id'] for g in home['groups']],['fleet'])
+        self.assertEqual(home['items'],2)
+        cover, pod=home['tiles']
+        self.assertEqual((cover['project'],cover['label'],cover['bundle_size']),('ships','Ships',2))
+        self.assertEqual(cover['checkbox'],{})
+        self.assertEqual(pod['y'],cover['y'])
+        self.assertEqual(self.state()['active'],0)
+        self.rpc({'method':'layout','layout':'gallery','project_filter':'ships'})
+        self.assertEqual([t['id'] for t in grid()['tiles']],['hammer','halberd'])
+        self.rpc({'method':'layout','layout':'overview','project_filter':'','overview_unviewed_only':True})
+        self.assertEqual(grid()['items'],3)
+        self.rpc({'method':'layout','overview_unviewed_only':False})
+        self.assertEqual(grid()['items'],2)
+
     def test_project_capacity_survives_restart(self):
         limit = 512
         registry = self.fixture.state_dir / 'previews.json'

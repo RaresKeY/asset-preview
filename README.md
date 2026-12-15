@@ -6,7 +6,7 @@ One persistent desktop window for images, 3D models, baked materials, video, aud
 
 ## Highlights
 
-- **Per-project galleries and session persistence:** organize assets by project and sub-gallery in **Overview** (`Ctrl+0`), **Image Gallery** (`Ctrl+8`), **Projects** (`Ctrl+9`), or the **Explorer** sidebar (`Ctrl+B`). Layouts, cameras, zoom/pan, and open galleries persist across restarts.
+- **Per-project galleries and session persistence:** organize assets by project and sub-gallery in **Overview** (`Ctrl+0`), **Image Gallery** (`Ctrl+8`), **Projects** (`Ctrl+9`), or the **Explorer** sidebar (`Ctrl+B`). Grouped Overview shows one cover per bundle. Open it to browse the gallery or search for any member. Layouts, cameras, zoom/pan, and open galleries persist across restarts.
 - **Non-intrusive background queue:** agent sends update files in the background without stealing focus or popping notifications; incoming items collect in the top-right queue until you choose to open them.
 - **3D inspection and playback:** orbit/pan/zoom, orthographic presets (`1`/`3`/`7`/`9`/`5`), 4-View (`Ctrl+Alt+Q`), wireframe/quad edges (`E`), triangle counts (`M`), glTF/GLB animation timeline and stepped playback, synced side-by-side 3D compare, fast 1024 px GLB cache, plus **Part mode** and **Cut mode** (component selection, hide/isolate, X/Y/Z section planes, 0-200% exploded views, and JSON/Markdown review comments).
 - **Rich media, files, and diffs:** rendered Markdown, syntax-highlighted code, inline or side-by-side diffs, linked before/after image toggle (`T`), `.selection.json` accept/deny cards, live `.ptex` material graphs, music-reactive audio, and libmpv video playback.

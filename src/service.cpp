@@ -3719,7 +3719,7 @@ void PreviewWindow::arrange(const QStringList& ids) {
         const auto target=returningSearch?returningSearch->resultId:editingQuery?QString():service->selected;
         overview->setItems(std::move(items),target,service->groupByProject,
                            showOverview && service->overviewUnviewedOnly,
-                           service->overviewIncomingOnly);
+                           service->overviewIncomingOnly,showOverview && service->projectFilterId.isEmpty());
         grid->addWidget(showGallery?static_cast<QWidget*>(gallerySplitter):overview,0,0); grid->setRowStretch(0,1); grid->setColumnStretch(0,1);
         if(showGallery) {
             for(const auto& id:ids) {

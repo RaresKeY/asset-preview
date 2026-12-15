@@ -13,6 +13,22 @@ preview="${ASSET_PREVIEW_PROJECT:-$HOME/workspace/asset-preview}/bin/asset-previ
 "$preview" project create chair --parent my-game --label "Chair"
 ```
 
+## Organize earlier posts
+
+Read `"$preview" project list --json` before sending. Match existing project IDs,
+parent relationships and entry IDs. Reuse the existing category for related
+outputs, including older versions worth comparing. Use a short descriptive
+category such as Ships, Vehicles or Soundtracks. Avoid separate groups per run.
+For scattered previews you own, rerun their original registrations with the
+same preview IDs, source, settings, generator and watch arguments, adding the
+shared project and group flags. Preserve linked pairs. To move a whole existing
+gallery use `project create GROUP_ID --parent PROJECT_ID --label "Gallery name"`
+with its effective ID. Recheck membership and status. Leave unrelated work intact.
+
+Grouped home Overview combines two or more previews into one card automatically.
+Click or press Enter to browse the bundle in Gallery. Search, filter by project
+or turn grouping off to access individual previews in Overview.
+
 `--group` defaults its parent to the owning checkout when `--project` is omitted.
 Group IDs are scoped to their project, so two projects can both have a `props`
 gallery. `project list --json` reports their effective IDs and `parent` relationship.
