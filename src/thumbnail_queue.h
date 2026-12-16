@@ -41,6 +41,7 @@ public:
     QSet<QString> loadingIds() const;
     QStringList workingIds() const;
     QJsonObject metrics() const;
+    bool warmsAllItems() const { return warmAll; }
     bool backgroundAllowed() const { return enabled && warm && !backgroundSuppressed; }
     std::function<QString(const QString&)> keyFor;
     std::function<QJsonObject(const QString&)> configFor;
@@ -80,6 +81,9 @@ private:
     bool hasPendingBackground() const;
     bool hasAnyBackgroundCandidate() const;
     bool eligible(const QString&) const;
+    bool backgroundTarget(const QString& id) const {
+        return backgroundAllowed() && !excluded.contains(id) && (warmAll || nearbySet.contains(id));
+    }
     bool inFlight(const QString&) const;
     preview::PreviewCache* cache;
     QString root;
@@ -100,7 +104,7 @@ private:
     QTimer dispatch,deadline;
     QElapsedTimer quiet;
     bool debouncePending=false;
-    bool enabled=false,warm=false,backgroundSuppressed=false;
+    bool enabled=false,warm=false,warmAll=true,backgroundSuppressed=false;
     bool renderForeground=false,cancelled=false,timedOut=false,renderPreempted=false;
     QPointer<QProcess> process;
     std::unique_ptr<QTemporaryDir> directory;

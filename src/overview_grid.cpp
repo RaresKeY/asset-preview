@@ -738,9 +738,16 @@ void OverviewGrid::syncDemand() {
     }
     const bool enabled=window()->isVisible() && !window()->isMinimized();
     QStringList visible;
+    QStringList next=nearby;
     if(isVisible()) {
         const auto viewRect=viewport()->rect();
         const auto [first,end]=visibleTileRange(viewRect);
+        if(!selectionOpen && !queue->warmsAllItems() && first<end) {
+            // Use displayed order so grouped, filtered and compact layouts prefetch
+            // the tiles the user can actually scroll to.
+            for(int i=end;i<std::min<int>(items.size(),end+columns());++i)next.append(items[i].id);
+            for(int i=first-1;i>=std::max(0,first-columns());--i)next.append(items[i].id);
+        }
         visible.reserve(end-first);
         bool addedProtected=false;
         for(int i=first;i<end;++i) {
@@ -768,7 +775,7 @@ void OverviewGrid::syncDemand() {
         foreground.append(visible);
     }
     thumbnailStateNotified=false;
-    queue->demand(std::move(foreground),selectionOpen?QStringList{}:nearby,std::move(excluded),
+    queue->demand(std::move(foreground),selectionOpen?QStringList{}:std::move(next),std::move(excluded),
         enabled && (selectionOpen || isVisible() || (hasWarmItems && warmEnabled)),!selectionOpen && hasWarmItems && warmReady && warmEnabled);
     if(!thumbnailStateNotified)thumbnailState();
 }

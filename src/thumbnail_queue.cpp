@@ -131,7 +131,7 @@ QString ThumbnailQueue::findJobOwner(const QString& key,const QString& preferred
     QString backgroundMatch;
     for (int idx:*it) {
         const auto& id=items[idx].id;
-        if (!excluded.contains(id)) {
+        if (backgroundTarget(id)) {
             if (id==preferredId) { outForeground=false; return id; }
             if (backgroundMatch.isEmpty()) backgroundMatch=id;
         }
@@ -166,7 +166,7 @@ QString ThumbnailQueue::resolveCompletionOwner(const QString& key,const QString&
     // Check preferred owner first, then visible aliases, then eligible background aliases.
     for (int idx:indices) {
         const auto& id=items[idx].id;
-        if (id==preferredId && !excluded.contains(id) && (visibleSet.contains(id) || backgroundAllowed()))
+        if (id==preferredId && ((!excluded.contains(id) && visibleSet.contains(id)) || backgroundTarget(id)))
             candidates.append(idx);
     }
     for (int idx:indices) {
@@ -177,7 +177,7 @@ QString ThumbnailQueue::resolveCompletionOwner(const QString& key,const QString&
     if (backgroundAllowed()) {
         for (int idx:indices) {
             const auto& id=items[idx].id;
-            if (id!=preferredId && !excluded.contains(id) && !visibleSet.contains(id))
+            if (id!=preferredId && !visibleSet.contains(id) && backgroundTarget(id))
                 candidates.append(idx);
         }
     }
@@ -204,6 +204,14 @@ QString ThumbnailQueue::resolveCompletionOwner(const QString& key,const QString&
 }
 void ThumbnailQueue::setItems(const QList<Item>& next) {
     if (items==next) return;
+    // A speculative sweep larger than the disk partition evicts its own results
+    // and restarts on every show. Estimate before fingerprinting distant sources.
+    using Cache=preview::PreviewCache;
+    constexpr int bytesPerTile=4*Cache::ThumbnailWidth*Cache::ThumbnailHeight+36+12; // APC1 and IMG1 headers
+    constexpr auto capacity=std::min<int>(Cache::DiskEntries,Cache::DiskLimit/bytesPerTile);
+    warmAll=next.size()<=capacity || std::count_if(next.cbegin(),next.cend(),[](const Item& item) {
+        return !item.selectionThumbnail && isBackgroundSupportedKind(item.kind);
+    })<=capacity;
     ++stateGeneration;
     if (next.size()==items.size() && indexById.size()==items.size()) {
         bool sameIds=true;
@@ -377,6 +385,8 @@ void ThumbnailQueue::rebuildBackBuckets() {
         if (!isBackgroundSupportedKind(kind)) continue;
         backBuckets[kind=="image"?0:1].push_back(idx);
     }
+    backBucketsDirty=false;
+    if (!warmAll) return;
     backBuckets[2].reserve(size_t(items.size()));
     for (int idx=0;idx<items.size();++idx) {
         if (seen[size_t(idx)]) continue;
@@ -385,7 +395,6 @@ void ThumbnailQueue::rebuildBackBuckets() {
         if (indexById.value(items[idx].id,-1)!=idx) continue;
         backBuckets[kind=="image"?2:3].push_back(idx);
     }
-    backBucketsDirty=false;
 }
 bool ThumbnailQueue::hasPendingBackground() const {
     for (size_t b=0;b<4;++b) {
@@ -395,6 +404,7 @@ bool ThumbnailQueue::hasPendingBackground() const {
     return false;
 }
 bool ThumbnailQueue::hasAnyBackgroundCandidate() const {
+    if (!warmAll) return !nearby.isEmpty();
     for (int idx=0;idx<items.size();++idx) {
         const auto& item=items[idx];
         if (!isBackgroundSupportedKind(item.kind)) continue;

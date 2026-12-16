@@ -131,6 +131,53 @@ static void stableThumbnails() {
     grid.hide();
     std::cout<<"Cached thumbnails survive slow jobs, refresh, scroll, resize and metadata changes; sources revalidate\n";
 }
+static void largeCollectionWarming() {
+    QTemporaryDir root; require(root.isValid(),"Cannot create large collection fixture");
+    qputenv("ASSET_PREVIEW_SMALL_CACHE",root.filePath("cache").toUtf8());
+    qputenv("ASSET_PREVIEW_TEXTURE_CACHE",root.filePath("textures").toUtf8());
+    QImage source(160,100,QImage::Format_RGBA8888); source.fill(Qt::cyan);
+    const auto path=root.filePath("tile.png"); require(source.save(path),"Cannot write tile");
+    preview::PreviewCache cache;
+    OverviewGrid grid(&cache,root.path());
+    grid.resize(400,310);
+    QList<OverviewGrid::Item> items;
+    for(int i=0;i<600;++i) {
+        const auto id=QString("tile-%1").arg(i);
+        items.append({id,id,path,i==400?"video":"image",{},{}});
+    }
+    QSet<QString> prepared;
+    grid.keyFor=[&](const QString& id) {
+        prepared.insert(id);
+        return QString::fromLatin1(preview::sha256(id.toUtf8()).toHex());
+    };
+    auto drain=[&] {
+        QElapsedTimer clock; clock.start();
+        while(grid.describe(&grid)["worker_active"].toBool() && clock.elapsed()<5000)settle(5);
+        const auto state=grid.describe(&grid);
+        require(!state["worker_active"].toBool() && state["visible_ready"].toBool(),"Large collection did not settle");
+        return state["decoded"].toInt();
+    };
+    grid.setItems(items,"tile-0");
+    grid.warmItems(items,{"tile-350"},{},true,true);
+    grid.show();
+    const int decoded=drain();
+    const int visible=grid.visibleIds().size();
+    require(visible>0 && decoded==visible+3 && prepared.size()==decoded,"Expected two adjacent tiles and a project neighbor");
+    require(prepared.contains("tile-350") && !prepared.contains("tile-400"),"Distant video prepared or project neighbor skipped");
+    prepared.clear();
+    grid.verticalScrollBar()->setValue(grid.verticalScrollBar()->maximum());
+    const int scrolled=drain();
+    require(prepared.contains("tile-599") && !prepared.contains("tile-400"),"Scroll did not move local demand");
+    require(scrolled==decoded+grid.visibleIds().size()+2,"Unexpected work after scrolling");
+    grid.verticalScrollBar()->setValue(0);
+    require(drain()==scrolled,"Scrolling back lost cached tiles");
+    items=items.mid(0,20);
+    grid.setItems(items,"tile-0");
+    grid.warmItems(items,{},{},true,true);
+    drain();
+    require(prepared.contains("tile-19"),"All-open warming did not resume after shrinking");
+    std::cout<<"Oversized collection warms adjacent and project tiles, then follows scrolling and shrink\n";
+}
 static void hoverAfterOverflowWarming() {
     QTemporaryDir root; require(root.isValid(),"Cannot create overflow hover fixture");
     qputenv("ASSET_PREVIEW_SMALL_CACHE",root.filePath("cache").toUtf8());
@@ -335,6 +382,6 @@ int main(int argc,char** argv) {
     // Finite child fixture exercises a busy import without an engine or GPU.
     if(argc>1 && QString::fromLocal8Bit(argv[1])=="--thumbnail-job") { QThread::msleep(500); return 1; }
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
-    try { bundleNavigation(); visibleRangeHitTestingAndPooling(); suspensionAndDebounce(); stableThumbnails(); hoverAfterOverflowWarming(); }
+    try { bundleNavigation(); visibleRangeHitTestingAndPooling(); suspensionAndDebounce(); stableThumbnails(); largeCollectionWarming(); hoverAfterOverflowWarming(); }
     catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

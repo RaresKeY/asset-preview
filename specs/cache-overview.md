@@ -290,7 +290,21 @@ hard-cancellation and resource limits.
 There is no queued thread backlog: slots are filled from current demand.
 
 Visible images lead visible content jobs. After 250 ms without a demand or
-source change, nearby project members precede the remaining open registrations.
+source change, nearby project members lead background work. The queue warms
+all open candidates when their estimated derivatives fit the disk partition.
+At 160×100 RGBA8 plus 48 bytes of headers per tile, the 32 MiB / 1,024-file
+partition fits 523 full tiles. This estimate counts supported registrations
+before alias resolution, excluding inline selection models. Actual derivatives
+can be smaller and share space with waveforms.
+
+For larger collections, background work covers project neighbors plus up to
+one column count of tiles on each side of the visible range in displayed order.
+Other registrations wait for demand, avoiding a sweep that evicts its own
+results every time the window reopens. Moving out of range cancels jobs without
+an eligible owner. Shrinking the collection restores all-open warming.
+`tools/test.sh overview-dispatch` checks both policies, scrolling, reuse
+and the transition after removing registrations.
+
 All 256 tiny thumbnails fit the existing 16 MiB subquota. Once RAM reaches its
 thumbnail/entry budget, distant background warming beyond visible and nearby
 items verifies or writes small-disk derivatives without evicting RAM entries, so
