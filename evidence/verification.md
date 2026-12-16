@@ -1,5 +1,31 @@
 # Verification
 
+## Large collection thumbnail CPU · December 16, 2026
+
+A private Qt offscreen service opened flat Overview with a clean cache, hid
+for 400 ms and reopened. Each run used 584 distinct 160×100 PNGs followed by
+16 Markdown files. All 20 visible tiles were ready and no ordinary preview
+was active at each measurement endpoint.
+
+| Phase | Prior build | Bounded warming (5deca0b) |
+| --- | --- | --- |
+| First show | 584 decodes, 16 children, 7.96 CPU seconds | 24 decodes, no children, 0.30 CPU seconds |
+| Reopen, additional work | 167 decodes, 16 children, 5.93 CPU seconds | No decodes or children, 0.07 CPU seconds |
+
+CPU sums server and reaped child time from show to a settled queue, including
+the cost of serving status requests. One run per build under variable load
+establishes the work avoided for this viewport. A repeat on the installed
+build yielded the same work counts and 0.20 / 0.05 CPU seconds. Distant
+tiles may now need work when reached. These figures measure neither first
+paint latency nor a general desktop speedup.
+
+`tools/test.sh overview-dispatch` covers the 600-entry scroll, return and
+shrink case alongside 300-entry eager warming. The thumbnail queue, offscreen
+Overview and content thumbnail checks passed. Under headless Gamescope on
+the NVIDIA GeForce RTX 2080 Ti, the serial model/material thumbnail and
+background OBJ manifest checks passed, including child cancellation, reuse
+and dependency changes.
+
 ## Show Textures · December 3, 2026
 
 On the RTX 2080 Ti under headless Gamescope, an 8 MiB textured GLB took a
