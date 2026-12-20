@@ -21,10 +21,12 @@
 #include <cmath>
 #include <csignal>
 #ifndef _WIN32
+#ifdef __linux__
 #include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 #include <sys/resource.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
@@ -33,7 +35,14 @@ bool privateDirectory(const QString& path) {
     return preview::isPrivateDirectory(path);
 }
 QImage videoFrame(const QJsonObject& config,const QDir& directory,QString& error,double& position) {
-    const auto ffmpeg=QStandardPaths::findExecutable("ffmpeg"),ffprobe=QStandardPaths::findExecutable("ffprobe");
+    auto tool=[](const QString& name) {
+#ifdef Q_OS_WIN
+        const auto local=QDir(QCoreApplication::applicationDirPath()).filePath(name+".exe");
+        if (QFileInfo(local).isFile()) return local;
+#endif
+        return QStandardPaths::findExecutable(name);
+    };
+    const auto ffmpeg=tool("ffmpeg"),ffprobe=tool("ffprobe");
     if(ffmpeg.isEmpty() || ffprobe.isEmpty()) { error="Video thumbnail tools unavailable"; return {}; }
     const auto path=config["path"].toString();
     const QFileInfo source(path);
@@ -46,7 +55,10 @@ QImage videoFrame(const QJsonObject& config,const QDir& directory,QString& error
         QProcess child;child.setStandardOutputFile(output);child.setStandardErrorFile(QProcess::nullDevice());
 #ifndef _WIN32
         child.setChildProcessModifier([owner=::getpid()] {
-            if(::prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || ::getppid()!=owner)_exit(126);
+#ifdef __linux__
+            if(::prctl(PR_SET_PDEATHSIG,SIGKILL)<0)_exit(126);
+#endif
+            if(::getppid()!=owner)_exit(126);
         });
 #endif
         child.start(program,arguments);
@@ -117,11 +129,14 @@ int preview::thumbnailJob(int argc,char** argv) {
     QApplication app(argc,argv); std::setlocale(LC_NUMERIC,"C");
     app.setApplicationName("asset-preview");
     QImageReader::setAllocationLimit(64);
-    const QDir directory(QString::fromLocal8Bit(argv[2]));
+    const QDir directory(app.arguments().at(2));
     QFile request(directory.filePath("request.json"));
     if (!request.open(QIODevice::ReadOnly) || request.size()>64*1024) return 2;
     const auto config=QJsonDocument::fromJson(request.readAll()).object();
     const auto kind=config["kind"].toString();
+#ifdef ASSET_PREVIEW_CORE_ONLY
+    if (kind!="file") return 2;
+#endif
     if (kind!="model" && kind!="material" && kind!="file" && kind!="video") return 2;
     QString error,renderer;
     double frameTime=0;

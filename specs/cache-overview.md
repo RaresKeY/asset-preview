@@ -21,6 +21,18 @@ complete original identity; cache filenames, checksums, quotas and invalidation
 semantics are unchanged. Returned digests own their bytes independently of the
 next reset. Worker threads never share mutable hash state.
 
+## Navigation and file observation
+
+Overview reuses the last thumbnail source list until file identity or inline
+model paths change. Every switch still updates visible demand, readiness,
+protected thumbnails and cancellation. The watcher pass deduplicates paths,
+reuses the current Qt subscriptions and looks for the nearest existing parent
+of a missing source. Stop at any filesystem root, including unavailable drive
+roots. A dropped subscription must be recreated after replacement. Hidden
+windows release subscriptions and pending return-target work. Windows reads
+available physical memory at the existing pressure checkpoints, using the same
+threshold as Linux. No additional polling runs.
+
 ## RAM
 
 One service-owned LRU retains successfully displayed standalone image pixels,

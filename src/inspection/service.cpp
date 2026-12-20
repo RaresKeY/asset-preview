@@ -44,9 +44,7 @@ QString fingerprint(const QString& path) {
         throw std::runtime_error("Cannot inspect the review file; last valid review retained");
     }
     if (S_ISLNK(value.st_mode)) throw std::runtime_error("Review file symlinks are not supported; last valid review retained");
-    return QString("%1:%2:%3:%4:%5:%6:%7:%8").arg(value.st_dev).arg(value.st_ino).arg(value.st_size)
-        .arg(value.st_mtim.tv_sec).arg(value.st_mtim.tv_nsec)
-        .arg(value.st_ctim.tv_sec).arg(value.st_ctim.tv_nsec).arg(value.st_mode);
+    return preview::fileStamp(value);
 #endif
 }
 void checkReviewIdentity(const Entry& entry,const QJsonObject& document) {

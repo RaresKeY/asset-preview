@@ -774,13 +774,17 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
         });
     }
 }
-void OverviewGrid::warmItems(QList<Item> all,QStringList next,QSet<QString> shown,bool ready,bool enabled,QStringList models) {
-    inlineModels=std::move(models);
+void OverviewGrid::warmItems(const QList<preview::LibrarySource>& all,QStringList next,QSet<QString> shown,bool ready,bool enabled,QStringList models) {
+    const bool changed=!hasWarmItems || all!=warmSources || models!=inlineModels;
     hasWarmItems=true; nearby=std::move(next); active=std::move(shown); warmReady=ready; warmEnabled=enabled;
-    QList<ThumbnailQueue::Item> targets; targets.reserve(all.size()+inlineModels.size());
-    for(const auto& item:all)targets.append({item.id,item.path,item.kind});
-    for(const auto& path:inlineModels)targets.append({path,path,"model",true});
-    if(queue)queue->setItems(targets);
+    if(changed) {
+        warmSources=all;
+        inlineModels=std::move(models);
+        QList<ThumbnailQueue::Item> targets; targets.reserve(all.size()+inlineModels.size());
+        for(const auto& item:all)targets.append({item.id,item.path,item.kind});
+        for(const auto& path:std::as_const(inlineModels))targets.append({path,path,"model",true});
+        if(queue)queue->setItems(targets);
+    }
     syncDemand();
 }
 QStringList OverviewGrid::workingIds() const { return queue?queue->workingIds():QStringList{}; }

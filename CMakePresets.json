@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 22, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "release",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/cmake-build-${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "desktop",
+      "displayName": "Desktop with 3D and media",
+      "inherits": "release",
+      "cacheVariables": { "ASSET_PREVIEW_PROFILE": "desktop" }
+    },
+    {
+      "name": "core",
+      "displayName": "Desktop with Qt and MD4C",
+      "inherits": "release",
+      "cacheVariables": { "ASSET_PREVIEW_PROFILE": "core" }
+    },
+    {
+      "name": "touch",
+      "displayName": "Touch viewer on the host",
+      "inherits": "release",
+      "cacheVariables": { "ASSET_PREVIEW_PROFILE": "touch", "BUILD_TESTING": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "desktop", "configurePreset": "desktop" },
+    { "name": "core", "configurePreset": "core" },
+    { "name": "touch", "configurePreset": "touch" }
+  ],
+  "testPresets": [
+    { "name": "touch", "configurePreset": "touch", "output": { "outputOnFailure": true } }
+  ]
+}

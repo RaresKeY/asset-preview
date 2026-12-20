@@ -30,6 +30,7 @@
 #endif
 #else
 #include <sys/stat.h>
+#include <cerrno>
 #include <unistd.h>
 #endif
 
@@ -101,11 +102,33 @@ inline bool ensurePrivateDirectory(const QString& path) {
     struct stat info{};
     if (::lstat(QFile::encodeName(path).constData(), &info) != 0) {
         if (!QDir().mkpath(QFileInfo(path).absolutePath()) ||
-            ::mkdir(QFile::encodeName(path).constData(), 0700) != 0) return false;
+            (::mkdir(QFile::encodeName(path).constData(), 0700) != 0 && errno!=EEXIST)) return false;
     }
     return isPrivateDirectory(path);
 #endif
 }
+
+#ifndef _WIN32
+inline timespec modifiedTime(const struct stat& s) {
+#ifdef Q_OS_DARWIN
+    return s.st_mtimespec;
+#else
+    return s.st_mtim;
+#endif
+}
+inline timespec changedTime(const struct stat& s) {
+#ifdef Q_OS_DARWIN
+    return s.st_ctimespec;
+#else
+    return s.st_ctim;
+#endif
+}
+inline QString fileStamp(const struct stat& s) {
+    const auto modified=modifiedTime(s), changed=changedTime(s);
+    return QString("%1:%2:%3:%4:%5:%6:%7:%8").arg(s.st_dev).arg(s.st_ino).arg(s.st_size)
+        .arg(modified.tv_sec).arg(modified.tv_nsec).arg(changed.tv_sec).arg(changed.tv_nsec).arg(s.st_mode);
+}
+#endif
 
 inline QString fileStamp(const QString& path) {
 #ifdef _WIN32
@@ -118,8 +141,7 @@ inline QString fileStamp(const QString& path) {
 #else
     struct stat s{};
     if (::stat(QFile::encodeName(path).constData(), &s)) return "missing";
-    return QString("%1:%2:%3:%4:%5:%6:%7:%8").arg(s.st_dev).arg(s.st_ino).arg(s.st_size)
-        .arg(s.st_mtim.tv_sec).arg(s.st_mtim.tv_nsec).arg(s.st_ctim.tv_sec).arg(s.st_ctim.tv_nsec).arg(s.st_mode);
+    return fileStamp(s);
 #endif
 }
 

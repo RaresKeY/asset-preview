@@ -7,7 +7,7 @@
 #include <QStyle>
 
 namespace Chrome {
-enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Down, Folder, File, Grid, Single, Menu, Spark, Inbox, Large, Small, Navigate, Settings, Info, Desktop };
+enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Down, Folder, File, Grid, Single, Menu, Spark, Inbox, Large, Small, Navigate, Settings, Info, ZoomIn, ZoomOut, Desktop };
 
 // Draw toolbar artwork at the target device scale, including disabled and
 // checked states, independently of which desktop icon set is installed.
@@ -109,6 +109,11 @@ public:
             p->drawRoundedRect(QRectF(2,3,16,14),2,2); break;
         case Symbol::Grid:
             for(int x:{2,11})for(int y:{2,11})p->drawRoundedRect(QRectF(x,y,6.5,6.5),1.5,1.5);
+            break;
+        case Symbol::ZoomIn:
+        case Symbol::ZoomOut:
+            p->drawLine(3,10,17,10);
+            if(symbol==Symbol::ZoomIn)p->drawLine(10,3,10,17);
             break;
         case Symbol::Small:
             for(int x:{5,11})for(int y:{5,11})p->drawRoundedRect(QRectF(x,y,3.5,3.5),.7,.7);

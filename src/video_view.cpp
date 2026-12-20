@@ -82,6 +82,7 @@ bool VideoView::reload(const QJsonObject& cfg, QString& error) {
         },context()};
         mpv_render_param params[]={{MPV_RENDER_PARAM_API_TYPE,const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL)},
             {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,&init},{MPV_RENDER_PARAM_INVALID,nullptr},{MPV_RENDER_PARAM_INVALID,nullptr}};
+#ifdef Q_OS_LINUX
 #if QT_CONFIG(xcb)
         if (auto* native=qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             params[2]={MPV_RENDER_PARAM_X11_DISPLAY,native->display()};
@@ -90,6 +91,7 @@ bool VideoView::reload(const QJsonObject& cfg, QString& error) {
 #if QT_CONFIG(wayland)
         if (auto* native=qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>())
             params[2]={MPV_RENDER_PARAM_WL_DISPLAY,native->display()};
+#endif
 #endif
 #endif
         checked(mpv_render_context_create(&next->render,next->client,params));

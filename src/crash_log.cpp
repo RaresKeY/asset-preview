@@ -23,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 
 namespace {
 constexpr qint64 LogLimit = 1024 * 1024;
@@ -184,13 +185,18 @@ QJsonObject registryContextWin(const QString& statePath) {
 }
 
 namespace preview {
-QString CrashLog::stateArgument(int argc, char** argv) {
-    for (int i = 1; i < argc; ++i) {
-        const QString argument = QString::fromLocal8Bit(argv[i]);
-        if (argument == "--state" && i + 1 < argc) return QString::fromLocal8Bit(argv[i + 1]);
-        if (argument.startsWith("--state=")) return argument.mid(8);
+QString CrashLog::stateArgument(int, char**) {
+    int count=0;
+    auto** args=::CommandLineToArgvW(::GetCommandLineW(),&count);
+    if (!args) return {};
+    QString result;
+    for (int i=1;i<count;++i) {
+        const auto argument=QString::fromWCharArray(args[i]);
+        if (argument=="--state" && i+1<count) { result=QString::fromWCharArray(args[i+1]); break; }
+        if (argument.startsWith("--state=")) { result=argument.mid(8); break; }
     }
-    return {};
+    ::LocalFree(args);
+    return result;
 }
 CrashLog::CrashLog(const QString& statePath) {
     if (statePath.isEmpty()) return;
@@ -269,10 +275,15 @@ bool CrashLog::beginSession(QString& error) {
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifdef Q_OS_MACOS
+#include <mach-o/dyld.h>
+#include <sys/ucontext.h>
+#else
 #include <sys/syscall.h>
 #include <sys/uio.h>
-#include <time.h>
 #include <ucontext.h>
+#endif
+#include <time.h>
 #include <unistd.h>
 
 namespace {
@@ -369,6 +380,7 @@ void rotate() {
     }
 }
 void moduleMap() {
+#ifdef __linux__
     literal("\nloaded_modules (/proc/self/maps, at most 96 KiB):\n");
     const int maps = ::open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (maps < 0) return;
@@ -380,12 +392,19 @@ void moduleMap() {
         writeBytes(output, chunk, size_t(n)); total += size_t(n);
     }
     ::close(maps);
+#endif
 }
 void faultContext(void* opaque) {
     if (!opaque) return;
     auto* context = static_cast<ucontext_t*>(opaque);
-    uintptr_t pc = 0, sp = 0, frame = 0;
-#if defined(__x86_64__)
+    uintptr_t pc = 0, sp = 0;
+    [[maybe_unused]] uintptr_t frame = 0;
+#if defined(Q_OS_MACOS) && defined(__x86_64__)
+    pc=context->uc_mcontext->__ss.__rip; sp=context->uc_mcontext->__ss.__rsp;
+#elif defined(Q_OS_MACOS) && defined(__aarch64__)
+    pc=__darwin_arm_thread_state64_get_pc(context->uc_mcontext->__ss);
+    sp=__darwin_arm_thread_state64_get_sp(context->uc_mcontext->__ss);
+#elif defined(__x86_64__)
     pc = context->uc_mcontext.gregs[REG_RIP]; sp = context->uc_mcontext.gregs[REG_RSP]; frame = context->uc_mcontext.gregs[REG_RBP];
 #elif defined(__aarch64__)
     pc = context->uc_mcontext.pc; sp = context->uc_mcontext.sp; frame = context->uc_mcontext.regs[29];
@@ -412,7 +431,10 @@ bool report(const char* event, int signal = 0, siginfo_t* info = nullptr, void* 
     writeFailed = 0; reportSaved = 0;
     rotate();
     Text text; text.text("\n=== Asset Preview crash ===\ntime_utc="); timestamp(text);
-    text.text("\npid="); text.number(::getpid()); text.text(" tid="); text.number(::syscall(SYS_gettid));
+    text.text("\npid="); text.number(::getpid());
+#ifdef __linux__
+    text.text(" tid="); text.number(::syscall(SYS_gettid));
+#endif
     text.text("\nevent="); text.text(event); text.text("\n");
     if (signal) {
         text.text("signal="); text.text(signalName(signal)); text.text(" ("); text.number(signal); text.text(")");
@@ -449,7 +471,11 @@ void fatalSignal(int signal, siginfo_t* info, void* context) {
     ::sigaction(signal, &action, nullptr);
     sigset_t unblocked; ::sigemptyset(&unblocked); ::sigaddset(&unblocked, signal);
     ::sigprocmask(SIG_UNBLOCK, &unblocked, nullptr);
+#ifdef __linux__
     ::syscall(SYS_tgkill, ::getpid(), ::syscall(SYS_gettid), signal);
+#else
+    ::raise(signal);
+#endif
     ::_exit(128 + signal);
 }
 void qtMessage(QtMsgType type, const QMessageLogContext& context, const QString& message) {
@@ -511,8 +537,15 @@ CrashLog::CrashLog(const QString& statePath) {
     output = privateFile("crash.log", O_WRONLY | O_CREAT | O_APPEND);
     if (output < 0) return;
     char executable[4096]{};
+    struct stat binary{};
+#ifdef Q_OS_MACOS
+    uint32_t capacity=sizeof(executable);
+    const auto size=::_NSGetExecutablePath(executable,&capacity)==0?std::strlen(executable):0;
+    if(size) ::stat(executable,&binary);
+#else
     const auto size = ::readlink("/proc/self/exe",executable,sizeof(executable)-1);
-    struct stat binary{}; ::stat("/proc/self/exe",&binary);
+    ::stat("/proc/self/exe",&binary);
+#endif
     sessionInfo = "executable=" + QByteArray(executable,size > 0 ? int(size) : 0)
         + "\nversion=" ASSET_PREVIEW_VERSION "\nbackend_abi=" ASSET_PREVIEW_BACKEND_ABI
         + "\nbinary_size=" + QByteArray::number(binary.st_size) + " binary_mtime=" + QByteArray::number(binary.st_mtime) + '\n';

@@ -170,11 +170,12 @@ bool forEachBinSpan(const Decode& d,double start,double sampleRate,double durati
 
 std::shared_ptr<const AudioWaveform> decodeAudioWaveform(const QString& path,double duration,std::stop_token stop) {
     if (stop.stop_requested() || !std::isfinite(duration) || duration<=0 || duration>21600 || !QFileInfo(path).isFile()) return {};
-    const auto local=QFile::encodeName(path);
 #ifdef _WIN32
+    const auto local=path.toUtf8();
     const auto beforeStamp=preview::fileStamp(path);
     if (beforeStamp=="missing") return {};
 #else
+    const auto local=QFile::encodeName(path);
     struct stat before{},after{};
     if (::stat(local.constData(),&before)!=0 || !S_ISREG(before.st_mode)) return {};
 #endif
@@ -281,9 +282,7 @@ std::shared_ptr<const AudioWaveform> decodeAudioWaveform(const QString& path,dou
 #ifdef _WIN32
     if (preview::fileStamp(path)!=beforeStamp) return {};
 #else
-    if (::stat(local.constData(),&after)!=0 || before.st_dev!=after.st_dev || before.st_ino!=after.st_ino ||
-        before.st_size!=after.st_size || before.st_mtim.tv_sec!=after.st_mtim.tv_sec || before.st_mtim.tv_nsec!=after.st_mtim.tv_nsec ||
-        before.st_ctim.tv_sec!=after.st_ctim.tv_sec || before.st_ctim.tv_nsec!=after.st_ctim.tv_nsec) return {};
+    if (::stat(local.constData(),&after)!=0 || preview::fileStamp(before)!=preview::fileStamp(after)) return {};
 #endif
     return result;
 }

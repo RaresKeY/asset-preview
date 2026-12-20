@@ -6,6 +6,9 @@
 
 namespace preview {
 inline QFunctionPointer resolveBackend(QLibrary& library, const char* symbol) {
+#ifdef ASSET_PREVIEW_CORE_ONLY
+    throw std::runtime_error("This preview requires the full desktop build");
+#endif
     if (!library.load()) throw std::runtime_error(library.errorString().toStdString());
     using Signature = const char* (*)();
     const auto signature=reinterpret_cast<Signature>(library.resolve("asset_preview_backend_abi"));

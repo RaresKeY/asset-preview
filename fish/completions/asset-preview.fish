@@ -10,7 +10,7 @@ function __fish_asset_preview_command
     contains -- $words[1] $argv
 end
 
-complete -c asset-preview -n '__fish_asset_preview_command' -a 'gui open start restart stop hide list status paths licenses add material diff remove close-all select reload layout project cache settings defaults seek capture' -d 'Live asset preview'
+complete -c asset-preview -n '__fish_asset_preview_command' -a 'gui open start restart stop hide list status paths capabilities licenses add material diff remove close-all select reload layout project cache settings defaults seek capture' -d 'Live asset preview'
 complete -c asset-preview -n '__fish_asset_preview_command restart' -l if-running -d 'Keep a stopped service stopped'
 complete -c asset-preview -n '__fish_asset_preview_command open diff' -F -d 'Asset file to open (repeatable)'
 complete -c asset-preview -n '__fish_asset_preview_command remove select reload settings seek' -a '(asset-preview --complete-ids)' -f

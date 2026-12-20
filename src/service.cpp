@@ -9,6 +9,10 @@
 #include "reference_editor.h"
 #include <QDockWidget>
 #include "service.h"
+#include "desktop_entry.h"
+#include "build_features.h"
+#include <QFileOpenEvent>
+#include "watch_paths.h"
 #include "incoming_previews.h"
 #include <QScopedValueRollback>
 #include <QDialog>
@@ -98,6 +102,7 @@
 #include <QUrl>
 #include <QUuid>
 #include "platform_compat.h"
+#include "windows_job.h"
 #include <algorithm>
 #include <csignal>
 #ifndef _WIN32
@@ -110,7 +115,7 @@
 #endif
 
 namespace {
-constexpr qsizetype MaxMessage = 10 * 1024 * 1024;
+using preview::MaxMessage;
 constexpr qsizetype MaxCloseActions = 32;
 using preview::MaxPreviewRegistrations;
 using preview::MaxProjects;
@@ -765,7 +770,20 @@ Service::Service(QString sock, QString state, QString runtime)
     });
 }
 Service::~Service() { for (auto& e : entries) stopBuilder(*e); window.reset(); }
+void Service::openDesktopFiles(const QStringList& files) {
+    const auto response=request(preview::desktopRequest(files));
+    if (!response.value("ok").toBool()) {
+        if (!window) request({{"method","show"}});
+        if (window) window->reportError(response.value("error").toString());
+    }
+}
 bool Service::eventFilter(QObject* watched, QEvent* event) {
+    if (watched==qApp && event->type()==QEvent::FileOpen) {
+        const auto url=static_cast<QFileOpenEvent*>(event)->url();
+        if (!url.isLocalFile() || url.toLocalFile().isEmpty()) return false;
+        QTimer::singleShot(0,this,[this,path=url.toLocalFile()] { openDesktopFiles({path}); });
+        return true;
+    }
     if(event->type()==QEvent::Polish)
         if(auto* menu=qobject_cast<QMenu*>(watched))Popup::prepareMenu(menu);
     // Qt refreshes its separate tooltip palette on desktop theme changes.
@@ -773,6 +791,18 @@ bool Service::eventFilter(QObject* watched, QEvent* event) {
     if (event->type()==QEvent::ToolTip && theme!="auto") QToolTip::setPalette(QApplication::palette());
     return QObject::eventFilter(watched,event);
 }
+static preview::LibrarySource librarySource(const QString& id,const QJsonObject& config) {
+    return {id,config.value(QLatin1StringView("label")).toString(),config.value(QLatin1StringView("project")).toString(),
+            config.value(QLatin1StringView("path")).toString(),config.value(QLatin1StringView("kind")).toString()};
+}
+
+void Service::publishSources(QList<preview::LibrarySource> next) {
+    if (sources==next) return;
+    sources=std::move(next);
+    membersByProject.clear();
+    for (const auto& file:std::as_const(sources)) membersByProject[file.project].append(file.id);
+}
+
 bool Service::start(QString& error) {
     QElapsedTimer clock; clock.start();
     bool prunedProjects=false;
@@ -937,6 +967,10 @@ bool Service::start(QString& error) {
     if (entries.contains(selected) && entries[selected]->config.value("inspection").toObject()["enabled"].toBool()) inspectionId=selected;
     runtimeTiming["restore_ms"]=clock.nsecsElapsed()/1e6;
     loadIncoming();
+    QList<preview::LibrarySource> restored;
+    restored.reserve(order.size());
+    for (const auto& id:std::as_const(order)) restored.append(librarySource(id,entries.value(id)->config));
+    publishSources(std::move(restored));
     Theme::apply(theme);
     QLocalServer::removeServer(socketPath);
     if (!server.listen(socketPath)) { error=server.errorString(); return false; }
@@ -944,7 +978,7 @@ bool Service::start(QString& error) {
     return true;
 }
 void Service::save() {
-    const auto kProjectV=QLatin1StringView("project");
+    QElapsedTimer clock; clock.start();
     const auto kCurrentV=QLatin1StringView("current");
     const auto kParentV=QLatin1StringView("parent");
     const auto kCurrentKey=QStringLiteral("current");
@@ -972,7 +1006,10 @@ void Service::save() {
         projectRows.append({id,std::move(metadata),std::move(savedCurrent),std::move(parent),{},false});
     }
 
-    QJsonArray rows;
+    QList<QJsonObject> rows;
+    rows.reserve(order.size());
+    QList<preview::LibrarySource> nextSources;
+    nextSources.reserve(order.size());
     QString ungroupedLast;
     bool ungroupedValid=false;
     QString lastProject;
@@ -981,8 +1018,13 @@ void Service::save() {
         const auto entryIt=entries.constFind(id);
         if (entryIt==entries.cend()) continue;
         const auto& config=(*entryIt)->config;
+        const auto at=rows.size();
+        if (at<savedEntries.size() && at<sources.size() && savedEntries.at(at)==config && sources.at(at).id==id)
+            nextSources.append(sources.at(at));
+        else
+            nextSources.append(librarySource(id,config));
         rows.append(config);
-        const auto project=config.value(kProjectV).toString();
+        const auto& project=nextSources.constLast().project;
         if (project.isEmpty()) {
             ungroupedLast=id;
             if (!ungroupedValid && id==ungroupedCurrent) ungroupedValid=true;
@@ -1046,15 +1088,40 @@ void Service::save() {
     const auto& latest=ungroupedLast;
     auto ungrouped=ungroupedCurrent;
     if((!backgroundPublication && latest!=newestUngrouped) || !ungroupedValid)ungrouped=latest;
-    const QJsonDocument document(QJsonObject{{QStringLiteral("version"),1},{QStringLiteral("ungrouped_current"),ungrouped},{QStringLiteral("entries"),std::move(rows)},{QStringLiteral("selected"),selected},{QStringLiteral("layout"),layout},{QStringLiteral("grid_size"),gridSize},{QStringLiteral("preferences"),preferences},
+    const QJsonDocument document(QJsonObject{{QStringLiteral("version"),1},{QStringLiteral("ungrouped_current"),ungrouped},{QStringLiteral("selected"),selected},{QStringLiteral("layout"),layout},{QStringLiteral("grid_size"),gridSize},{QStringLiteral("preferences"),preferences},
         {QStringLiteral("comparison"),QJsonArray::fromStringList(comparison)},{QStringLiteral("camera_sync"),cameraSync},{QStringLiteral("theme"),theme},{QStringLiteral("close_behavior"),closeBehavior},
         {QStringLiteral("projects"),std::move(projectState)},{QStringLiteral("project_grid_size"),projectGridSize},{QStringLiteral("group_projects"),groupByProject},{QStringLiteral("project_filter"),savedFilter},
         {QStringLiteral("overview_unviewed_only"),overviewUnviewedOnly},{QStringLiteral("overview_incoming_only"),overviewIncomingOnly}});
-    auto data=document.toJson();
-    if (data.size()>preview::MaxRegistryBytes) data=document.toJson(QJsonDocument::Compact);
-    if (data.size()>preview::MaxRegistryBytes) throw std::runtime_error("Preview registry exceeds its saved size limit");
-    if (file.write(data) != data.size() || !file.commit()) throw std::runtime_error("Cannot save preview registry");
-    // Publish cleanup and fallback pointers only after the atomic write succeeds.
+    // Layout changes still commit a complete registry. Only reuse bytes for
+    // exactly equal entries in exactly the same order, including viewed flags.
+    const bool unchanged=!encodedEntries.isEmpty() && savedEntries==rows;
+    QByteArray payload=encodedEntries;
+    if (!unchanged) {
+        QJsonArray entriesArray;
+        for (const auto& row:std::as_const(rows)) entriesArray.append(row);
+        payload=QJsonDocument(entriesArray).toJson(QJsonDocument::Compact);
+    }
+    auto header=document.toJson(QJsonDocument::Compact);
+    header.chop(1);
+    header.append(",\"entries\":");
+    if (header.size()+payload.size()+1>preview::MaxRegistryBytes)
+        throw std::runtime_error("Preview registry exceeds its saved size limit");
+    const auto encodeMs=clock.nsecsElapsed()/1e6;
+    if (file.write(header)!=header.size() || file.write(payload)!=payload.size() || !file.putChar('}') || !file.commit())
+        throw std::runtime_error("Cannot save preview registry");
+    if (!unchanged) {
+        if (payload.size()<=2*1024*1024) {
+            savedEntries=std::move(rows);
+            encodedEntries=std::move(payload);
+        } else {
+            savedEntries={};
+            encodedEntries={};
+        }
+    }
+    runtimeTiming["save"]=QJsonObject{{"encode_ms",encodeMs},{"total_ms",clock.nsecsElapsed()/1e6},
+                                      {"reused_entries",unchanged}};
+    // Publish UI indexes and fallback pointers only after the atomic write succeeds.
+    publishSources(std::move(nextSources));
     projects=std::move(nextProjects); projectOrder=std::move(nextProjectOrder); projectFilterId=std::move(nextFilter);
     newestUngrouped=latest; ungroupedCurrent=std::move(ungrouped);
 }
@@ -1074,6 +1141,8 @@ QString Service::validate(QJsonObject& c, bool restore) {
     c["path"]=absolute(path);
     QString kind=c["kind"].toString("auto");
     if (kind=="auto") kind=c.contains("before")?QStringLiteral("file"):inferKind(path);
+    if (!restore && !preview::supportsKind(kind))
+        return "This file needs the full desktop build with media and 3D support";
     if (kind != "image" && kind != "model" && kind != "material" && kind != "video" && kind != "audio" && kind != "graph" && kind != "file" && kind != "selection") return "Kind must be image, model, material, video, audio, graph, file or selection";
     if (c.contains("decisions")) {
         const auto target=c["decisions"].toString();
@@ -1766,6 +1835,7 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
     try {
         const QString method=r["method"].toString(), id=r["id"].toString();
         if (const auto error=validateAgentOrigin(r); !error.isEmpty()) return failure(error);
+        if (method=="capabilities") return success(preview::buildFeatures());
         if (method=="ping") return success({{"pid",qint64(QCoreApplication::applicationPid())},{"protocol",1},{"platform",QGuiApplication::platformName()}});
         if (method=="list") {
             QJsonArray rows; int active=0;
@@ -2489,39 +2559,33 @@ void Service::markViewedIfReady(Entry& entry) {
     }
 }
 void Service::watchers() {
-    QSet<QString> files, dirs;
-    auto watchPath=[&](const QString& p) {
-        if (QFileInfo(p).isFile()) files.insert(p);
-        QString parent=QFileInfo(p).absolutePath();
-        if (!dirs.contains(parent)) {
-            while (!QFileInfo(parent).isDir() && parent!="/") parent=QFileInfo(parent).absolutePath();
-            dirs.insert(parent);
-        }
-    };
+    const auto currentFiles=watcher.files(), currentDirs=watcher.directories();
+    const QSet<QString> currentFileSet(currentFiles.begin(),currentFiles.end());
+    const QSet<QString> currentDirSet(currentDirs.begin(),currentDirs.end());
+    preview::WatchPaths desired(currentFileSet,currentDirSet);
+    const auto& files=desired.files;
+    const auto& dirs=desired.directories;
     for (const auto& e:entries) if (e->active) {
         const auto paths=dependencies(*e);
         QMap<QString,QString> retained;
         for (const auto& p:paths) {
             retained[p]=e->stamps.contains(p)?e->stamps[p]:stamp(p);
-            watchPath(p);
+            desired.add(p);
         }
         e->stamps=retained;
     }
     if (window && window->isVisible() && !window->isMinimized()) {
         // Warming watches registered source files/parents, never recursively scans.
         // Dependency watches belong only to visible or currently running jobs.
-        for (const auto& id:order) watchPath(entries[id]->config["path"].toString());
+        for (const auto& source:std::as_const(sources)) desired.add(source.path);
         for (const auto& id:window->thumbnailWatchIds()) {
             const auto e=window->thumbnailEntry(id); if (!e) continue;
             QStringList paths=e->thumbnailDependencies;
             paths.prepend(e->config["path"].toString());
-            for (const auto& p:paths) watchPath(p);
+            for (const auto& p:paths) desired.add(p);
         }
     }
-    for(const auto& path:preloader.targetPaths()) watchPath(path);
-    const auto currentFiles=watcher.files(), currentDirs=watcher.directories();
-    const QSet<QString> currentFileSet(currentFiles.begin(),currentFiles.end());
-    const QSet<QString> currentDirSet(currentDirs.begin(),currentDirs.end());
+    for(const auto& path:preloader.targetPaths()) desired.add(path);
     QStringList remove;
     for (const auto& p:currentFiles) if (!files.contains(p)) remove.append(p);
     for (const auto& p:currentDirs) if (!dirs.contains(p)) remove.append(p);
@@ -2640,7 +2704,15 @@ void Service::build(const QString& id) {
         p->setProcessEnvironment(generatorEnv);
     }
     p->setWorkingDirectory(e->config["cwd"].toString()); p->setProcessChannelMode(QProcess::MergedChannels);
-#ifndef _WIN32
+#ifdef _WIN32
+    if (!preview::WindowsJob::bind(*p)) {
+        e->process.reset();
+        e->deadline.reset();
+        e->forceGeneratorReload=false;
+        status(*e,"Cannot start an isolated generator");
+        return;
+    }
+#else
     p->setChildProcessModifier([] { if (::setsid()<0) _exit(126); });
 #endif
     QStringList arguments; for (int i=1;i<args.size();++i) arguments.append(args[i].toString());
@@ -2851,13 +2923,16 @@ QString Service::closeTarget(const QString& id) const {
     return order.value(index>0?index-1:1);
 }
 void Service::preloadReturnTarget(bool settled) {
-    auto id=closeTarget(selected);
+    if (!window || !window->isVisible() || window->isMinimized() || layout=="overview") {
+        projectPreloadDelay.stop(); pendingProjectPreload.clear();
+        preloader.target(); return;
+    }
+    auto id=layout=="projects"?QString():closeTarget(selected);
     if(layout!="projects") { projectPreloadDelay.stop(); pendingProjectPreload.clear(); }
     if(layout=="projects") {
-        id.clear(); const auto current=entries.value(selected);
+        const auto current=entries.value(selected);
         if(current && current->active && !current->config.value("project").toString().isEmpty()) {
-            QStringList members; const auto group=current->config.value("project").toString();
-            for(const auto& key:order)if(entries[key]->config.value("project").toString()==group)members.append(key);
+            const auto members=membersByProject.value(current->config.value("project").toString());
             const int at=members.indexOf(selected),next=at+projectDirection,other=at-projectDirection;
             if(next>=0 && next<members.size())id=members[next];
             else if(other>=0 && other<members.size())id=members[other];
@@ -2866,7 +2941,7 @@ void Service::preloadReturnTarget(bool settled) {
             (entry->process && entry->process->state()!=QProcess::NotRunning)))id.clear();
     }
     const auto entry=entries.value(id);
-    if (!window || !window->isVisible() || window->isMinimized() || layout=="overview" || !entry || entry->active) {
+    if (!entry || entry->active) {
         projectPreloadDelay.stop(); pendingProjectPreload.clear();
         preloader.target(); return;
     }
@@ -3813,7 +3888,11 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     });
     connect(addButton,&QToolButton::clicked,this,[this] {
         QJsonArray paths;
-        for (const auto& path:QFileDialog::getOpenFileNames(this,"Add asset previews",QDir::homePath(),"All files (*);;Assets (*.ptex *.materialgraph.json *.png *.jpg *.jpeg *.webp *.bmp *.svg *.glb *.gltf *.obj *.stl *.ply *.fbx *.post *.vxz *.ovoxel *.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ogv *.mpg *.mpeg *.wmv *.gif *.wav *.wave *.mp3 *.flac *.ogg *.oga *.opus *.m4a *.aac *.aiff *.aif *.wma *.ape);;Documents and code (*.md *.markdown *.txt *.rst *.log *.diff *.patch *.json *.jsonl *.yaml *.yml *.toml *.ini *.cfg *.csv *.tsv *.xml *.html *.css *.py *.gd *.gdshader *.tscn *.tres *.godot *.cpp *.h *.hpp *.rs *.js *.ts *.sh *.fish *.cmake)"))
+        const QString filters=QString(preview::richBackends?
+            "All files (*);;Assets (*.ptex *.materialgraph.json *.png *.jpg *.jpeg *.webp *.bmp *.svg *.glb *.gltf *.obj *.stl *.ply *.fbx *.post *.vxz *.ovoxel *.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ogv *.mpg *.mpeg *.wmv *.gif *.wav *.wave *.mp3 *.flac *.ogg *.oga *.opus *.m4a *.aac *.aiff *.aif *.wma *.ape)":
+            "All files (*);;Images and graphs (*.png *.jpg *.jpeg *.webp *.bmp *.svg *.materialgraph.json)")+
+            ";;Documents and code (*.md *.markdown *.txt *.rst *.log *.diff *.patch *.json *.jsonl *.yaml *.yml *.toml *.ini *.cfg *.csv *.tsv *.xml *.html *.css *.py *.gd *.gdshader *.tscn *.tres *.godot *.cpp *.h *.hpp *.rs *.js *.ts *.sh *.fish *.cmake)";
+        for (const auto& path:QFileDialog::getOpenFileNames(this,"Add asset previews",QDir::homePath(),filters))
             paths.append(path);
         if (paths.isEmpty()) return;
         const auto result=service->request({{"method","open"},{"paths",paths}});
@@ -4029,13 +4108,18 @@ void PreviewWindow::quickSwitch() {
 void PreviewWindow::refreshLibrary() {
     QHash<QString,int> counts;
     int fresh=0;
-    for(const auto& entry:std::as_const(service->entries)) {
-        const auto& config=entry->config;
-        const QString project=config.value("project").toString();
-        ++counts[project.isEmpty()?QStringLiteral("@ungrouped"):project];
-        const auto parent=service->projects.value(project).toObject()["parent"].toString();
-        if(!parent.isEmpty())++counts[parent];
-        if(!config.value("viewed").toBool() && service->matchesProject(project,service->projectFilterId))++fresh;
+    const auto& members=service->membersByProject;
+    for (auto it=members.cbegin();it!=members.cend();++it) {
+        const auto& project=it.key();
+        const auto count=int(it->size());
+        counts[project.isEmpty()?QStringLiteral("@ungrouped"):project]+=count;
+        const auto parent=service->projects.value(project)[QLatin1StringView("parent")].toString();
+        if (!parent.isEmpty()) counts[parent]+=count;
+        if (!service->matchesProject(project,service->projectFilterId)) continue;
+        for (const auto& id:it.value()) {
+            const auto entry=service->entries.value(id);
+            if (entry && !entry->config.value(QLatin1StringView("viewed")).toBool()) ++fresh;
+        }
     }
     const auto& filter=service->projectFilterId;
     library->all->showCount(service->entries.size());
@@ -4251,22 +4335,14 @@ void PreviewWindow::organizeProject(const QString& id,const QPoint& position) {
 void PreviewWindow::refreshExplorer() {
     // Compare only the fields the tree presents. A change of current preview,
     // viewed status or camera cannot change the hierarchy or its expansion.
-    QList<ExplorerRow> groups,files;
+    QList<ExplorerRow> groups;
+    const auto& files=service->sources;
     groups.reserve(service->projects.size()+1);
-    files.reserve(service->order.size());
     for(const auto& id:service->orderedProjects()) {
         const auto group=service->projects.value(id).toObject();
-        groups.append({id,group["label"].toString(),group["parent"].toString(),{}});
+        groups.append({id,group["label"].toString(),group["parent"].toString()});
     }
-    bool ungrouped=false;
-    for(const auto& id:std::as_const(service->order)) {
-        const auto& config=service->entries.value(id)->config;
-        const auto project=config.value(QLatin1StringView("project")).toString();
-        ungrouped|=project.isEmpty();
-        files.append({id,config.value(QLatin1StringView("label")).toString(),project,
-                      config.value(QLatin1StringView("path")).toString()});
-    }
-    if(ungrouped)groups.append({{},"Ungrouped",{},{}});
+    if(service->membersByProject.contains(QString()))groups.append(ExplorerRow{{},"Ungrouped",{}});
     const QSignalBlocker blocker(explorer);
     const bool rebuilt=groups!=explorerGroups || files!=explorerFiles;
     if(rebuilt) {
@@ -4274,8 +4350,8 @@ void PreviewWindow::refreshExplorer() {
         for(QTreeWidgetItemIterator it(explorer);*it;++it)if((*it)->data(0,Qt::UserRole+1).toBool())
             expanded[(*it)->data(0,Qt::UserRole).toString()]=(*it)->isExpanded();
         explorer->clear();
-        QHash<QString,QList<const ExplorerRow*>> members;
-        for(const auto& file:std::as_const(files))members[file.parent].append(&file);
+        QHash<QString,QList<const preview::LibrarySource*>> members;
+        for(const auto& file:files)members[file.project].append(&file);
         QHash<QString,QTreeWidgetItem*> folders;
         for(const auto& group:std::as_const(groups)) {
             auto* folder=group.parent.isEmpty()?new QTreeWidgetItem(explorer,{group.label}):
@@ -4294,7 +4370,7 @@ void PreviewWindow::refreshExplorer() {
             folder->setExpanded(expanded.value(folder->data(0,Qt::UserRole).toString(),false));
         }
         explorerGroups=std::move(groups);
-        explorerFiles=std::move(files);
+        explorerFiles=files;
     }
     if(rebuilt || explorerSelection!=service->selected) {
         for(QTreeWidgetItemIterator it(explorer);*it;++it) {
@@ -4922,6 +4998,7 @@ void PreviewWindow::createCard(Entry& e) {
             }
         };
         try {
+            if (!preview::supportsKind(kind)) throw std::runtime_error("This preview requires the full desktop build");
             ModelHandle handle{};
             auto cameraChanged=[this,id](const QJsonObject& state,bool persist) { service->inspectionChanged(id,state,persist); };
             if (media) handle=createMedia(e.config,e.card,std::move(loaded),[this,id](QJsonObject patch) {
@@ -4936,7 +5013,7 @@ void PreviewWindow::createCard(Entry& e) {
             e.status=QString(media?"Playback backend unavailable · ":"3D backend unavailable · ")+QString::fromUtf8(error.what());
             qWarning("%s",qPrintable(e.status));
             service->status(e,e.status);
-            auto* message=new QLabel("Build the preview backends with tools/build.sh, then reopen this preview.",e.card);
+            auto* message=new QLabel("This preview needs the full desktop build with compatible renderer modules.",e.card);
             message->setWordWrap(true); message->setAlignment(Qt::AlignCenter); widget=message;
         }
     }
@@ -5076,13 +5153,6 @@ void PreviewWindow::prepareThumbnails() {
     bool ready=enabled && !service->activationScheduled && !thumbnailInputQuiet.isActive();
     QSet<QString> active; QStringList nearby,models;
     QHash<QString,InlineModel> nextModels;
-    QList<OverviewGrid::Item> all; all.reserve(service->order.size());
-    QHash<QString,QStringList> projectMembers;
-    for(const auto& id:service->order) {
-        const auto entry=service->entries.value(id); const auto& config=entry->config;
-        all.append({id,config["label"].toString(),config["path"].toString(),config["kind"].toString(),{}, {}});
-        projectMembers[config.value("project").toString()].append(id);
-    }
     for(const auto& id:service->order) {
         const auto entry=service->entries.value(id);
         if(!entry->active)continue;
@@ -5116,7 +5186,7 @@ void PreviewWindow::prepareThumbnails() {
         }
         ready &= !entry->view || !entry->view->loading();
         ready &= !entry->process || entry->process->state()==QProcess::NotRunning;
-        const auto& members=projectMembers[entry->config.value("project").toString()];
+        const auto members=service->membersByProject.value(entry->config.value("project").toString());
         const int at=members.indexOf(id);
         if(at+1<members.size())nearby.append(members[at+1]);
         if(at>0)nearby.append(members[at-1]);
@@ -5124,7 +5194,7 @@ void PreviewWindow::prepareThumbnails() {
     const bool changedModels=inlineModels.size()!=nextModels.size() ||
         std::any_of(models.cbegin(),models.cend(),[this](const QString& path) { return !inlineModels.contains(path); });
     inlineModels=std::move(nextModels);
-    overview->warmItems(std::move(all),std::move(nearby),std::move(active),ready,enabled,std::move(models));
+    overview->warmItems(service->sources,std::move(nearby),std::move(active),ready,enabled,std::move(models));
     if (changedModels) service->watchers();
 }
 void PreviewWindow::selectCard(const QString& id) {
@@ -5453,6 +5523,8 @@ void PreviewWindow::addOriginalFileActions(QMenu* menu,const QString& id) {
     auto* copy=menu->addAction(Chrome::desktop("edit-copy"),"Cop&y Original File");
 #ifdef _WIN32
     auto* reveal=menu->addAction(Chrome::desktop("system-file-manager"),"Show in &Explorer");
+#elif defined(Q_OS_MACOS)
+    auto* reveal=menu->addAction(Chrome::desktop("system-file-manager"),"Show in &Finder");
 #else
     auto* reveal=menu->addAction(Chrome::desktop("system-file-manager"),"Open in &Dolphin");
 #endif
@@ -5493,12 +5565,16 @@ void PreviewWindow::addOriginalFileActions(QMenu* menu,const QString& id) {
         const QString native=QDir::toNativeSeparators(url.toLocalFile());
         const bool started=QProcess::startDetached("explorer.exe",QStringList{"/select,"+native});
         if(!started)reportError("Could not start Explorer to show "+url.toLocalFile());
+#elif defined(Q_OS_MACOS)
+        if(!QProcess::startDetached("/usr/bin/open",{"-R",url.toLocalFile()}))
+            reportError("Could not reveal the file in Finder");
 #else
         const QStringList arguments{"--select",url.toString(QUrl::FullyEncoded)};
         const bool started=qEnvironmentVariableIsSet("ASSET_PREVIEW_FLATPAK")
             ? QProcess::startDetached("/usr/bin/flatpak-spawn",QStringList{"--host","dolphin"}+arguments)
             : QProcess::startDetached("dolphin",arguments);
-        if(!started)reportError("Could not start Dolphin to show "+url.toLocalFile());
+        if(!started && !QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(url.toLocalFile()).absolutePath())))
+            reportError("Could not open the folder for "+url.toLocalFile());
 #endif
     });
 }

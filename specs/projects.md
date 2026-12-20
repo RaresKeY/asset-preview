@@ -5,6 +5,22 @@ Source ownership: `src/service.*`, `src/project_grid.*`, `src/project_identity.h
 
 The interactive demo in `site/` shows simulated deliveries and revisions in the inbox and status line silently.
 
+## Library state during navigation
+
+The ordered file identity list contains the ID, label, path, kind and project.
+A per-project membership index serves the explorer, return target and rail.
+Restore and successful saves publish changes. The rail counts children once per
+group and reads viewed flags from live entries in the selected scope.
+
+Every durable edit still uses a complete, private, atomic version 1 JSON write.
+Unchanged entries can reuse the last compact array only after an ordered
+comparison of every configuration. Retention stops above 2 MiB of encoded
+entries. Configuration objects share Qt storage. Failed writes leave the
+previous bytes and indexes intact. The service reports save time, encoding time
+and reuse in `performance.save`. Exercise selection, changes and rollback with
+the project and optimization suites. `tools/profile_navigation.py` measures
+Overview project switches on a private test display.
+
 ## Project, group/gallery and preview hierarchy
 
 Projects are the wider category. A project can contain separate named groups or

@@ -19,6 +19,7 @@ import time
 import uuid
 
 IS_WINDOWS = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 if IS_WINDOWS:
     import ctypes
     from ctypes import wintypes
@@ -68,6 +69,10 @@ def locations() -> tuple[Path, Path]:
         local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
         runtime = Path(os.environ.get("ASSET_PREVIEW_RUNTIME_DIR", local_app / "AssetPreview/runtime"))
         state = Path(os.environ.get("ASSET_PREVIEW_STATE_DIR", local_app / "AssetPreview/state"))
+        return runtime.absolute(), state.absolute()
+    if IS_MAC:
+        runtime = Path(os.environ.get("ASSET_PREVIEW_RUNTIME_DIR", f"/tmp/asset-preview-{os.getuid()}"))
+        state = Path(os.environ.get("ASSET_PREVIEW_STATE_DIR", Path.home() / "Library/Application Support/Asset Preview"))
         return runtime.absolute(), state.absolute()
     runtime_base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/asset-preview-{os.getuid()}"))
     runtime = Path(os.environ.get("ASSET_PREVIEW_RUNTIME_DIR", runtime_base / "asset-preview"))
@@ -282,7 +287,7 @@ def running(timeout: float = 0.3) -> bool:
 
 def viewer_environment() -> dict[str, str]:
     environment = os.environ.copy()
-    if IS_WINDOWS:
+    if IS_WINDOWS or IS_MAC:
         return environment
     # Use the caller's native Wayland session; retain X11 and explicit test/platform choices.
     environment.setdefault("QT_QPA_PLATFORM", "wayland" if environment.get("WAYLAND_DISPLAY") else "xcb")
@@ -312,6 +317,12 @@ def viewer_environment() -> dict[str, str]:
             environment.setdefault(key, value)
     return environment
 
+def server_binary() -> Path:
+    if IS_MAC:
+        return ROOT / "build/Asset Preview.app/Contents/MacOS/Asset Preview"
+    return ROOT / ("build/asset-preview-server.exe" if IS_WINDOWS else "build/asset-preview-server")
+
+
 def start() -> bool:
     # Embedded hosts own their viewer's process and lifetime. Their terminals
     # may reconnect, but must not respawn a detached daemon after Stop/close.
@@ -326,16 +337,16 @@ def start() -> bool:
     with file_lock(runtime / "start.lock", timeout=15):
         if running(timeout=15):
             return False
-        binary = ROOT / ("build/asset-preview-server.exe" if IS_WINDOWS else "build/asset-preview-server")
+        binary = server_binary()
         if not binary.is_file():
-            raise RuntimeError("Build first: tools/build.sh" if not IS_WINDOWS else f"Missing server binary: {binary}")
+            raise RuntimeError(f"Missing server binary: {binary}. See docs/platforms.md" if IS_MAC or IS_WINDOWS else "Build first: tools/build.sh")
         log_path = state / "crash.log"
         preview_env = viewer_environment()
         # Tool credentials belong only to the publishing conversation.
         for key in list(preview_env):
             if key.startswith("ANTIGRAVITY_"):
                 del preview_env[key]
-        if not IS_WINDOWS:
+        if sys.platform.startswith("linux"):
             # Reuse the account's installed F3D CUDA-SONAME repair for this child.
             # Keep the caller's search paths; no shell/system environment is changed.
             f3d_runtime = Path.home() / ".local/share/f3d-runtime/lib"
@@ -860,6 +871,7 @@ def parser() -> argparse.ArgumentParser:
     for action, text in [("gui", "Open the preview window"), ("start", "Start the background server"),
                          ("stop", "Stop the server and its generators"), ("hide", "Suspend all previews"),
                          ("list", "List connected previews"), ("status", "Show live state and metrics"),
+                         ("capabilities", "Show the installed viewer profile and supported preview types"),
                          ("paths", "Print local socket and state paths"), ("licenses", "Show dependency notices")]:
         q = sub.add_parser(action, help=text)
         if action in {"list", "status"}: q.add_argument("--json", action="store_true")
@@ -1129,6 +1141,12 @@ def main() -> int:
     action = args.action or "gui"
     if action == "licenses":
         print((ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"))
+        return 0
+    if action == "capabilities":
+        result = subprocess.run([str(server_binary()), "--capabilities"], capture_output=True, timeout=10)
+        if result.returncode:
+            raise RuntimeError("The installed viewer could not report its build capabilities")
+        print_json(json_value(result.stdout.decode("utf-8")))
         return 0
     if action == "paths":
         runtime, state = locations()

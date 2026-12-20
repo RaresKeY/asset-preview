@@ -32,7 +32,12 @@ bool publish(const QString& path,const QByteArray& bytes) {
     return f.open(QIODevice::WriteOnly) && f.setPermissions(QFile::ReadOwner|QFile::WriteOwner) && f.write(bytes)==bytes.size() && f.commit();
 }
 bool lowMemory() {
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_WIN)
+    MEMORYSTATUSEX status{};
+    status.dwLength=sizeof(status);
+    return ::GlobalMemoryStatusEx(&status) &&
+        status.ullAvailPhys<std::max<DWORDLONG>(256ULL*1024*1024,status.ullTotalPhys/20);
+#elif defined(Q_OS_LINUX)
     QFile f("/proc/meminfo"); if (!f.open(QIODevice::ReadOnly)) return false;
     qint64 available=-1,total=0;
     for (const auto& line:f.read(8192).split('\n')) {

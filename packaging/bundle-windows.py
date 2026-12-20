@@ -191,6 +191,10 @@ def main() -> int:
         dst = bundle / "build" / name
         shutil.copy2(src_bin, dst)
         roots.append(dst)
+    for name in ("ffmpeg.exe", "ffprobe.exe"):
+        target = bundle / "build" / name
+        shutil.copy2(ucrt_bin / name, target)
+        roots.append(target)
     for name in optional_bins:
         src_bin = build_dir / name
         if src_bin.is_file():
@@ -236,6 +240,9 @@ def main() -> int:
             dst = dst_group / plugin.name
             shutil.copy2(plugin, dst)
             roots.append(dst)
+    for plugin in ("platforms/qwindows.dll", "platforms/qoffscreen.dll", "iconengines/qsvgicon.dll"):
+        if not (bundle / "build" / plugin).is_file():
+            raise RuntimeError(f"Missing required Qt plugin: {plugin}")
     (bundle / "build/qt.conf").write_text("[Paths]\nPlugins=.\n", encoding="utf-8")
 
     # Resolve and copy the full MSYS2 UCRT64 DLL closure.

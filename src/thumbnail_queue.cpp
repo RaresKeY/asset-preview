@@ -20,17 +20,26 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "windows_job.h"
 #else
+#ifdef __linux__
 #include <sys/prctl.h>
-#include <sys/resource.h>
 #include <sys/syscall.h>
+#elif defined(Q_OS_MACOS)
+#include <pthread/qos.h>
+#endif
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
 namespace {
 constexpr int ImageWorkers=2,BackgroundDelay=250;
 bool isBackgroundSupportedKind(const QString& kind) {
+#ifdef ASSET_PREVIEW_CORE_ONLY
+    return kind=="image" || kind=="file";
+#else
     return kind=="image" || kind=="model" || kind=="material" || kind=="file" || kind=="video";
+#endif
 }
 QImage smallImage(const QString& path,QSize bound) {
     const QFileInfo file(path);
@@ -657,6 +666,10 @@ void ThumbnailQueue::decode(const Item& item,const QString& key,bool front,bool 
 #ifdef _WIN32
         ::SetThreadPriority(::GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
         const int nice=10;
+#elif defined(Q_OS_MACOS)
+        // PRIO_PROCESS would also throttle the UI thread on macOS.
+        ::pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND,0);
+        const int nice=::getpriority(PRIO_PROCESS,0);
 #else
         ::setpriority(PRIO_PROCESS,0,19);
 #ifdef SYS_ioprio_set
@@ -737,6 +750,9 @@ void ThumbnailQueue::finishDecode(uint64_t serial,const QString& key,const std::
     schedule(valid?1:25,false);
 }
 bool ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
+#ifdef ASSET_PREVIEW_CORE_ONLY
+    if (item.kind!="file") return false;
+#endif
     const auto config=configFor?configFor(item.id):QJsonObject{};
     const QFileInfo source(item.path); const auto request=QJsonDocument(config).toJson(QJsonDocument::Compact);
     const qint64 sourceLimit=item.kind=="video"?qint64(8)*1024*1024*1024:item.kind=="file"?2*1024*1024:256*1024*1024;
@@ -748,12 +764,23 @@ bool ThumbnailQueue::render(const Item& item,const QString& key,bool front) {
     input.close();
     cancelled=timedOut=renderPreempted=false;
     renderId=item.id; renderKey=key; renderForeground=front;
-    auto* child=new QProcess(this); process=child;
-#ifndef _WIN32
+    auto* child=new QProcess(this);
+#ifdef _WIN32
+    if (!preview::WindowsJob::bind(*child)) {
+        delete child;
+        directory.reset();
+        return false;
+    }
+#else
     child->setChildProcessModifier([owner=::getpid()] {
-        if (::setsid()<0 || ::prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || ::getppid()!=owner) _exit(126);
+        if (::setsid()<0) _exit(126);
+#ifdef __linux__
+        if (::prctl(PR_SET_PDEATHSIG,SIGKILL)<0) _exit(126);
+#endif
+        if (::getppid()!=owner) _exit(126);
     });
 #endif
+    process=child;
     auto environment=QProcessEnvironment::systemEnvironment();
     environment.insert("TMPDIR",directory->path());
 #ifdef _WIN32

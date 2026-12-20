@@ -1,5 +1,6 @@
 #pragma once
 #include "preview_cache.h"
+#include "library_source.h"
 #include <QAbstractScrollArea>
 #include <QElapsedTimer>
 #include <QHash>
@@ -39,7 +40,7 @@ public:
     QJsonObject describe(QWidget* window) const;
     void invalidate();
     void refresh();
-    void warmItems(QList<Item>,QStringList nearby,QSet<QString> active,bool ready,bool enabled,QStringList inlineModels={});
+    void warmItems(const QList<preview::LibrarySource>&,QStringList nearby,QSet<QString> active,bool ready,bool enabled,QStringList inlineModels={});
     QStringList workingIds() const;
     bool backgroundAllowed() const;
     QString selectedId() const { return current; }
@@ -130,5 +131,6 @@ private:
     ThumbnailQueue* queue;
     bool hasWarmItems=false,warmReady=false,warmEnabled=false,recoveryScheduled=false;
     QStringList nearby,inlineModels;
+    QList<preview::LibrarySource> warmSources;
     QSet<QString> active;
 };

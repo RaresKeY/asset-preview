@@ -3,8 +3,9 @@
 Source ownership: `packaging/`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
 `CMakeLists.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md`. Current release version: `0.2.0`;
 platforms: Linux x86_64 and Windows x86_64.
-macOS CI compiles and runs the portable Qt project grid and metadata suites
-and checks the CLI. The full service still needs platform-specific process support.
+The [platform contracts](platforms.md) define the additional macOS core bundle
+and touch development builds. These have no public release target. macOS CI
+builds the app, checks its metadata and tests the service and CLI together.
 The Pages workflow publishes only the self-contained site/ simulation.
 Its optional sound uses Web Audio after a user action. No agent connection is made.
 
@@ -120,7 +121,11 @@ the payload.
 Continuous integration (`.github/workflows/ci.yml`) runs public-hygiene checks,
 Linux builds and offscreen tests (Arch container with Qt 6, F3D 4, VTK 9.7+,
 mpv, FFmpeg, and MD4C), and Windows x86_64 MSYS2 UCRT64 builds with isolated-PATH
-smoke tests of the portable bundle.
+smoke tests of the portable bundle. All three desktop jobs exercise the touch
+profile on the host. The Windows ZIP includes FFmpeg and FFprobe executables
+next to the service and checks their DLL closure. The GUI launcher forwards
+file arguments to the native viewer. The console launcher uses bundled Python.
+Native icons are reproducible from the root SVG via `packaging/platform-icons.py` with librsvg.
 
 Release workflow (`.github/workflows/release.yml`) triggers on `v*` tags (matching
 `VERSION`) or manual dispatch. It builds Linux desktop/container artifacts alongside

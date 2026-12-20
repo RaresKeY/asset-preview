@@ -1,9 +1,8 @@
 // Native Windows launcher for the portable Asset Preview bundle.
-// Runs the bundled Python client without requiring a host Python installation.
+// File drops go directly to the native viewer. The CLI uses the bundled Python runtime.
 #include <windows.h>
 #include <shellapi.h>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -40,38 +39,39 @@ std::wstring directoryOf(const std::wstring& path) {
 }
 
 int runLauncher(int argc, wchar_t** argv) {
-    std::wstring exePath(4096, L'\0');
+    std::wstring exePath(32768, L'\0');
     const DWORD len = ::GetModuleFileNameW(nullptr, exePath.data(), DWORD(exePath.size()));
     if (len == 0 || len >= exePath.size()) return 1;
     exePath.resize(len);
     const std::wstring root = directoryOf(exePath);
 
 #ifdef ASSET_PREVIEW_GUI_LAUNCHER
-    std::wstring python = root + L"\\python\\pythonw.exe";
-    if (!fileExists(python)) python = root + L"\\python\\python.exe";
+    const auto program = root + L"\\build\\asset-preview-server.exe";
+    std::wstring cmdline = quoteArg(program) + L" --desktop --";
+    if (!fileExists(program)) {
+        ::MessageBoxW(nullptr, L"Asset Preview is missing its viewer. Extract the complete ZIP.",
+            L"Asset Preview", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    constexpr DWORD flags = CREATE_NO_WINDOW;
+    constexpr BOOL inherit = FALSE;
 #else
-    std::wstring python = root + L"\\python\\python.exe";
-#endif
+    const auto program = root + L"\\python\\python.exe";
     std::wstring script = root + L"\\bin\\client.py";
     if (!fileExists(script)) script = root + L"\\bin\\asset-preview";
-
-    if (!fileExists(python) || !fileExists(script)) {
-#ifdef ASSET_PREVIEW_GUI_LAUNCHER
-        ::MessageBoxW(nullptr, L"Asset Preview bundle is incomplete (missing python or client script).",
-            L"Asset Preview", MB_OK | MB_ICONERROR);
-#else
+    if (!fileExists(program) || !fileExists(script)) {
         const char msg[] = "asset-preview: incomplete bundle (missing python or client script)\n";
         DWORD written = 0;
         ::WriteFile(::GetStdHandle(STD_ERROR_HANDLE), msg, DWORD(sizeof(msg) - 1), &written, nullptr);
-#endif
         return 1;
     }
-
     ::SetEnvironmentVariableW(L"ASSET_PREVIEW_BUNDLE_ROOT", root.c_str());
     ::SetEnvironmentVariableW(L"PYTHONNOUSERSITE", L"1");
     ::SetEnvironmentVariableW(L"PYTHONUTF8", L"1");
-
-    std::wstring cmdline = quoteArg(python) + L" " + quoteArg(script);
+    std::wstring cmdline = quoteArg(program) + L" " + quoteArg(script);
+    constexpr DWORD flags = 0;
+    constexpr BOOL inherit = TRUE;
+#endif
     for (int i = 1; i < argc; ++i) {
         cmdline.push_back(L' ');
         cmdline += quoteArg(argv[i]);
@@ -80,20 +80,18 @@ int runLauncher(int argc, wchar_t** argv) {
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    DWORD flags = 0;
-#ifdef ASSET_PREVIEW_GUI_LAUNCHER
-    flags |= CREATE_NO_WINDOW;
-#endif
-    std::vector<wchar_t> mutableCmd(cmdline.begin(), cmdline.end());
-    mutableCmd.push_back(L'\0');
-
-    if (!::CreateProcessW(python.c_str(), mutableCmd.data(), nullptr, nullptr, TRUE,
+    if (!::CreateProcessW(program.c_str(), cmdline.data(), nullptr, nullptr, inherit,
             flags, nullptr, nullptr, &si, &pi)) {
+#ifdef ASSET_PREVIEW_GUI_LAUNCHER
+        ::MessageBoxW(nullptr, L"Windows could not start Asset Preview.", L"Asset Preview", MB_OK | MB_ICONERROR);
+#endif
         return 1;
     }
+    DWORD exitCode = 0;
+#ifndef ASSET_PREVIEW_GUI_LAUNCHER
     ::WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD exitCode = 1;
-    ::GetExitCodeProcess(pi.hProcess, &exitCode);
+    if (!::GetExitCodeProcess(pi.hProcess, &exitCode)) exitCode = 1;
+#endif
     ::CloseHandle(pi.hThread);
     ::CloseHandle(pi.hProcess);
     return int(exitCode);

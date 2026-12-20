@@ -16,6 +16,11 @@
 #include <stdexcept>
 
 static void require(bool ok,const QString& error) { if(!ok)throw std::runtime_error(error.toStdString()); }
+static QList<preview::LibrarySource> sources(const QList<OverviewGrid::Item>& items) {
+    QList<preview::LibrarySource> result;
+    for(const auto& item:items)result.append({item.id,item.label,item.project,item.path,item.kind});
+    return result;
+}
 static void settle(int ms) {
     QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec();
 }
@@ -176,7 +181,7 @@ static void largeCollectionWarming() {
         return state["decoded"].toInt();
     };
     grid.setItems(items,"tile-0");
-    grid.warmItems(items,{"tile-350"},{},true,true);
+    grid.warmItems(sources(items),{"tile-350"},{},true,true);
     grid.show();
     const int decoded=drain();
     const int visible=grid.visibleIds().size();
@@ -191,7 +196,7 @@ static void largeCollectionWarming() {
     require(drain()==scrolled,"Scrolling back lost cached tiles");
     items=items.mid(0,20);
     grid.setItems(items,"tile-0");
-    grid.warmItems(items,{},{},true,true);
+    grid.warmItems(sources(items),{},{},true,true);
     drain();
     require(prepared.contains("tile-19"),"All-open warming did not resume after shrinking");
     std::cout<<"Oversized collection warms adjacent and project tiles, then follows scrolling and shrink\n";
@@ -218,7 +223,7 @@ static void hoverAfterOverflowWarming() {
     }
     grid.keyFor=[&](const QString& id) { return identities.value(id); };
     grid.setItems(items,"img-0",false);
-    grid.warmItems(items,{},{},true,true);
+    grid.warmItems(sources(items),{},{},true,true);
     window.show();
     QElapsedTimer clock; clock.start();
     while((!grid.describe(&grid)["visible_ready"].toBool() || grid.describe(&grid)["worker_active"].toBool()) && clock.elapsed()<20000)

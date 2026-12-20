@@ -61,8 +61,8 @@ The standard-library CLI exposes `inspect` subcommands and offline
 `annotations list FILE` / `annotations export FILE --format markdown`.
 Offline reads/export validate bounded JSON and do not start the service or GPU.
 
-Unix stream socket, printed by `bin/asset-preview paths`. Socket and its parent
-directory are private to the current user. One UTF-8 JSON request and one JSON
+Run `bin/asset-preview paths` for the private Unix stream socket or Windows
+named pipe and the state directory. The server requests current-user access. One UTF-8 JSON request and one JSON
 response, each followed by newline. Maximum request 10 MiB; incomplete connections
 expire after 5 seconds. Responses contain `ok`; failures contain `error`.
 CLI client timeout is 15 seconds. There are at most 64 connected clients, 5120
@@ -84,6 +84,7 @@ accepts bare file paths and expands relative filenames before sending this reque
 
 | Request | Fields | Behavior |
 |---|---|---|
+| `capabilities` | — | Running profile, kind list, inspection and terminal availability, viewer and Qt versions. The CLI command queries the installed executable offline. |
 | `ping` | — | Protocol version, PID and actual Qt platform |
 | `list` | — | Entries, live metrics, selection, layout, grid_size, preferences, theme, effective_theme, close_behavior, close_target, preload status, presentation, active count, watches, Qt platform |
 | `theme` | optional `mode`: `auto`, `dark`, `light` | Read appearance choice or save/apply it; returns `theme` and `effective_theme` |

@@ -7,7 +7,7 @@ Dependencies retain their individual licenses.
 
 | Dependency | Upstream license/source |
 |---|---|
-| Qt 6 Core, Gui, Widgets, Network, OpenGL | [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations), LGPL-3.0 / GPL / commercial options depending on distribution |
+| Qt 6 Core, Gui, Widgets, Network, OpenGL, SVG | [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations), LGPL-3.0 / GPL / commercial options depending on distribution |
 | MD4C (native Markdown preview) | [MD4C notice and license](vendored/THIRD_PARTY_NOTICES.md), MIT |
 | KDE KF6 Parts (optional host terminal integration) | [KParts source/licenses](https://invent.kde.org/frameworks/kparts), LGPL-2.0-or-later / LGPL-2.1-or-later per component |
 | Konsole KPart (optional, host-installed) | [Konsole source/licenses](https://invent.kde.org/utilities/konsole), GPL-2.0-or-later; not bundled in existing release artifacts |
@@ -73,7 +73,8 @@ and retain their own notices/licenses. Distribution package tools are build-only
 
 Windows portable bundles (`asset-preview-*-windows-x86_64.zip`) are compiled with
 MSYS2 UCRT64 and bundle dynamically linked runtime DLLs alongside the official
-Python 3.12 Windows Embeddable Package (PSF license). Each Windows archive
+Python 3.12 Windows Embeddable Package (PSF license). Source builds also include
+the FFmpeg and FFprobe tools for video thumbnails. Each Windows archive
 carries `LICENSE`, `THIRD_PARTY_NOTICES.md`, `msys2-packages.txt`,
 `dependency-manifest.json`, and full license texts under `licenses/`. Because
 MSYS2's upstream `mpv` and `ffmpeg` packages are built under GPL-2.0-or-later /

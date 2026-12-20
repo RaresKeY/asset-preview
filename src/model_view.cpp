@@ -458,14 +458,14 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
                 throw std::runtime_error("Cannot prepare material sample");
             sample.close();
             phase("preparation_ms");
-            next->getScene().add(std::filesystem::path(sample.fileName().toStdString()));
+            next->getScene().add(QFileInfo(sample.fileName()).filesystemFilePath());
             phase("import_ms");
             if(!model.isEmpty() && preview::sourceFingerprint(model)!=modelSource){error="Model changed during material preview import";return false;}
             if (!thumbnailOnly) nextTriangles=model.isEmpty()?std::optional<qint64>(qint64(mesh.face_sides.size())):triangleMetadata.count(model,modelSource);
             phase("metadata_ms");
         } else {
             const auto source=config["path"].toString();
-            const std::filesystem::path path(source.toStdString());
+            const auto path=QFileInfo(source).filesystemFilePath();
             loadTrellisReader(source,config["settings"].toObject()["ovoxel_mode"].toString("surface"));
             if (!preview::f3dCompat::supports(next->getScene(),path)) { error = "Unsupported model format"; return false; }
             const auto sourceBefore=preview::sourceFingerprint(source);
@@ -477,7 +477,7 @@ bool ModelScene::load(QString& error,bool retainAnimation) {
             phase("preparation_ms");
             if(derivative.path.isEmpty() || derivative.path==source) next->getScene().add(path);
             else {
-                try { next->getScene().add(std::filesystem::path(derivative.path.toStdString())); }
+                try { next->getScene().add(QFileInfo(derivative.path).filesystemFilePath()); }
                 catch(const std::exception&) {
                     // Failed cache imports cannot replace the last good view
                     // or prevent the ordinary source loader from recovering.

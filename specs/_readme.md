@@ -24,6 +24,7 @@
 | [Materials](materials.md) | Material sample/options in `src/model_view.cpp`, material CLI | Baked map conventions, generated sample meshes and shader boundaries | Working with a baked material sample |
 | [3D animations](animations.md) | `src/model_view.*`, `src/animation_controls.*`, `src/animation_timeline.h`, animation tests | Skeletal/node/morph clips, transport, frame scheduling and pose verification | Working with rigged or moving 3D exports |
 | [3D inspection and reviews](inspection.md) | `src/inspection/`, inspection service/CLI routes, `tests/inspection_*` | Component selection/colors, exploded views, filled sections, source identity, visibility, durable reviews and agent access | Changing the inspection workspace, review format or lifecycle |
+| [Platforms](platforms.md) | `CMakeLists.txt`, `cmake/`, `src/desktop_entry.*`, `src/touch/`, platform launchers | Profiles, capabilities, lifecycle, resource limits and OS checks | Changing desktop startup, device builds or native platform support |
 | [Distribution](distribution.md) | `packaging/`, `.github/workflows/release.yml`, `CMakeLists.txt`, `THIRD_PARTY_NOTICES.md` | Container, standalone bundle, dependency licensing and release gates | Building or publishing a release |
 
 ## Maintenance

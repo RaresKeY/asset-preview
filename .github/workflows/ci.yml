@@ -18,6 +18,8 @@ jobs:
       - name: Check Python syntax
         run: |
           python3 -m py_compile bin/asset-preview packaging/*.py tools/*.py
+          python3 tests/platform_contracts.py
+          cmake --list-presets=all
       - name: Public hygiene check
         run: |
           python3 - <<'PY'
@@ -53,22 +55,34 @@ jobs:
           print(f"Public hygiene check passed across {len(files)} tracked files.")
           PY
 
-  macos-components:
+  macos-core:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - name: Install Qt for the native component tests
-        run: brew install qtbase
-      - name: Build and exercise portable components
+      - name: Install Qt and MD4C
+        run: brew install qtbase qtsvg md4c
+      - name: Build and exercise the native app and portable components
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          python3 -m py_compile bin/asset-preview packaging/*.py tools/*.py
-          python3 bin/asset-preview --help
-          cmake -S tests/portable -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)"
+          set -euo pipefail
+          prefix="$(brew --prefix qtbase);$(brew --prefix qtsvg);$(brew --prefix md4c)"
+          python3 tests/platform_contracts.py
+          cmake -S tests/portable -B components -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_BUILD_TYPE=Release
+          cmake --build components --parallel 3
+          ctest --test-dir components --output-on-failure
+          cmake -S . -B build -DCMAKE_PREFIX_PATH="$prefix" -DASSET_PREVIEW_PROFILE=core -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 3
-          ctest --test-dir build --output-on-failure
+          app="build/Asset Preview.app/Contents"
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = "Asset Preview"
+          test -s "$app/Resources/AssetPreview.icns"
+          python3 bin/asset-preview capabilities
+          python3 tests/desktop_startup.py "$app/MacOS/Asset Preview" --profile core
+          cmake -S . -B touch -DCMAKE_PREFIX_PATH="$prefix" -DASSET_PREVIEW_PROFILE=touch -DCMAKE_BUILD_TYPE=Release
+          cmake --build touch --parallel 3
+          ctest --test-dir touch --output-on-failure
 
   linux-x86_64:
     runs-on: ubuntu-24.04
@@ -97,6 +111,10 @@ jobs:
           ASSET_PREVIEW_TEST_NULL_AUDIO: "1"
         run: |
           ./build/asset-preview-server --check-backends
+          python3 tests/desktop_startup.py ./build/asset-preview-server --profile desktop
+          cmake --preset touch
+          cmake --build --preset touch --parallel 3
+          ctest --preset touch
           xvfb-run -a -s "-screen 0 1280x800x24" bash -euo pipefail -c '
             for suite in \
               cache-diagnostics preview-cache audio-waveform \
@@ -146,6 +164,12 @@ jobs:
           cmake --build build-win --parallel 4
           cat build-win/backend-manifest.json
           ./build-win/asset-preview-server.exe --check-backends
+          cmake -S tests/portable -B components -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build components --parallel 3
+          ctest --test-dir components --output-on-failure
+          cmake --preset touch
+          cmake --build --preset touch --parallel 3
+          ctest --preset touch
       - name: Package portable Windows bundle
         shell: msys2 {0}
         run: |
@@ -164,12 +188,23 @@ jobs:
           if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
           Expand-Archive -Path $zip -DestinationPath $smoke -Force
           $bundle = Join-Path $smoke "asset-preview"
+          $python = (Get-Command python.exe).Source
+          & $python tests/platform_contracts.py
+          if ($LASTEXITCODE -ne 0) { throw "platform contracts failed" }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:ASSET_PREVIEW_RUNTIME_DIR = Join-Path $env:RUNNER_TEMP "smoke-runtime"
           $env:ASSET_PREVIEW_STATE_DIR = Join-Path $env:RUNNER_TEMP "smoke-state"
           & "$bundle\build\asset-preview-server.exe" --check-backends
           if ($LASTEXITCODE -ne 0) { throw "check-backends failed" }
+          foreach ($tool in @("ffmpeg", "ffprobe")) {
+            & "$bundle\build\$tool.exe" -version
+            if ($LASTEXITCODE -ne 0) { throw "$tool startup failed" }
+          }
+          & $python tests/desktop_startup.py "$bundle\build\asset-preview-server.exe" --profile desktop --launcher "$bundle\AssetPreview.exe"
+          if ($LASTEXITCODE -ne 0) { throw "native startup and file forwarding failed" }
+          & "$bundle\asset-preview.exe" capabilities
+          if ($LASTEXITCODE -ne 0) { throw "capabilities failed" }
           & "$bundle\asset-preview.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "--version failed" }
           & "$bundle\asset-preview.exe" paths

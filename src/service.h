@@ -1,5 +1,6 @@
 #pragma once
 #include "viewer.h"
+#include "library_source.h"
 #include "agy_conversation.h"
 #include "dependency_metadata.h"
 #include "preview_cache.h"
@@ -169,10 +170,11 @@ private:
     QTreeWidget* explorer=nullptr;
     QSplitter* explorerSplitter=nullptr;
     struct ExplorerRow {
-        QString id,label,parent,path;
+        QString id,label,parent;
         bool operator==(const ExplorerRow&) const = default;
     };
-    QList<ExplorerRow> explorerGroups,explorerFiles;
+    QList<ExplorerRow> explorerGroups;
+    QList<preview::LibrarySource> explorerFiles;
     QString explorerSelection;
     int explorerWidth=270;
     QComboBox* inspectionMode=nullptr;
@@ -251,6 +253,7 @@ public:
     ~Service() override;
     bool start(QString& error);
     QJsonObject request(const QJsonObject&, bool agent=false);
+    void openDesktopFiles(const QStringList&);
     void reconcile();
     QJsonObject navigate(int delta);
     void save();
@@ -294,6 +297,11 @@ public:
     std::unique_ptr<PreviewWindow> window;
 private:
     friend class PreviewWindow;
+    void publishSources(QList<preview::LibrarySource>);
+    QList<preview::LibrarySource> sources;
+    QHash<QString,QStringList> membersByProject;
+    QList<QJsonObject> savedEntries;
+    QByteArray encodedEntries;
     bool protectView=true;
     bool backgroundPublication=false;
     bool reconciling=false;

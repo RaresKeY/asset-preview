@@ -18,7 +18,9 @@ Choose a build from the [latest stable release](https://github.com/RaresKeY/asse
 | [Linux x64](docs/install-linux.md) | AppImage for glibc 2.39+ | Portable archive, self-extracting installer, Debian, RPM, Arch and experimental Slackware packages |
 | [Other Linux distributions](docs/install-linux.md#flatpak) | Flatpak with Freedesktop 25.08 | Download the Flatpak client archive for host CLI integration |
 
-macOS CI exercises portable Qt components. Desktop downloads are available for Windows and Linux.
+Desktop downloads are available for Windows and Linux. The [build guide](docs/platforms.md)
+covers the macOS app bundle and the experimental touch viewer for Android and iOS.
+Run `asset-preview capabilities` to see which preview types the installed build supports.
 
 ## Quick start
 
@@ -95,6 +97,9 @@ python3 tools/install.py   # optional desktop entry, fish completion, and skill 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 4
 ```
+
+**macOS and mobile development** uses separate CMake profiles. See the [platform guide](docs/platforms.md)
+for prerequisites, launch commands, included features and device checks.
 
 ## Documentation and verification
 

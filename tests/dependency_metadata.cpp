@@ -97,7 +97,9 @@ int main() {
       {"uri":"file:///tmp/a.png"},{"uri":"/tmp/a.png"}],"buffers":[{"uri":"geometry.bin"}]})");
     write(model,resources);
     preview::DependencyMetadata metadata;
-    const auto resourcePaths=QStringList{image,QStringLiteral("/tmp/a.png"),buffer};
+    // A path rooted at a slash includes the current drive on Windows.
+    const auto localRootPath=QDir::cleanPath(QFileInfo("/tmp/a.png").absoluteFilePath());
+    const auto resourcePaths=QStringList{image,localRootPath,buffer};
     expect(metadata.paths(model)==resourcePaths,"decode local URIs, preserve local absolute paths, exclude external/embedded resources and deduplicate");
     expect(!metadata.complete(),"skipped URI schemes do not prove resource coverage");
     const auto closed=QByteArray(R"({"images":[{"uri":"wall%20rough.png"},

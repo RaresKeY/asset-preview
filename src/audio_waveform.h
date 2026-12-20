@@ -1,7 +1,9 @@
 #pragma once
 #include <array>
 #include <memory>
+#ifndef ASSET_PREVIEW_CORE_ONLY
 #include <stop_token>
+#endif
 #include <QString>
 
 namespace preview {
@@ -13,6 +15,8 @@ struct AudioWaveform {
     int channels=0;
     float peak=0;
 };
+#ifndef ASSET_PREVIEW_CORE_ONLY
 // One finite, local-only decode. No PCM cache or player, cancellable off-page.
 std::shared_ptr<const AudioWaveform> decodeAudioWaveform(const QString&,double,std::stop_token);
+#endif
 }

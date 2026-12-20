@@ -1,5 +1,51 @@
 # Verification
 
+## Platform profiles and navigation · December 20, 2026
+
+Measured Release builds against 4300d6a on Linux x86_64 with Qt 6.12.1 and an
+NVIDIA GeForce RTX 2080 Ti in a private 1280 × 850 Gamescope session.
+`tools/profile_navigation.py` switches Overview between two nine-file projects
+in a library of 300 projects and 2,700 entries. Each process takes four warmups
+and 16 timed layout requests. The checks read back the selected project,
+visible count, registration count, active views and file subscriptions. Hiding
+must release every subscription. The readback itself is outside the timing.
+
+| Fixture | Observations per build | Median request, ms | p95 request, ms | Median reconcile, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Distinct files | 48 | 57.53 → 34.18 | 82.40 → 56.28 | 27.84 → 9.03 |
+| Shared file | 32 | 64.94 → 21.75 | 77.28 → 29.92 | 38.86 → 8.82 |
+
+The distinct-file registry shrank from 1,164,442 to 579,066 bytes. Every
+measured switch reused unchanged entry bytes. A separate, busier run measured
+91.15 → 42.76 ms and 87.67 → 31.24 ms median request time respectively.
+The numbers apply to this local fixture. They exclude first launch, an
+uncached asset decode and time from dispatch to physical screen presentation.
+
+The full Linux build and Clang core build passed startup, Unicode filenames,
+atomic replacement, delete/recreate, single-instance forwarding, theme-only
+save reuse, additional file registration and restart. Core rejected new
+unsupported content and retained an unavailable saved 3D entry. Four portable
+component tests, seven platform checks, CLI syntax, CI workflow parsing and
+public hygiene passed. The renderer compatibility (4), crash logging (12),
+project (18), gallery (9), notification (11), file (10), Overview (38),
+optimization (29) and content thumbnail (3) suites passed. Project grid,
+compact layout, thumbnail queue, Overview dispatch, cache and waveform checks
+also passed. The combined Wayland suite hit its 180-second compositor
+deadline. All seven cases passed in three isolated groups of three, two and
+two, including native overlay composition, file copy, inspection, media and
+returning to Overview. The original deadline remains unchanged.
+
+The host touch target passed at 100%, 125%, 150% and 200% display scale.
+The test exercises a pinch, a pan, navigation at fit, rapid replacements,
+hide and resume, invalid and oversized inputs, retention limits and palette
+changes. Inspected light and dark captures in portrait and landscape. A
+200% test originally injected a gesture below the virtual display. The test
+now uses visible coordinates and runs at both 100% and 200% in CTest.
+
+Windows, macOS and device SDKs were unavailable on this host. The native CI
+jobs and phone checks in [the platform guide](../docs/platforms.md) remain
+unverified here. No release artifacts were signed or published.
+
 ## Menus and stable project controls · December 20, 2026
 
 Checked the Release build in private Gamescope and KWin sessions. The native
