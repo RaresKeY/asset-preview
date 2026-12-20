@@ -54,6 +54,14 @@ Switching rapidly keeps the previous preview, filename and position together
 until replacement. Hiding during the handoff also passed beyond the 120 ms
 loading delay. Updated captures matched the previous settled views.
 
+Linux CMake fixtures generated the Mac deployment script with automatic Qt
+plugin discovery both enabled and disabled. Simulated `otool` output resolved
+versioned, relative and space-containing MD4C paths and rejected a different
+library. These checks did not execute Apple's binary tools. A fresh Clang
+core build passed the isolated desktop test. After the packaging edits, the
+desktop backend check, compact view, 11 notification cases and the Wayland
+comparison picker also passed.
+
 Windows, macOS and device SDKs were unavailable on this host. The native CI
 jobs and phone checks in [the platform guide](../docs/platforms.md) remain
 unverified here. No release artifacts were signed or published.

@@ -76,11 +76,25 @@ open "build/Asset Preview.app"
 Finder can send local images and documents to the app. The Dock menu offers
 **Show Asset Preview**. Test file-open delivery both on cold launch and while
 hidden, Finder reveal, Command shortcuts, external displays and Retina scaling.
-The resulting developer app references local libraries. Before distribution,
-follow the [Qt deployment guide](https://doc.qt.io/qt-6/macos-deployment.html),
-audit the Qt platform and image plugins including the offscreen plugin used by
-thumbnail jobs, check MD4C and other dylibs with `otool -L`, and verify signing
-and notarization on a separate machine.
+The build-tree app references local libraries. With Qt 6.5 or newer and its
+deployment tools, stage a separate developer copy in a fresh directory.
+
+```sh
+stage="$(mktemp -d)"
+cmake --install build --prefix "$stage"
+app="$stage/Asset Preview.app"
+otool -L "$app/Contents/MacOS/Asset Preview"
+python3 tests/desktop_startup.py "$app/Contents/MacOS/Asset Preview" --profile core
+```
+
+The install step copies the Markdown library when dynamically linked and
+prepares Qt frameworks and plugins using
+[Qt's deployment tooling](https://doc.qt.io/qt-6/qt-deploy-runtime-dependencies.html).
+Check the staged app on a separate Mac without development packages, including
+Finder opens, thumbnails and SVG icons. Audit all transitive libraries and
+notices before distribution. The [macOS deployment guide](https://doc.qt.io/qt-6/macos-deployment.html)
+describes signing options. This build uses only local ad-hoc signing and has
+no release signing or notarization workflow.
 
 ## Touch development
 

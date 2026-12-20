@@ -130,6 +130,9 @@ if(APPLE)
         MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.RaresKeY.AssetPreview"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
+    if(ASSET_PREVIEW_PROFILE STREQUAL "core" AND Qt6_VERSION VERSION_GREATER_EQUAL 6.5)
+        include(cmake/MacBundle.cmake)
+    endif()
 endif()
 qt_add_resources(asset-preview-server preview-icon PREFIX "/" FILES icon.svg)
 

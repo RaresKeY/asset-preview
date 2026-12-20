@@ -6,6 +6,12 @@ platforms: Linux x86_64 and Windows x86_64.
 The [platform contracts](platforms.md) define the additional macOS core bundle
 and touch development builds. These have no public release target. macOS CI
 builds the app, checks its metadata and tests the service and CLI together.
+With Qt 6.5 or newer, the macOS core install target stages a separate developer
+bundle. It redirects a dynamic MD4C dependency to a local copy in Frameworks,
+includes license notices and uses Qt deployment for the app and plugins. The
+CI job checks Cocoa, offscreen and SVG plugins and repeats the startup test
+from an install prefix containing spaces. Local ad-hoc signing does not
+produce a notarized release.
 The Pages workflow publishes only the self-contained site/ simulation.
 Its optional sound uses Web Audio after a user action. No agent connection is made.
 

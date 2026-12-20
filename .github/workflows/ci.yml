@@ -80,6 +80,21 @@ jobs:
           test -s "$app/Resources/AssetPreview.icns"
           python3 bin/asset-preview capabilities
           python3 tests/desktop_startup.py "$app/MacOS/Asset Preview" --profile core
+          stage="$RUNNER_TEMP/Asset Preview Stage"
+          cmake --install build --prefix "$stage"
+          staged="$stage/Asset Preview.app/Contents"
+          test -d "$staged/Frameworks/QtCore.framework"
+          test -s "$staged/PlugIns/platforms/libqcocoa.dylib"
+          test -s "$staged/PlugIns/platforms/libqoffscreen.dylib"
+          test -s "$staged/PlugIns/imageformats/libqsvg.dylib"
+          test -s "$staged/Resources/vendored/THIRD_PARTY_NOTICES.md"
+          otool -L "$staged/MacOS/Asset Preview" > "$RUNNER_TEMP/linked.txt"
+          if grep -E '/libmd4c(\.[0-9]+)*\.dylib' "$RUNNER_TEMP/linked.txt"; then
+            grep -F '@executable_path/../Frameworks/libmd4c.dylib' "$RUNNER_TEMP/linked.txt"
+            test -s "$staged/Frameworks/libmd4c.dylib"
+          fi
+          env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
+            python3 tests/desktop_startup.py "$staged/MacOS/Asset Preview" --profile core
           cmake -S . -B touch -DCMAKE_PREFIX_PATH="$prefix" -DASSET_PREVIEW_PROFILE=touch -DCMAKE_BUILD_TYPE=Release
           cmake --build touch --parallel 3
           ctest --test-dir touch --output-on-failure
