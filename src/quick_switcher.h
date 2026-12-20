@@ -1,5 +1,6 @@
 #pragma once
-#include "library_rail.h"
+#include "preview_row.h"
+#include "popup.h"
 #include <QButtonGroup>
 #include <QDialog>
 #include <QKeyEvent>
@@ -23,9 +24,8 @@ public:
         setAccessibleName("Jump to a project or preview");
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_TranslucentBackground);
-        setStyleSheet(Theme::scrollBar()+R"(
+        setStyleSheet(Popup::listStyle()+R"(
             QLineEdit { color:palette(text); background:transparent; border:none; padding:0 4px; }
-            QListWidget { background:transparent; border:none; outline:none; }
             QLabel { color:palette(placeholder-text); }
             QToolButton { color:palette(text); border-radius:8px; background:transparent; padding:5px 11px; }
             QToolButton:hover { background:palette(midlight); }
@@ -63,8 +63,11 @@ public:
         results->setMouseTracking(true); results->viewport()->setCursor(Qt::PointingHandCursor);
         results->setFocusPolicy(Qt::NoFocus); results->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         results->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        results->verticalScrollBar()->setAttribute(Qt::WA_OpaquePaintEvent,false);
         results->setAccessibleName("Search results");
-        results->setItemDelegate(new Row(this)); column->addWidget(results,1);
+        auto* delegate=new PreviewRow(results);
+        delegate->thumbnail=[this](const QString& id){return thumbnail?thumbnail(id):QImage();};
+        results->setItemDelegate(delegate); column->addWidget(results,1);
         empty=new QLabel("No matches. Try a shorter name.");
         empty->setAlignment(Qt::AlignCenter); column->addWidget(empty,1);
         auto* hints=new QLabel("↑ ↓   Navigate        ↵   Open        Tab   Change filter");
@@ -140,7 +143,9 @@ private:
         for(const auto& group:ranked)for(const auto index:group) {
             if(results->count()>=80)break;
             const auto& target=targets.at(index);
-            auto* row=new QListWidgetItem(target.label,results);
+            const auto icon=target.project?projectIcon(target.id):Chrome::icon(Chrome::Symbol::File);
+            auto* row=new QListWidgetItem(icon,target.label,results);
+            if(!target.project)row->setData(PreviewRow::ThumbnailId,target.id);
             row->setData(Qt::UserRole,index);
             row->setToolTip(target.label+"\n"+target.detail);
             row->setData(Qt::AccessibleDescriptionRole,target.detail);
@@ -149,40 +154,5 @@ private:
         empty->setVisible(!total); results->setVisible(total>0);
         if(total) { results->setCurrentRow(0); results->scrollToTop(); }
     }
-    class Row final : public QStyledItemDelegate {
-        Switcher* owner;
-    public:
-        explicit Row(Switcher* parent):QStyledItemDelegate(parent),owner(parent) {}
-        QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex&) const override {return {200,56};}
-        void paint(QPainter* p,const QStyleOptionViewItem& o,const QModelIndex& index) const override {
-            const auto& item=owner->targets.at(index.data(Qt::UserRole).toInt());
-            p->save(); p->setRenderHint(QPainter::Antialiasing);
-            const auto pal=QApplication::palette();
-            const auto selected=o.state & QStyle::State_Selected;
-            if(selected || (o.state & QStyle::State_MouseOver)) {
-                p->setPen(Qt::NoPen);
-                auto accent=pal.highlight().color(); accent.setAlpha(38);
-                p->setBrush(selected?accent:pal.midlight().color());
-                p->drawRoundedRect(o.rect.adjusted(0,1,0,-1),10,10);
-            }
-            const auto mark=QRect(o.rect.x()+12,o.rect.y()+10,44,36);
-            const auto image=(!item.project && owner->thumbnail)?owner->thumbnail(item.id):QImage();
-            if(image.isNull()) {
-                const auto glyph=item.project?projectIcon(item.id):Chrome::icon(Chrome::Symbol::File);
-                glyph.paint(p,mark.adjusted(10,6,-10,-6));
-            } else {
-                p->setRenderHint(QPainter::SmoothPixmapTransform);
-                const auto size=image.size().scaled(mark.size(),Qt::KeepAspectRatio);
-                p->drawImage(QRect(mark.center()-QPoint(size.width()/2,size.height()/2),size),image);
-            }
-            const auto text=o.rect.adjusted(66,6,-36,-6);
-            p->setFont(type(owner->font(),14,QFont::DemiBold)); p->setPen(pal.text().color());
-            p->drawText(text.adjusted(0,0,0,-21),Qt::AlignVCenter,p->fontMetrics().elidedText(item.label,Qt::ElideMiddle,text.width()));
-            p->setFont(type(owner->font(),12)); p->setPen(pal.placeholderText().color());
-            p->drawText(text.adjusted(0,20,0,0),Qt::AlignVCenter,p->fontMetrics().elidedText(item.detail,Qt::ElideMiddle,text.width()));
-            if(selected)Chrome::icon(Chrome::Symbol::Forward).paint(p,o.rect.right()-28,o.rect.center().y()-8,16,16);
-            p->restore();
-        }
-    };
 };
 }

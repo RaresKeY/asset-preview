@@ -1,5 +1,31 @@
 # Verification
 
+## Menus and stable project controls · December 20, 2026
+
+Checked the Release build in private Gamescope and KWin sessions. The native
+notification (11), theme (3), project (18), gallery (9), compact layout and
+project grid checks passed, including Home/End, dismissal and reopening,
+long titles, picker geometry and F10 focus routing. Examined light and dark
+captures of the empty, populated and scrolled panel, nested menus, project
+filters, density and member pickers, including a 460 px window.
+
+At a 1,180 px window width, the layout buttons and bell previously moved
+24 px as the notification count changed through 0, 1, 9 and 10. Search width
+changed 18 px. Switching long and short project filters moved the filter
+149 px and switching members moved the picker 184 px. The same sequence
+after reserving space and sizing controls from their containers measured
+0 px on all five checks. The compact 796 px case kept the bell, search width,
+filter and picker stable with the direct layout buttons collapsed.
+
+A visible Library with 2,700 file previews in 300 projects alternated two
+nine-result filters. Each switch checked the filter, item count and zero
+active full previews. Compared the new menu build before and after the
+navigation optimizations, with three interleaved Release sessions per build,
+four warmups and twelve measured switches per session. Across 36 samples
+per build, median navigation time fell from 63.16 to 18.83 ms and median
+total reconciliation from 99.72 to 49.95 ms. The host was busy. These
+are service timings for this fixture. Display latency and frame rate were unmeasured.
+
 ## Library, controls and media · December 20, 2026
 
 The native Release build passed `--check-backends`. Private Gamescope

@@ -84,9 +84,9 @@ public:
         painter->restore();
     }
 };
-class ChangePicker final : public QComboBox {
+class ChangePicker final : public Popup::ComboBox {
 public:
-    using QComboBox::QComboBox;
+    using Popup::ComboBox::ComboBox;
 protected:
     void paintEvent(QPaintEvent*) override {
         QStylePainter painter(this); QStyleOptionComboBox opt; initStyleOption(&opt);

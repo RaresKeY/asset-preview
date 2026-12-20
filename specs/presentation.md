@@ -1,6 +1,6 @@
 # Preview presentation by type
 
-Source ownership: `src/library_rail.h`, `src/quick_switcher.h`, `src/preview_presentation.h`, `src/preview_combo.h`, `src/chrome.h`, `src/theme.h`, card/menu routes in
+Source ownership: `src/library_rail.h`, `src/quick_switcher.h`, `src/preview_row.h`, `src/popup.h`, `src/preview_presentation.h`, `src/preview_combo.h`, `src/chrome.h`, `src/theme.h`, card/menu routes in
 `src/service.cpp` and each native view. Add a row when introducing a kind or a
 distinct content mode. This is the inventory of visible information and controls.
 
@@ -13,12 +13,22 @@ the file for batch actions. Close controls turn rose on hover.
 The app icon returns to grouped Overview across all projects. The next button
 toggles the file explorer (Ctrl+B). Search occupies the main toolbar in Overview.
 Other views use the space for navigation and the selected preview. Overview,
-Gallery and Single have direct buttons on wide windows. The adjacent menu
+Gallery, Single and Projects have direct buttons on wide windows. The adjacent menu
 contains every layout and becomes the sole layout control at small widths.
+The notification button reserves space for two digits. Contextual actions
+sit before the layout buttons so the trailing controls stay in place.
+Overview and Projects skip populating the hidden selection picker. Returning
+to a view with that picker synchronizes its entries and selection.
 The action area includes notifications, Reference, Agent, selection actions
 and Open. The application menu and F10 expose the native menus. Ctrl+M pins
 the menu bar and saves that preference in `window.ini`. The status bar
 appears for messages. Preview controls retain a dark backing over content.
+
+Application, context and nested menus and combo lists share a translucent
+rounded surface with an inset shadow. Qt still handles menu actions,
+mnemonics, focus and scrolling. Picker widths and visible row counts adapt
+to the window. Under an explicit Wayland Qt scale override, the combo anchor
+uses the same scale as the popup surface. The pinned menu bar retains its text labels.
 
 The Library sidebar appears in Overview when the workspace is at least 840 × 350,
 outside fullscreen and with the file explorer closed. All previews resets the
@@ -38,7 +48,14 @@ uses the ordinary Single route. The popup reads resident thumbnails only.
 The `presentation.library` diagnostics expose visible controls, project row
 count, size step and popup visibility for native input tests.
 
-The top-right notification button counts pending agent previews. Its menu lists newest
+The top-right notification button counts pending agent previews. Its panel
+anchors below the bell, within the window. A scrollable list shows up to six
+rows with resident thumbnails or project marks, titles and details. The
+header and actions remain visible while scrolling. Arrows, Home and End navigate, Enter opens a row, A
+opens all incoming previews and D dismisses the displayed notifications.
+Escape closes the panel. The empty state has no batch actions.
+`presentation.incoming_panel` reports the visible bounds, count, list,
+scroll position and action geometry for input checks. The panel lists newest
 first and holds the displayed order while open. Choosing a file opens it in Single.
 Choosing a layout, comparison or inspection opens that view. **Open all incoming**
 (also available as View > Incoming Previews) opens all pending incoming previews in

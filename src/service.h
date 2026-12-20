@@ -136,6 +136,7 @@ private:
     void hoverCard(const QString& id, const QPoint& position, bool explicitInput=false);
     void setupMenus(QToolButton* openButton);
     void setupIncomingButton();
+    QJsonObject incomingPresentation() const;
     void refreshIncomingButton();
     void openAllIncoming();
     void dismissAllIncoming();
@@ -167,7 +168,11 @@ private:
     QToolButton* explorerToggle=nullptr;
     QTreeWidget* explorer=nullptr;
     QSplitter* explorerSplitter=nullptr;
-    QJsonArray explorerSnapshot;
+    struct ExplorerRow {
+        QString id,label,parent,path;
+        bool operator==(const ExplorerRow&) const = default;
+    };
+    QList<ExplorerRow> explorerGroups,explorerFiles;
     QString explorerSelection;
     int explorerWidth=270;
     QComboBox* inspectionMode=nullptr;

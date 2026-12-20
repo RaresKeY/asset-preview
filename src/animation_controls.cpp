@@ -4,7 +4,7 @@
 #include <QSpinBox>
 #include "animation_timeline.h"
 #include <QStyle>
-#include <QComboBox>
+#include "popup.h"
 #include <QAbstractItemView>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
@@ -61,7 +61,7 @@ AnimationControls::AnimationControls(QWidget* parent) : QFrame(parent) {
     fps=new QSpinBox(this); fps->setRange(1,120); fps->setValue(12); fps->setSuffix(" fps");
     fps->setKeyboardTracking(false); fps->setAccessibleName("Animation frame rate");
     fps->setToolTip("Pose sampling and frame step rate");
-    clips=new QComboBox(this); clips->setMinimumWidth(24); clips->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+    clips=new Popup::ComboBox(this); clips->setMinimumWidth(24); clips->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     clips->setMinimumHeight(28);
     clips->setAccessibleName("Animation clip"); clips->setToolTip("Animation clip");
     speed=new SpeedSpinBox(this); speed->setDecimals(3); speed->setRange(preview::MinAnimationSpeed,preview::MaxAnimationSpeed); speed->setSingleStep(.05); speed->setSuffix("×");
@@ -117,7 +117,7 @@ AnimationControls::AnimationControls(QWidget* parent) : QFrame(parent) {
         QComboBox:hover, QAbstractSpinBox:hover { border-color:#838388; }
         QComboBox:focus, QAbstractSpinBox:focus { border-color:#ffa16e; }
         QComboBox:disabled, QAbstractSpinBox:disabled { color:#7c7c83; }
-        QComboBox QAbstractItemView {color:#f7f6f5; background:#1e1e21; selection-background-color:#754026; selection-color:white;}
+        QComboBox { combobox-popup:0; }
         QToolButton { padding:3px; }
     )");
     stepped->setCursor(Qt::PointingHandCursor); clips->setCursor(Qt::PointingHandCursor);

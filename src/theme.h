@@ -77,21 +77,18 @@ inline QString fields() {
         QComboBox::drop-down { width:22px; border:none; }
         QComboBox::down-arrow { width:0; height:0; }
         QComboBox { combobox-popup:0; padding-right:4px; }
-        QComboBox QAbstractItemView {
-            color:palette(text); background:palette(alternate-base);
-            border:1px solid palette(mid); padding:4px 0;
-        }
         QLineEdit { background:palette(base); padding:0 9px; }
     )");
 }
 
 inline QString menu() {
     return QStringLiteral(R"(
-        QMenu { background:palette(alternate-base); color:palette(text); border:1px solid palette(mid); padding:4px; }
-        QMenu::item { padding:7px 30px 7px 30px; border-radius:7px; }
-        QMenu::item:selected { color:palette(window-text); background:palette(midlight); }
+        QMenu { background:transparent; color:palette(text); border:none; padding:13px; menu-scrollable:1; }
+        QMenu::item { padding:8px 24px 8px 16px; border-radius:8px; }
+        QMenu::icon { margin-left:8px; }
+        QMenu::item:selected:enabled { color:palette(window-text); background:palette(midlight); }
         QMenu::item:disabled { color:palette(placeholder-text); }
-        QMenu::separator { margin:4px 6px; height:1px; background:palette(mid); }
+        QMenu::separator { margin:4px 8px; height:1px; background:palette(mid); }
     )");
 }
 
@@ -123,6 +120,12 @@ inline QString controls(bool dark) {
         QComboBox:hover, QComboBox:on { background:palette(midlight); }
         QComboBox:focus { border-color:palette(highlight); }
         QFrame#modeSwitch QComboBox { padding:0; min-height:28px; }
+        QComboBox#projectFilter, QComboBox#projectDensity {
+            min-height:31px; border-radius:9px; border-color:palette(mid); background:palette(alternate-base);
+        }
+        QComboBox#projectFilter:hover, QComboBox#projectDensity:hover { background:palette(midlight); }
+        QComboBox#projectFilter:focus, QComboBox#projectDensity:focus,
+        QComboBox#projectFilter:on, QComboBox#projectDensity:on { border-color:palette(highlight); }
         QLineEdit#overviewSearch {
             background:palette(base); border:1px solid palette(mid); border-radius:11px;
             padding:0 9px; min-height:34px; color:palette(text);

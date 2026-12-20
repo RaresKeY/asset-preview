@@ -586,6 +586,63 @@ class ProjectsIntegration(OverviewIntegration):
         (self.root/'project-arrows-result.json').write_text(json.dumps({'renderer':renderer,'projects':self.projects()},indent=2))
 
     @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_project_toolbar_and_member_picker_fit(self):
+        self.send('first','alpha')
+        self.image('second',project='alpha',label='A very long file name ' * 6)
+        self.send('third','beta')
+        self.rpc({'method':'project','id':'alpha','label':'Long project name ' * 5})
+        self.overview()
+        controls=XInput(self.rpc)
+        self.addCleanup(controls.close)
+        controls.x.XResizeWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_uint,ctypes.c_uint]
+        def view(): return self.state()['presentation']
+        def click(box):
+            controls.click(box['x']+box['width']//2,box['y']+box['height']//2)
+        def resize(w):
+            controls.x.XResizeWindow(controls.display,controls.window,w,540)
+            controls.x.XFlush(controls.display)
+            harness.eventually(lambda:view()['width']==w)
+        def choose(key,direction):
+            click(view()[key])
+            harness.eventually(lambda:self.state()['options_open'])
+            for step in direction: controls.press(step)
+            controls.press('Return')
+            harness.eventually(lambda:not self.state()['options_open'])
+        modes=view()['library']['modes']
+        click(modes[3])
+        harness.eventually(lambda:view()['projects']['visible'])
+        self.assertEqual(view()['library']['modes'],modes)
+        choose('project_density',['End'])
+        harness.eventually(lambda:self.state()['project_grid_size']==4)
+        anchor=view()['project_filter']
+        choose('project_filter',['Home','Down'])
+        harness.eventually(lambda:self.state()['project_filter']=='alpha')
+        self.assertEqual(view()['project_filter'],anchor)
+        for width in (540,720,1100):
+            resize(width)
+            page=view()
+            left,right=page['project_filter'],page['project_density']
+            self.assertTrue(left['visible'] and right['visible'])
+            self.assertGreaterEqual(left['x'],0)
+            self.assertLess(left['x']+left['width'],right['x'])
+            self.assertLessEqual(right['x']+right['width'],width)
+            self.assertEqual(left['y'],right['y'])
+            pane=page['projects']['panes'][0]
+            box=pane['choice']
+            self.assertLess(left['y']+left['height'],pane['y'])
+            self.assertGreater(box['x'],pane['x']+60)
+            self.assertGreater(box['y'],pane['y'])
+            self.assertLess(box['x']+box['width'],pane['x']+pane['width'])
+            for key in ('first','second'):
+                self.rpc({'method':'project','id':'alpha','current':key})
+                changed=view()['projects']['panes'][0]
+                self.assertEqual(changed['current'],key)
+                self.assertEqual(changed['choice'],box)
+        choose('project_filter',['Home'])
+        harness.eventually(lambda:len(view()['projects']['panes'])==2)
+        self.assertEqual(self.state()['layout'],'projects')
+
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
     def test_project_native_controls_scroll_and_layouts(self):
         self.rpc({'method':'theme','mode':'dark'})
         self.rpc({'method':'add','entry':{'id':'model','path':str(self.fixture.model),'project':'modeling','label':'Articulated model'}})

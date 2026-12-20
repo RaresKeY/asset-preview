@@ -17,12 +17,25 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+QString headerStyle() {
+    return Theme::fields()+QStringLiteral(R"(
+        QFrame#projectHeader {
+            background:%1; border:1px solid palette(mid); border-bottom:none;
+            border-top-left-radius:11px; border-top-right-radius:11px;
+        }
+        QComboBox { min-height:26px; border-radius:8px; }
+        QComboBox:hover { background:palette(midlight); }
+    )").arg(Theme::effective()=="dark"?"palette(alternate-base)":"palette(window)");
+}
+}
 ProjectGrid::ProjectGrid(QWidget* parent):QScrollArea(parent),content(new QWidget) {
     // Embedded GL views need native scroll clipping here, but that requirement
     // must stop at this branch instead of promoting the shared canvas.
     setAttribute(Qt::WA_DontCreateNativeAncestors);
     emptyState=new QLabel("No projects to show\nAgents can create a project or send a preview to get started.",content);
     emptyState->setAlignment(Qt::AlignCenter); emptyState->setWordWrap(true);
+    content->setBackgroundRole(QPalette::Base); content->setAutoFillBackground(true);
     setObjectName("projectGrid"); setFrameShape(QFrame::NoFrame); setWidget(content);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setAccessibleName("Project previews"); setAttribute(Qt::WA_Hover);
@@ -71,16 +84,18 @@ void ProjectGrid::setProjects(const QJsonArray& items,int requested) {
         if (created) {
             structureChanged=true;
             Slot slot; slot.pane=new QFrame(content); slot.pane->setObjectName("projectPane");
-            slot.body=new QVBoxLayout(slot.pane); slot.body->setContentsMargins(1,1,1,1); slot.body->setSpacing(0);
-            auto* bar=new QWidget(slot.pane); auto* line=new QHBoxLayout(bar); line->setContentsMargins(5,2,5,2); line->setSpacing(5);
+            slot.body=new QVBoxLayout(slot.pane); slot.body->setContentsMargins(0,0,0,0); slot.body->setSpacing(0);
+            auto* bar=new QFrame(slot.pane); bar->setObjectName("projectHeader");
+            auto* line=new QHBoxLayout(bar); line->setContentsMargins(9,6,6,6); line->setSpacing(6);
             slot.mark=new QLabel(bar); slot.mark->setPixmap(projectIcon(id).pixmap(20,20)); slot.mark->setFixedSize(20,20);
             slot.label=new QLabel(bar); slot.label->setTextFormat(Qt::PlainText); slot.label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-            bar->setStyleSheet(Theme::fields());
+            bar->setStyleSheet(headerStyle());
             auto labelFont=slot.label->font(); labelFont.setWeight(QFont::DemiBold); slot.label->setFont(labelFont);
-            slot.choices=new PreviewComboBox(bar); slot.choices->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-            slot.choices->setMinimumContentsLength(2); slot.choices->setMinimumWidth(50);
+            slot.choices=new PreviewComboBox(bar); slot.choices->setObjectName("projectMember"); slot.choices->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            slot.choices->setPlaceholderText("No previews");
+            slot.choices->setMinimumContentsLength(2); slot.choices->setMinimumWidth(72); slot.choices->setMaximumWidth(310);
             slot.choices->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-            line->addWidget(slot.mark); line->addWidget(slot.label,1); line->addWidget(slot.choices,1);
+            line->addWidget(slot.mark); line->addWidget(slot.label,9); line->addWidget(slot.choices,11);
             slot.body->addWidget(bar);
             slot.empty=new LoadingLabel(slot.pane); slot.empty->setText("Waiting for a preview"); slot.empty->setAlignment(Qt::AlignCenter); slot.empty->setWordWrap(true);
             slot.body->addWidget(slot.empty,1); it=panesById.insert(id,slot);
@@ -187,19 +202,22 @@ void ProjectGrid::reflow() {
     if (!layoutDirty && layoutWidth==width && layoutHeight==height && layoutDensity==density && (!visible || layoutVisible)) return;
     const bool becameVisible=visible && !layoutVisible;
     const int requested=density?density:std::max(1,int(std::ceil(std::sqrt(count))));
-    columns=std::clamp(requested,1,std::max(1,width/220));
+    constexpr int gap=8;
+    columns=std::clamp(requested,1,std::max(1,(width+gap)/(220+gap)));
+    const int margin=std::clamp((width+gap-columns*(220+gap))/2,0,12);
+    const int span=width-2*margin+gap;
     rows=std::max(1,(count+columns-1)/columns);
     const int visibleRows=density?density:rows;
-    const int cellHeight=std::max(170,(height-2*(visibleRows-1))/std::max(1,visibleRows));
-    const QSize contentSize(width,std::max(height,rows*(cellHeight+2)-2));
+    const int cellHeight=std::max(170,(height-gap*(visibleRows-1)-margin)/std::max(1,visibleRows));
+    const QSize contentSize(width,std::max(height,rows*(cellHeight+gap)-gap+margin));
     if (content->size()!=contentSize) content->resize(contentSize);
     const QRect emptyRect=content->rect();
     if (emptyState->geometry()!=emptyRect) emptyState->setGeometry(emptyRect);
     const bool showEmpty=(count==0);
     if (emptyState->isHidden()==showEmpty) emptyState->setVisible(showEmpty);
     for (int i=0;i<count;++i) {
-        const int left=(i%columns)*width/columns, right=(i%columns+1)*width/columns;
-        const QRect target(left,(i/columns)*(cellHeight+2),right-left-2,cellHeight);
+        const int left=(i%columns)*span/columns, right=(i%columns+1)*span/columns;
+        const QRect target(margin+left,(i/columns)*(cellHeight+gap),std::max(1,right-left-gap),cellHeight);
         auto& slot=panesById[order[i]];
         const bool geometryChanged=slot.pane->geometry()!=target;
         if (geometryChanged) slot.pane->setGeometry(target);
@@ -208,7 +226,7 @@ void ProjectGrid::reflow() {
             if (auto* header=slot.label->parentWidget()->layout()) header->activate();
             slot.layoutDirty=false;
         }
-        updateLabel(slot,becameVisible);
+        updateLabel(slot,becameVisible || geometryChanged);
     }
     layoutWidth=width;
     layoutHeight=height;
@@ -302,7 +320,7 @@ void ProjectGrid::hideEvent(QHideEvent* e) {
 void ProjectGrid::changeEvent(QEvent* e) {
     QScrollArea::changeEvent(e);
     if(e->type()==QEvent::PaletteChange) {
-        for(auto& slot:panesById)slot.label->parentWidget()->setStyleSheet(Theme::fields());
+        for(auto& slot:panesById)slot.label->parentWidget()->setStyleSheet(headerStyle());
     }
     if (e->type()==QEvent::FontChange || e->type()==QEvent::StyleChange) {
         layoutDirty=true;

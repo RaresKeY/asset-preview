@@ -411,8 +411,9 @@ the last-good document. File > Compare Files opens a selected pair. See
 [Files and diffs](files.md) for formats, controls and content bounds.
 
 The application menu opens with F10. Ctrl+M toggles a persistent menu bar.
-Native File, View, Go, Settings and Help menus use the desktop Qt style, theme
-icons, standard shortcut labels and disabled actions where applicable. A native
+Native File, View, Go, Settings and Help menus use the shared rounded
+[popup styling](presentation.md), standard shortcut labels and disabled actions.
+The application menu has section icons. The pinned menu bar uses text. A native
 toolbar retains navigation, selection, grid size controls; secondary
 controls move to menus in small windows. View > Preview Options and card popups
 share display controls. Settings > Theme selects Auto, Dark or Light for all

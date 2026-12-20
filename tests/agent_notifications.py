@@ -156,6 +156,70 @@ class AgentNotifications(unittest.TestCase):
         self.assertEqual([n["id"] for n in self.state()["incoming"]], list(reversed(result["ids"][-64:])))
         self.assertEqual(len(self.state()["entries"]), 70)
 
+    def test_incoming_panel_bounds_navigation_and_footer(self):
+        self.rpc({"method": "add", "entry": {"id": "mine", "path": self.image("mine")}})
+        self.viewer.show("mine")
+        controls = XInput(self.rpc)
+        self.addCleanup(controls.close)
+        controls.x.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint]
+        controls.x.XResizeWindow(controls.display, controls.window, 540, 380)
+        controls.x.XFlush(controls.display)
+
+        def view():
+            return self.state()["presentation"]
+
+        def panel():
+            return view()["incoming_panel"]
+
+        def click(box):
+            controls.click(box["x"] + box["width"] // 2, box["y"] + box["height"] // 2)
+
+        def show():
+            click(view()["incoming_button"])
+            eventually(lambda: panel()["visible"])
+            return panel()
+
+        eventually(lambda: view()["width"] == 540)
+        original_bell = view()["incoming_button"]
+        empty = show()
+        self.assertEqual(empty["count"], 0)
+        self.assertNotIn("dismiss_all", empty)
+        click(view()["incoming_button"])
+        eventually(lambda: not panel()["visible"])
+        show()
+        controls.press("Escape")
+        eventually(lambda: not panel()["visible"])
+        paths = [self.image("Long image name & details " + "X" * 65 + str(i)) for i in range(64)]
+        ids = self.rpc({"method": "open", "agent": True, "paths": paths})["ids"]
+        initial = show()
+        self.assertEqual(initial["count"], 64)
+        self.assertEqual(original_bell, view()["incoming_button"])
+        for axis, extent in (("x", "width"), ("y", "height")):
+            self.assertGreaterEqual(initial[axis], 0)
+            self.assertLessEqual(initial[axis] + initial[extent], view()[extent])
+            for name in ("list", "open_all", "dismiss_all"):
+                box = initial[name]
+                self.assertGreater(box[axis], initial[axis])
+                self.assertLess(box[axis] + box[extent], initial[axis] + initial[extent])
+        self.assertLess(initial["list"]["y"] + initial["list"]["height"], initial["open_all"]["y"])
+        controls.press("End")
+        eventually(lambda: panel().get("current") == 63 and panel()["scroll"] > 0)
+        self.assertEqual(initial["open_all"], panel()["open_all"])
+        self.assertEqual(initial["dismiss_all"], panel()["dismiss_all"])
+        controls.press("Return")
+        eventually(lambda: self.state()["selected"] == ids[0])
+        self.assertEqual(len(self.state()["incoming"]), 63)
+        row = show()["list"]
+        controls.click(row["x"] + 22, row["y"] + 21)
+        eventually(lambda: self.state()["selected"] == ids[-1])
+        click(show()["dismiss_all"])
+        eventually(lambda: not self.state()["incoming"])
+        self.assertEqual(len(self.state()["entries"]), 65)
+        controls.chord("Control_L", "Shift_L", "t")
+        eventually(lambda: len(self.state()["incoming"]) == 62)
+        click(show()["open_all"])
+        eventually(lambda: self.state()["overview_incoming_only"] and self.state()["layout"] == "gallery")
+
     def test_notification_menu_and_preference(self):
         self.rpc({"method": "add", "entry": {"id": "mine", "path": self.image("mine")}})
         self.viewer.show("mine")
@@ -170,7 +234,9 @@ class AgentNotifications(unittest.TestCase):
             controls.click(button["x"] + button["width"] // 2, button["y"] + button["height"] // 2)
             eventually(lambda: self.state()["options_open"])
 
+        where = self.state()["presentation"]["incoming_button"]
         send("first")
+        self.assertEqual(self.state()["presentation"]["incoming_button"], where)
         send("second")
         menu()
         send("arrived-while-choosing")

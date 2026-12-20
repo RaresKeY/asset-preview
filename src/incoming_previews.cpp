@@ -1,15 +1,19 @@
 #include "chrome.h"
 #include "incoming_previews.h"
-#include "library_rail.h"
+#include "preview_row.h"
+#include "popup.h"
+#include "overview_grid.h"
 #include "service.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
-#include <QMenuBar>
-#include <QMenu>
+#include <QDialog>
+#include <QPushButton>
+#include <QTextDocument>
 #include <QSettings>
+#include <QScrollBar>
 #include <QStyle>
 #include <QToolButton>
 #ifdef __linux__
@@ -172,6 +176,160 @@ QJsonArray Service::mergeClosedIncoming(const QList<ClosedNotice>& notices, QJso
     return next;
 }
 
+namespace {
+class IncomingPanel final : public QDialog {
+public:
+    explicit IncomingPanel(QWidget* owner):QDialog(owner,Qt::Popup|Qt::FramelessWindowHint) {
+        setObjectName("incomingPanel");
+        setAccessibleName("Incoming previews");
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_DeleteOnClose);
+        setStyleSheet(Popup::listStyle()+R"(
+            QLabel { background:transparent; color:palette(text); }
+            QLabel#counter { background:palette(midlight); color:palette(link);
+                padding:2px 8px; border-radius:10px; }
+            QLabel#empty { color:palette(placeholder-text); }
+            QFrame#divider { background:palette(mid); border:none; }
+            QPushButton { background:transparent; color:palette(text); border:1px solid transparent;
+                padding:7px 12px; border-radius:9px; }
+            QPushButton:hover { background:palette(midlight); }
+            QPushButton:pressed { background:palette(mid); }
+            QPushButton#openAll:enabled {
+                background:palette(highlight); color:palette(highlighted-text); font-weight:600;
+            }
+            QPushButton:disabled { color:palette(placeholder-text); }
+            QPushButton:focus, QPushButton#openAll:hover { border-color:palette(text); }
+        )");
+        auto* layout=new QVBoxLayout(this);
+        layout->setContentsMargins(16,20,16,19); layout->setSpacing(0);
+        auto* header=new QHBoxLayout;
+        header->setContentsMargins(10,1,10,11);
+        auto* title=new QLabel("Incoming previews");
+        title->setFont(Library::type(font(),17,QFont::DemiBold));
+        header->addWidget(title);
+        counter=new QLabel;
+        counter->setObjectName("counter");
+        counter->setFont(Library::type(font(),12,QFont::DemiBold));
+        header->addStretch(); header->addWidget(counter);
+        layout->addLayout(header);
+        list=new QListWidget;
+        list->setAccessibleName("Incoming previews, newest first");
+        list->setObjectName("incomingList");
+        list->setFrameShape(QFrame::NoFrame);
+        list->setUniformItemSizes(true);
+        list->setMouseTracking(true); list->viewport()->setCursor(Qt::PointingHandCursor);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list->verticalScrollBar()->setAttribute(Qt::WA_OpaquePaintEvent,false);
+        rows=new Library::PreviewRow(list);
+        list->setItemDelegate(rows);
+        list->installEventFilter(this);
+        layout->addWidget(list);
+        connect(list,&QListWidget::itemClicked,this,&QDialog::accept);
+    }
+    void present(QToolButton* button,bool canOpen) {
+        auto* column=static_cast<QVBoxLayout*>(layout());
+        counter->setNum(list->count());
+        if(!list->count()) {
+            list->hide(); counter->hide();
+            auto* mark=new QLabel;
+            mark->setPixmap(Chrome::icon(Chrome::Symbol::Inbox).pixmap(28,28));
+            mark->setAlignment(Qt::AlignCenter);
+            auto* empty=new QLabel("No incoming previews");
+            empty->setObjectName("empty");
+            empty->setAlignment(Qt::AlignCenter);
+            column->addSpacing(7); column->addWidget(mark); column->addSpacing(6);
+            column->addWidget(empty); column->addSpacing(8);
+        } else {
+            auto* line=new QFrame;
+            line->setObjectName("divider"); line->setFixedHeight(1);
+            column->addSpacing(9); column->addWidget(line); column->addSpacing(11);
+            auto* footer=new QHBoxLayout;
+            footer->setContentsMargins(3,0,3,0);
+            dismiss=new QPushButton("Dismiss all"); dismiss->setObjectName("dismissAll");
+            dismiss->setToolTip("Dismiss these notifications (D) · Undo with Ctrl+Shift+T");
+            open=new QPushButton("Open all incoming"); open->setObjectName("openAll");
+            open->setEnabled(canOpen); open->setToolTip("Open all in Gallery (A)");
+            for(auto* action:{dismiss,open}) {
+                action->setAutoDefault(false);
+                action->setCursor(Qt::PointingHandCursor);
+            }
+            footer->addWidget(dismiss); footer->addStretch(); footer->addWidget(open);
+            column->addLayout(footer);
+            list->setFixedHeight(0);
+        }
+        ensurePolished();
+        const auto* owner=parentWidget();
+        const auto pos=button->mapTo(owner,QPoint(0,button->height()));
+        const int available=owner->height()-pos.y()-sizeHint().height()-6;
+        const int row=Library::PreviewRow::Height;
+        list->setFixedHeight(row*qMin(list->count(),qBound(1,available/row,6)));
+        setFixedSize(qMin(list->count()?404:318,owner->width()-12),sizeHint().height());
+        move(Popup::below(button,width()));
+        show();
+        if(list->count()) {
+            list->setFocus(Qt::PopupFocusReason);
+            list->setCurrentRow(-1);
+        }
+    }
+    Library::PreviewRow* rows;
+    QListWidget* list;
+    QPushButton *open=nullptr,*dismiss=nullptr;
+protected:
+    void paintEvent(QPaintEvent*) override { Popup::paint(this,17); }
+    bool eventFilter(QObject* target,QEvent* event) override {
+        if(target==list && event->type()==QEvent::KeyPress) {
+            auto* key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter || key->key()==Qt::Key_Space) {
+                if(list->currentItem())accept();
+                return true;
+            }
+            if(key->key()==Qt::Key_Home || key->key()==Qt::Key_End ||
+               (list->currentRow()<0 && (key->key()==Qt::Key_Down || key->key()==Qt::Key_Up))) {
+                const bool last=key->key()==Qt::Key_End || key->key()==Qt::Key_Up;
+                list->setCurrentRow(last?list->count()-1:0);
+                list->scrollToItem(list->currentItem());
+                return true;
+            }
+            if(key->key()==Qt::Key_A || key->key()==Qt::Key_D) {
+                keyPressEvent(key);
+                return key->isAccepted();
+            }
+        }
+        return QDialog::eventFilter(target,event);
+    }
+    void keyPressEvent(QKeyEvent* key) override {
+        if(key->modifiers()==Qt::NoModifier) {
+            if(key->key()==Qt::Key_A && open) { open->click(); return; }
+            if(key->key()==Qt::Key_D && dismiss) { dismiss->click(); return; }
+        }
+        QDialog::keyPressEvent(key);
+    }
+private:
+    QLabel* counter;
+};
+}
+
+QJsonObject PreviewWindow::incomingPresentation() const {
+    const auto* panel=dynamic_cast<IncomingPanel*>(QApplication::activePopupWidget());
+    if(!panel)return {{"visible",false}};
+    auto box=[this](const QWidget* widget) {
+        const auto pos=widget->mapToGlobal(QPoint())-mapToGlobal(QPoint());
+        return QJsonObject{{"x",pos.x()},{"y",pos.y()},{"width",widget->width()},{"height",widget->height()}};
+    };
+    auto info=box(panel);
+    info["visible"]=true;
+    info["count"]=panel->list->count();
+    if(panel->open) {
+        info["open_all"]=box(panel->open);
+        info["dismiss_all"]=box(panel->dismiss);
+        info["list"]=box(panel->list->viewport());
+        info["scroll"]=panel->list->verticalScrollBar()->value();
+        info["current"]=panel->list->currentRow();
+    }
+    return info;
+}
+
 void PreviewWindow::setupIncomingButton() {
     incomingButton=new QToolButton(this);
     incomingButton->setObjectName("incomingPreviews");
@@ -179,48 +337,63 @@ void PreviewWindow::setupIncomingButton() {
     incomingButton->setIcon(Chrome::icon(Chrome::Symbol::Bell));
     incomingButton->setCursor(Qt::PointingHandCursor);
     incomingButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    incomingButton->setPopupMode(QToolButton::InstantPopup);
-    auto* menu=new QMenu(incomingButton);
-    menu->setToolTipsVisible(true);
-    menu->setStyleSheet("QMenu { menu-scrollable: 1; }");
-    incomingButton->setMenu(menu);
     incomingButton->setFocusPolicy(Qt::StrongFocus);
     incomingButton->setIconSize({19,19});
-    connect(menu,&QMenu::aboutToShow,this,[this,menu] {
-        menu->clear();
-        const auto displayed=service->incoming;
-        if(displayed.isEmpty()) {
-            menu->addAction("No incoming previews")->setEnabled(false);
-            return;
-        }
-        menu->addSection("Incoming previews");
+    // Reserve both digits even when empty so arrivals cannot shift adjacent targets.
+    incomingButton->setFixedWidth(qMax(60,incomingButton->fontMetrics().horizontalAdvance("88")+46));
+    connect(incomingButton,&QToolButton::clicked,this,[this] {
+        auto* panel=new IncomingPanel(this);
+        panel->rows->thumbnail=[this](const QString& id){return overview->cachedThumbnail(id);};
         // Freeze the rows while choosing so a new arrival cannot move a target under the pointer.
+        const auto displayed=service->incoming;
         for(const auto& value:displayed) {
             const auto target=value.toObject();
             const auto label=service->noticeLabel(target);
             if(label.isEmpty())continue;
-            auto* item=menu->addAction(menu->fontMetrics().elidedText(label,Qt::ElideRight,std::min(420,width()-50)).replace("&","&&"));
-            item->setToolTip(label);
-            connect(item,&QAction::triggered,this,[this,target] {
-                if(service->noticeLabel(target).isEmpty())return;
-                if(target["method"]=="compare" && !service->inspectionId.isEmpty()) {
-                    const auto closed=service->request({{"method","inspect"},{"id",service->inspectionId},{"action","close"}});
-                    if(!closed["ok"].toBool()) { reportError(closed["error"].toString()); return; }
-                }
-                const auto result=service->request(target);
-                if(!result["ok"].toBool()) { reportError(result["error"].toString()); return; }
-                auto next=service->incoming;
-                for(auto i=next.size();i-->0;)if(next[i]==target)next.removeAt(i);
-                if(!service->writeIncoming(next))reportError("Could not mark this notification as viewed");
+            const auto method=target["method"].toString();
+            const auto id=target["id"].toString();
+            const auto entry=service->entries.value(id);
+            auto title=label;
+            auto detail=method=="compare"?QString("Comparison"):QString("Layout");
+            auto icon=Chrome::icon(method=="compare"?Chrome::Symbol::Gallery:Chrome::Symbol::Grid);
+            if(entry) {
+                const auto project=entry->config.value("project").toString();
+                const auto name=service->projects.value(project).toObject()["label"].toString();
+                title=entry->config["label"].toString();
+                detail=entry->config["kind"].toString();
+                if(!detail.isEmpty())detail[0]=detail[0].toUpper();
+                if(method=="inspect")detail="Inspection";
+                if(!name.isEmpty())detail+="  ·  "+name;
+                icon=project.isEmpty()?Chrome::icon(Chrome::Symbol::File):projectIcon(project);
+            }
+            auto* item=new QListWidgetItem(icon,title.simplified(),panel->list);
+            item->setToolTip(Qt::convertFromPlainText(label));
+            item->setData(Qt::AccessibleDescriptionRole,detail.simplified());
+            item->setData(Library::PreviewRow::ThumbnailId,id);
+            item->setData(Qt::UserRole,target);
+        }
+        connect(panel,&QDialog::accepted,this,[this,panel] {
+            if(!panel->list->currentItem())return;
+            const auto target=panel->list->currentItem()->data(Qt::UserRole).toJsonObject();
+            if(service->noticeLabel(target).isEmpty())return;
+            if(target["method"]=="compare" && !service->inspectionId.isEmpty()) {
+                const auto closed=service->request({{"method","inspect"},{"id",service->inspectionId},{"action","close"}});
+                if(!closed["ok"].toBool()) { reportError(closed["error"].toString()); return; }
+            }
+            const auto result=service->request(target);
+            if(!result["ok"].toBool()) { reportError(result["error"].toString()); return; }
+            auto next=service->incoming;
+            for(auto i=next.size();i-->0;)if(next[i]==target)next.removeAt(i);
+            if(!service->writeIncoming(next))reportError("Could not mark this notification as viewed");
+        });
+        panel->present(incomingButton,!service->incomingEntryIds().isEmpty());
+        if(panel->open) {
+            connect(panel->open,&QPushButton::clicked,this,[this,panel] { panel->reject(); openAllIncoming(); });
+            connect(panel->dismiss,&QPushButton::clicked,this,[this,panel,displayed] {
+                panel->reject();
+                if(!service->dismissIncoming(displayed))reportError("Could not dismiss notifications");
             });
         }
-        menu->addSeparator();
-        auto* openAll=menu->addAction("Open &all incoming");
-        openAll->setEnabled(!service->incomingEntryIds().isEmpty());
-        connect(openAll,&QAction::triggered,this,[this] { openAllIncoming(); });
-        connect(menu->addAction("&Dismiss all"),&QAction::triggered,this,[this,displayed] {
-            if(!service->dismissIncoming(displayed))reportError("Could not dismiss notifications");
-        });
     });
     refreshIncomingButton();
 }

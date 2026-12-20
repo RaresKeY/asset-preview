@@ -29,7 +29,8 @@ its content. Existing callers without these fields retain their behavior.
 `project create GROUP --parent PROJECT` places an existing or new gallery inside
 an existing project; `--parent ''` detaches it. Socket project upserts use `parent`.
 Right-click a group header in Overview or a folder in the explorer for **Move to
-Project**, including **New Project…**, or **Move Out of Project**. New-project UI
+Project**, including **New Project…**, or **Move Out of Project**. Long destination
+names elide in the middle and expose the complete name on hover. New-project UI
 creation and group assignment are separate validated saves; a failed assignment
 can leave a session-only empty project. Parents cannot be removed while they
 still have groups. Counts/limits include both levels.
@@ -135,8 +136,13 @@ their own Escape handling.
 `layout projects` / Ctrl+9 adds a scrollable native grid with one current preview
 per group, including empty waiting panes and one ungrouped fallback pane. Each
 pane contains the ordinary image/model/material/graph/audio/video card and its
-controls. Project header dropdowns persist a chosen member without changing the
-global selection/layout. Legacy ungrouped members are browsed in Overview.
+controls. The Projects heading shows the filtered pane count when space permits.
+The project filter and grid size picker share one row. The header inside each
+pane uses a stable 45/55 split between the title and current preview, with
+a 310 px cap on the picker. Switching members or changing a label leaves
+the control in place. Filter width follows the workspace width. Project header
+dropdowns persist a chosen member without changing the global selection/layout.
+Legacy ungrouped members are browsed in Overview.
 Left/Right (also Alt+Left/Right) over a project pane switches its current preview
 in member registration order and targets the new preview for keyboard controls.
 The current member and active selection commit in one save; failure preserves
@@ -148,8 +154,9 @@ Navigation clamps at the first/last member, stays within the hovered project and
 also works over its header. Empty and ungrouped panes do not navigate.
 
 Automatic density starts at ceil(sqrt(project count)); explicit 2/3/4 chooses
-columns and desired visible rows. Columns adapt to at least 220 px per pane;
-rows retain at least 170 px, with vertical scrolling for overflow. All project
+columns and desired visible rows. Columns reserve 220 px per pane plus
+8 px between panes. Outer margins shrink before reducing the column count.
+Rows retain at least 170 px, with vertical scrolling for overflow. All project
 slots exist, but only intersecting slots activate a preview. Scrolling, resizing,
 filtering, promotion, hide and minimize reconcile ownership. Offscreen views
 release players, renderers and owned generators using the ordinary lifecycle.
@@ -313,8 +320,10 @@ new folders introduced by background registrations also start collapsed.
 Selection tracks the main preview; later navigation reveals its selected folder,
 while metadata refresh preserves folders the user expanded or collapsed.
 Expansion choices last for the current window session and reset on restart.
-Add/remove/move/rename and reopen rebuild the lightweight tree as needed. The tree
-creates no preview views, thumbnails, players or generators of its own.
+The tree compares ordered folder and file IDs, names, parents and paths directly.
+It rebuilds only when those values change. Switching previews does not construct
+a second JSON copy of the hierarchy. The tree creates no preview views,
+thumbnails, players or generators of its own.
 
 Opening Single outside the active category clears that filter in the same saved
 transaction as selection/layout; save failures restore the prior filter as well.

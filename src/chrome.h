@@ -7,7 +7,7 @@
 #include <QStyle>
 
 namespace Chrome {
-enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Down, Folder, File, Grid, Single, Menu, Spark, Inbox, Large, Small, Desktop };
+enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Down, Folder, File, Grid, Single, Menu, Spark, Inbox, Large, Small, Navigate, Settings, Info, Desktop };
 
 // Draw toolbar artwork at the target device scale, including disabled and
 // checked states, independently of which desktop icon set is installed.
@@ -44,6 +44,14 @@ public:
             }
             break;
         }
+        case Symbol::Navigate:
+            p->drawLine(2,10,17,10);
+            p->drawPolyline(QPolygon{{11,4},{17,10},{11,16}}); break;
+        case Symbol::Settings:
+            p->drawLine(2,6,5,6); p->drawEllipse(QRectF(5,3.5,5,5)); p->drawLine(10,6,18,6);
+            p->drawLine(2,14,10,14); p->drawEllipse(QRectF(10,11.5,5,5)); p->drawLine(15,14,18,14); break;
+        case Symbol::Info:
+            p->drawEllipse(QRectF(2,2,16,16)); p->drawPoint(10,6); p->drawLine(10,9,10,14); break;
         case Symbol::Sidebar:
             p->drawRoundedRect(QRectF(1.5,3,17,14),2.5,2.5); p->drawLine(7,3,7,17); break;
         case Symbol::Back: p->drawPolyline(QPolygon{{12,4},{6,10},{12,16}}); break;
