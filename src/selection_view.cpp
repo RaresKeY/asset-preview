@@ -1,3 +1,6 @@
+#include "chrome.h"
+#include "theme.h"
+#include "preview_combo.h"
 #include "selection_view.h"
 #include <QApplication>
 #include <QComboBox>
@@ -120,7 +123,7 @@ protected:
 class DecisionButton final : public QToolButton {
 public:
     DecisionButton(bool accept, QWidget* parent):QToolButton(parent),positive(accept) {
-        setCheckable(true); setFixedSize(56,56); setFocusPolicy(Qt::StrongFocus);
+        setCheckable(true); setCursor(Qt::PointingHandCursor); setFixedSize(56,56); setFocusPolicy(Qt::StrongFocus);
         setToolTip(accept?"Accept this option · click again to clear":"Deny this option · click again to clear");
     }
 protected:
@@ -128,15 +131,15 @@ protected:
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
         const bool dark=palette().color(QPalette::Window).lightness()<128;
         const QColor semantic(positive?(dark?"#70d6a0":"#147d48"):(dark?"#f18187":"#c03543"));
-        QColor top(dark?255:0, dark?255:0, dark?255:0, underMouse()?24:12);
-        QColor bottom(dark?255:0, dark?255:0, dark?255:0, underMouse()?9:3);
-        if (isChecked()) { top=semantic; top.setAlpha(45); bottom=semantic; bottom.setAlpha(16); }
-        QLinearGradient glass(0,0,0,height()); glass.setColorAt(0,top); glass.setColorAt(1,bottom);
-        p.setBrush(glass);
-        QColor border=palette().color(QPalette::WindowText); border.setAlpha(dark?40:45);
-        p.setPen(QPen(isChecked()?semantic:border,1));
-        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),3,3);
-        if (hasFocus()) { p.setPen(QPen(palette().color(QPalette::Highlight),2)); p.setBrush(Qt::NoBrush); p.drawRect(rect().adjusted(3,3,-4,-4)); }
+        QColor face=palette().color(underMouse()?QPalette::Midlight:QPalette::Button);
+        if (isChecked() || isDown()) { face=semantic; face.setAlpha(isDown()?85:48); }
+        p.setBrush(face);
+        p.setPen(QPen(isChecked() || underMouse()?semantic:palette().color(QPalette::Mid),1.5));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),9,9);
+        if(hasFocus()) {
+            p.setPen(QPen(palette().color(QPalette::Highlight),2)); p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(QRectF(rect()).adjusted(4,4,-4,-4),6,6);
+        }
         p.setOpacity(isEnabled()?1:.35);
         p.setPen(QPen(semantic,isDown()?3.7:3.1,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         const QPointF center=QRectF(rect()).center();
@@ -186,14 +189,14 @@ SelectionView::SelectionView(QWidget* parent):QWidget(parent) {
     auto* outer=new QVBoxLayout(this); outer->setContentsMargins(0,0,0,0); outer->setSpacing(0);
     auto* header=new QWidget(this); toolbar=new QHBoxLayout(header); toolbar->setContentsMargins(14,8,10,8); toolbar->setSpacing(8);
     title=label("Selection",header,true); title->setObjectName("selectionTitle"); title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); toolbar->addWidget(title,1);
-    mode=new QComboBox(header); mode->addItems({"Batch","One at a time"}); mode->setAccessibleName("Selection presentation"); mode->setObjectName("selectionMode"); toolbar->addWidget(mode);
+    mode=new PreviewComboBox(header); mode->addItems({"Batch","One at a time"}); mode->setAccessibleName("Selection presentation"); mode->setObjectName("selectionMode"); toolbar->addWidget(mode);
     outer->addWidget(header);
     searchTools=new QWidget(this); searchbar=new QHBoxLayout(searchTools); searchbar->setContentsMargins(14,0,14,9); searchbar->setSpacing(8);
-    filter=new QComboBox(searchTools); filter->addItems({"All options","Undecided","Accepted","Denied"}); filter->setAccessibleName("Filter decisions"); filter->setObjectName("selectionFilter"); searchbar->addWidget(filter);
+    filter=new PreviewComboBox(searchTools); filter->addItems({"All options","Undecided","Accepted","Denied"}); filter->setAccessibleName("Filter decisions"); filter->setObjectName("selectionFilter"); searchbar->addWidget(filter);
     search=new QLineEdit(searchTools); search->setPlaceholderText("Find an option"); search->setClearButtonEnabled(true); search->setAccessibleName("Find an option"); searchbar->addWidget(search,1);
-    previous=new QToolButton(searchTools); previous->setText("‹"); previous->setAccessibleName("Previous option"); previous->setFixedSize(32,30); searchbar->addWidget(previous);
+    previous=new QToolButton(searchTools); previous->setIcon(Chrome::icon(Chrome::Symbol::Back)); previous->setAccessibleName("Previous option"); previous->setFixedSize(32,30); searchbar->addWidget(previous);
     position=label("0 / 0",searchTools); position->setAlignment(Qt::AlignCenter); position->setMinimumWidth(65); searchbar->addWidget(position);
-    next=new QToolButton(searchTools); next->setText("›"); next->setAccessibleName("Next option"); next->setFixedSize(32,30); searchbar->addWidget(next);
+    next=new QToolButton(searchTools); next->setIcon(Chrome::icon(Chrome::Symbol::Forward)); next->setAccessibleName("Next option"); next->setFixedSize(32,30); searchbar->addWidget(next);
     outer->addWidget(searchTools);
     counts=label("0 accepted   ·   0 denied   ·   0 undecided",this); counts->setObjectName("selectionCounts"); counts->setContentsMargins(14,7,14,7); outer->addWidget(counts);
     notice=label({},this); notice->setObjectName("selectionNotice"); notice->setContentsMargins(14,6,14,6); notice->hide(); outer->addWidget(notice);
@@ -469,18 +472,15 @@ void SelectionView::theme() {
     if (changingTheme) return;
     const QScopedValueRollback guard(changingTheme,true);
     const bool dark=palette().color(QPalette::Window).lightness()<128;
-    const QString border=dark?"#353637":"#d9d9d9",muted=dark?"#b3b5b7":"#5c6064";
-    setStyleSheet(QString("QWidget#selectionView, QWidget#selectionContent {background:%1;}"
+    const QString border="palette(mid)",muted="palette(placeholder-text)";
+    setStyleSheet(Theme::actions()+Theme::fields()+QString("QWidget#selectionView, QWidget#selectionContent {background:%1;}"
         "QWidget#selectionRow {border-top:1px solid %2;} QWidget#selectionSection {border-top:1px solid %2;}"
         "QWidget#selectionActions {border-left:1px solid %2;} QWidget#selectionVariant {border-right:1px solid %2;}"
         "QWidget#selectionVariantActions {border-top:1px solid %2;} QLabel#selectionCounts {border-top:1px solid %2;border-bottom:1px solid %2;color:%3;}"
         "QLabel#selectionAdvice {color:%3;} QLabel#selectionNotice {color:%4;}"
-        "QScrollBar:vertical {background:transparent;width:8px;margin:0;} QScrollBar::handle:vertical {background:transparent;min-height:30px;border:2px solid transparent;border-radius:3px;}"
-        "QScrollBar:vertical:hover::handle, QScrollBar:vertical:focus::handle {background:%5;}"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;} QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}"
         "QScrollBar:horizontal {background:transparent;height:10px;margin:0;} QScrollBar::handle:horizontal {background:%5;min-width:28px;border:2px solid transparent;border-radius:4px;}"
         "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal {width:0;} QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal {background:transparent;}")
-        .arg(dark?"#222222":"#fafafa",border,muted,dark?"#edbe7a":"#845313",dark?"#737373":"#8e8e8e"));
+        .arg("palette(base)",border,muted,dark?"#ffbe75":"#85410b","palette(mid)")+Theme::scrollBar());
 }
 void SelectionView::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); resizePreviews(); imageRefresh->start(0); }
 void SelectionView::showEvent(QShowEvent* e) { QWidget::showEvent(e); imageRefresh->start(0); }

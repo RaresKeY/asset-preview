@@ -1,3 +1,4 @@
+#include "theme.h"
 #include "fullscreen_notice.h"
 #include "native_overlay.h"
 #include <QEvent>
@@ -13,17 +14,14 @@
 FullscreenNotice::FullscreenNotice(QWidget* parent) : QFrame(parent), slide(this,"pos") {
     setObjectName("fullscreenNotice"); setNativeOverlay(this);
     setAccessibleName("Full screen. Press Esc or F11 to exit.");
-    setStyleSheet(
-        "QFrame#fullscreenNotice {background:#293943;border:1px solid #e8edf3;border-radius:10px;}"
-        "QLabel {color:#eff0f1;background:transparent;border:none;}"
-        "QToolButton {color:#eff0f1;background:#20262e;border:1px solid #63707d;border-radius:4px;padding:8px 12px;}"
-        "QToolButton:hover {background:#394453;} QToolButton:pressed {background:#485566;}"
-        "QToolButton:focus {border-color:#82d9c8;}");
+    setStyleSheet(Theme::overlay()+
+        "QFrame#fullscreenNotice {background:#191f2b;border:1px solid #536484;border-radius:10px;}"
+        "QToolButton {padding:8px 12px;border-color:#536484;}");
     auto* row=new QHBoxLayout(this); row->setContentsMargins(18,12,18,12); row->setSpacing(16);
     auto* label=new QLabel("Full screen",this);
     auto font=label->font(); font.setBold(true); label->setFont(font);
     auto* exit=new QToolButton(this); exit->setText("Exit full screen (Esc)");
-    exit->setToolTip("Exit full screen (Esc or F11)"); exit->setFocusPolicy(Qt::StrongFocus);
+    exit->setCursor(Qt::PointingHandCursor); exit->setToolTip("Exit full screen (Esc or F11)"); exit->setFocusPolicy(Qt::StrongFocus);
     row->addWidget(label); row->addWidget(exit);
     connect(exit,&QToolButton::clicked,this,[this] { if (exitRequested) exitRequested(); });
     delay.setSingleShot(true); delay.setInterval(3000);

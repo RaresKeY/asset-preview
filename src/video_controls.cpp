@@ -1,3 +1,4 @@
+#include "theme.h"
 #include "video_controls.h"
 #include "native_overlay.h"
 #include "seek_slider.h"
@@ -25,7 +26,7 @@ QIcon mediaIcon(QWidget* widget,const QString& name,QStyle::StandardPixmap fallb
     for (const auto mode:{QIcon::Normal,QIcon::Disabled}) {
         auto pixmap=source.pixmap(QSize(16,16),widget->devicePixelRatioF());
         QPainter painter(&pixmap); painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(pixmap.rect(),mode==QIcon::Disabled?QColor("#63707d"):QColor("#e8edf3")); painter.end();
+        painter.fillRect(pixmap.rect(),mode==QIcon::Disabled?QColor("#748196"):QColor("#edf2ff")); painter.end();
         result.addPixmap(pixmap,mode);
     }
     return result;
@@ -50,24 +51,23 @@ QRegion pillRegion(const QRect& box) {
 
 VideoControls::VideoControls(QWidget* parent, bool isAudio) : QFrame(parent), audio(isAudio), media(isAudio?"audio":"video") {
     setObjectName(audio?"viewOverlay":"videoPlayback"); setNativeOverlay(this);
-    if (!audio) setStyleSheet(
-        "QFrame#videoPlayback {background:#20262e;border:none;}"
-        "QLabel {color:#e8edf3;background:#20262e;border:none;}"
-        "QToolButton {color:#e8edf3;background:#20262e;border:1px solid transparent;border-radius:20px;padding:0;}"
-        "QToolButton:hover {background:#394453;} QToolButton:pressed {background:#485566;}"
-        "QToolButton:focus {border-color:#82d9c8;}"
-        "QToolButton:checked {background:#35454b;border-color:#658c88;}"
-        "QToolButton:disabled {background:#20262e;}");
+    setStyleSheet(Theme::overlay()+(audio?QString():QStringLiteral(R"(
+        QToolButton { border-radius:20px; }
+        QToolButton#mediaPlay:enabled { background:#365ebd; }
+        QToolButton#mediaPlay:hover { background:#456fd3; }
+        QToolButton#mediaPlay:pressed { background:#274991; }
+    )")));
     setAccessibleName(audio?"Audio playback controls":"Video playback controls");
     controls=new QGridLayout(this);
     controls->setContentsMargins(audio?6:0,audio?2:0,audio?6:0,audio?2:0); controls->setSpacing(audio?3:4);
     auto button=[this](const QString& theme,QStyle::StandardPixmap fallback,const QString& name) {
         auto* result=new QToolButton(this); result->setFixedSize(audio?QSize(32,28):QSize(40,40)); result->setIconSize({16,16});
-        result->setIcon(mediaIcon(this,theme,fallback));
+        result->setIcon(mediaIcon(this,theme,fallback)); result->setCursor(Qt::PointingHandCursor);
         result->setAccessibleName(name); result->setToolTip(name); result->setFocusPolicy(Qt::StrongFocus);
         return result;
     };
     play=button("media-playback-start",QStyle::SP_MediaPlay,"Play "+media);
+    play->setObjectName("mediaPlay");
     restart=button("media-skip-backward",QStyle::SP_MediaSkipBackward,"Restart "+media+" (Home)");
     mute=button("audio-volume-muted",QStyle::SP_MediaVolumeMuted,"Unmute "+media+" (M)"); mute->setCheckable(true);
     loop=button("media-playlist-repeat",QStyle::SP_BrowserReload,"Loop "+media); loop->setCheckable(true);
@@ -76,20 +76,20 @@ VideoControls::VideoControls(QWidget* parent, bool isAudio) : QFrame(parent), au
         connect(fullscreen,&QToolButton::clicked,this,[this] { if (fullscreenRequested) fullscreenRequested(); });
     }
     timeline=new preview::SeekSlider(this,!audio); timeline->setRange(0,TimelineSteps); timeline->setFixedHeight(audio?64:14);
-    timeline->setMinimumWidth(24); timeline->setFocusPolicy(Qt::StrongFocus);
+    timeline->setCursor(Qt::PointingHandCursor); timeline->setMinimumWidth(24); timeline->setFocusPolicy(Qt::StrongFocus);
     timeline->setAccessibleName(audio?"Audio timeline":"Video timeline");
     timeline->setToolTip("Click or drag to seek · Shift+Left / Right: 5 seconds · Home: restart");
     const QString sliderStyle=
-        "QSlider::groove:horizontal {height:4px;background:#414b57;border-radius:2px;}"
-        "QSlider::sub-page:horizontal {background:#82d9c8;border-radius:2px;}"
-        "QSlider::handle:horizontal {width:10px;margin:-4px 0;background:#e8edf3;border:1px solid #e8edf3;border-radius:5px;}"
-        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#82d9c8;border-color:#82d9c8;}"
-        "QSlider::sub-page:horizontal:disabled,QSlider::handle:horizontal:disabled {background:#63707d;border-color:#63707d;}";
+        "QSlider::groove:horizontal {height:4px;background:#44516b;border-radius:2px;}"
+        "QSlider::sub-page:horizontal {background:#9bbaff;border-radius:2px;}"
+        "QSlider::handle:horizontal {width:10px;margin:-4px 0;background:#edf2ff;border:1px solid #edf2ff;border-radius:5px;}"
+        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#9bbaff;border-color:#9bbaff;}"
+        "QSlider::sub-page:horizontal:disabled,QSlider::handle:horizontal:disabled {background:#748196;border-color:#748196;}";
     timeline->setStyleSheet(sliderStyle+(audio?QString():QString(
         "QSlider {background:transparent;border:none;}"
         "QSlider::groove:horizontal {height:3px;}"
-        "QSlider::handle:horizontal {width:9px;margin:-3px 0;background:#82d9c8;border-color:#82d9c8;}"
-        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#e8edf3;border-color:#e8edf3;}")));
+        "QSlider::handle:horizontal {width:9px;margin:-3px 0;background:#9bbaff;border-color:#9bbaff;}"
+        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#edf2ff;border-color:#edf2ff;}")));
     clock=new QLabel(this); clock->setTextFormat(Qt::PlainText); clock->setMinimumWidth(0);
     clock->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     if (!audio) { clock->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred); clock->setContentsMargins(12,0,12,0); clock->setFixedHeight(40); }

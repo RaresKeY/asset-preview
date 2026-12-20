@@ -189,8 +189,11 @@ class OverviewIntegration(unittest.TestCase):
         self.assertFalse(all_tiles["deck"]["viewed"])
         dark = capture("viewed-wide")
         def marker_pixel(tile):
-            return png_pixel(dark,tile["x"]+tile["width"]-15,tile["y"]+tile["height"]-27)
+            return png_pixel(dark,tile["x"]+13,tile["y"]+tile["height"]-14)
         self.assertNotEqual(marker_pixel(all_tiles["opened"]),marker_pixel(all_tiles["deck"]))
+        for tile in all_tiles.values():
+            self.assertGreaterEqual(tile["checkbox"]["y"], tile["y"]+tile["height"]-42)
+            self.assertGreaterEqual(tile["checkbox"]["width"], 28)
 
         self.rpc({"method": "layout", "project_filter": "alpha"})
         toggle = state()["presentation"]["unviewed_filter"]

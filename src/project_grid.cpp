@@ -1,3 +1,5 @@
+#include "theme.h"
+#include "preview_combo.h"
 #include "project_grid.h"
 #include "loading_label.h"
 #include "project_identity.h"
@@ -24,11 +26,7 @@ ProjectGrid::ProjectGrid(QWidget* parent):QScrollArea(parent),content(new QWidge
     setObjectName("projectGrid"); setFrameShape(QFrame::NoFrame); setWidget(content);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setAccessibleName("Project previews"); setAttribute(Qt::WA_Hover);
-    setStyleSheet("QScrollBar:vertical {width:8px; background:transparent; margin:0;}"
-        "QScrollBar::handle:vertical {background:transparent; min-height:24px; margin:0 2px; border-radius:2px;}"
-        "QScrollArea:hover QScrollBar::handle:vertical, QScrollBar:focus::handle:vertical, QScrollBar::handle:vertical:hover {background:#73777a;}"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}"
-        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}");
+    verticalScrollBar()->setStyleSheet(Theme::scrollBar());
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] {
         if (!isVisible()) return;
         if (hasNotifiedVisible && visibleIds()==notifiedVisible) return;
@@ -77,7 +75,9 @@ void ProjectGrid::setProjects(const QJsonArray& items,int requested) {
             auto* bar=new QWidget(slot.pane); auto* line=new QHBoxLayout(bar); line->setContentsMargins(5,2,5,2); line->setSpacing(5);
             slot.mark=new QLabel(bar); slot.mark->setPixmap(projectIcon(id).pixmap(20,20)); slot.mark->setFixedSize(20,20);
             slot.label=new QLabel(bar); slot.label->setTextFormat(Qt::PlainText); slot.label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-            slot.choices=new QComboBox(bar); slot.choices->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            bar->setStyleSheet(Theme::fields());
+            auto labelFont=slot.label->font(); labelFont.setWeight(QFont::DemiBold); slot.label->setFont(labelFont);
+            slot.choices=new PreviewComboBox(bar); slot.choices->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             slot.choices->setMinimumContentsLength(2); slot.choices->setMinimumWidth(50);
             slot.choices->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
             line->addWidget(slot.mark); line->addWidget(slot.label,1); line->addWidget(slot.choices,1);
@@ -298,6 +298,9 @@ void ProjectGrid::hideEvent(QHideEvent* e) {
 }
 void ProjectGrid::changeEvent(QEvent* e) {
     QScrollArea::changeEvent(e);
+    if(e->type()==QEvent::PaletteChange) {
+        for(auto& slot:panesById)slot.label->parentWidget()->setStyleSheet(Theme::fields());
+    }
     if (e->type()==QEvent::FontChange || e->type()==QEvent::StyleChange) {
         layoutDirty=true;
         for (auto& slot:panesById) { slot.labelDirty=true; slot.layoutDirty=true; slot.elidedWidth=-1; }

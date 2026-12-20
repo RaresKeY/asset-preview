@@ -1,3 +1,4 @@
+#include "chrome.h"
 #include "incoming_previews.h"
 #include "service.h"
 #include <QFile>
@@ -174,7 +175,8 @@ void PreviewWindow::setupIncomingButton() {
     incomingButton=new QToolButton(menuBar());
     incomingButton->setObjectName("incomingPreviews");
     incomingButton->setAutoRaise(true);
-    incomingButton->setIcon(QIcon::fromTheme("notifications",style()->standardIcon(QStyle::SP_MessageBoxInformation)));
+    incomingButton->setIcon(Chrome::icon(Chrome::Symbol::Bell));
+    incomingButton->setCursor(Qt::PointingHandCursor);
     incomingButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     incomingButton->setPopupMode(QToolButton::InstantPopup);
     auto* menu=new QMenu(incomingButton);
@@ -238,6 +240,11 @@ void PreviewWindow::dismissAllIncoming() {
 void PreviewWindow::refreshIncomingButton() {
     if(!incomingButton)return;
     const auto count=service->incoming.size();
+    if(incomingButton->property("pending").toBool()!=(count>0)) {
+        incomingButton->setProperty("pending",count>0);
+        incomingButton->style()->unpolish(incomingButton);
+        incomingButton->style()->polish(incomingButton);
+    }
     incomingButton->setText(QString::number(count));
     const auto description=QString("Incoming previews (%1)").arg(count);
     incomingButton->setAccessibleName(description);

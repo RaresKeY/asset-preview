@@ -249,15 +249,15 @@ mapping before and after native viewport creation in the private headless displa
 
 ## Gallery
 
-Each project header in grouped Overview has a right-aligned **View in Gallery**
+Each project header in grouped Overview has a right-aligned **Gallery**
 button on the same row as its identity icon and label. It opens Gallery filtered
 to that group, including Ungrouped, through the atomic layout/filter operation.
 An existing selection in the group is retained; otherwise the first member is
 selected. A following X closes every registered preview in that group through
 the atomic batch-close operation. File > Undo Close restores that complete group
-in one step, including Ungrouped and hidden members. The header actions
-share the icon's 20 px height and 3 px top inset; the X has the same outer margin
-as the icon, with an 8 px gap between actions. Buttons support mouse and keyboard focus, track scrolling/resizing,
+in one step, including Ungrouped and hidden members. The 26 px header actions
+start 3 px below the heading edge with 6 px between them. A heading narrower
+than 360 px uses the Gallery icon with the full accessible label. Buttons support mouse and keyboard focus, track scrolling/resizing,
 and are hidden in the compact Gallery sidebar and flat Overview.
 
 `layout gallery` / View > Image Gallery / Ctrl+8 keeps a compact scrollable

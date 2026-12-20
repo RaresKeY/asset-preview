@@ -122,6 +122,9 @@ int main(int argc,char** argv) {
         combo0->setFocus(); QApplication::processEvents();
         require(host.focusWidget()==combo0,"Chooser did not accept focus");
 
+        // Deliver the content layout request posted by the initial pane
+        // attachments before counting work caused by subsequent publications.
+        QCoreApplication::sendPostedEvents(grid.widget(),QEvent::LayoutRequest);
         const auto beforeDescribe=grid.describe(&host);
         const auto beforeLabelText=label0->text();
         LayoutCounter allCounter; installRecursive(grid.widget(),&allCounter);

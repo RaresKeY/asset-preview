@@ -1,3 +1,6 @@
+#include "chrome.h"
+#include "theme.h"
+#include "preview_combo.h"
 #include "file_view.h"
 #include "markdown_compat.h"
 #include <QApplication>
@@ -382,9 +385,9 @@ public:
         frame.setBottomMargin(0);
         document()->rootFrame()->setFrameFormat(frame);
         const bool d=dark(this);
-        const QColor pageColor(d?"#1f1f1f":"#ffffff"),textColor(d?"#cccccc":"#3b3b3b");
-        const QColor codeColor(d?"#2b2b2b":"#f8f8f8");
-        const QColor inlineColor(d?"#3c3c3c":"#e0e0e0");
+        const QColor pageColor(d?"#181e29":"#ffffff"),textColor(d?"#dce4f4":"#27344c");
+        const QColor codeColor(d?"#10151d":"#f2f5fa");
+        const QColor inlineColor(d?"#2c394f":"#e5ecf9");
         auto surface=viewport()->palette(); surface.setColor(QPalette::Base,pageColor); surface.setColor(QPalette::Window,pageColor);
         viewport()->setPalette(surface);
         frame.setBackground(pageColor); document()->rootFrame()->setFrameFormat(frame);
@@ -462,7 +465,7 @@ public:
             for(auto it=block.begin();!it.atEnd();++it) {
                 const auto fragment=it.fragment();
                 if(!fragment.charFormat().fontFixedPitch()) continue;
-                QTextCharFormat text; text.setBackground(inlineColor); text.setForeground(d?QColor("#d0d0d0"):textColor);
+                QTextCharFormat text; text.setBackground(inlineColor); text.setForeground(textColor);
                 cursor.setPosition(fragment.position()); cursor.setPosition(fragment.position()+fragment.length(),QTextCursor::KeepAnchor);
                 cursor.mergeCharFormat(text);
             }
@@ -876,11 +879,12 @@ FileView::FileView(QWidget* parent):QWidget(parent) {
     toolbar=bar;
     controls->setObjectName("fileToolbar");
     bar->setContentsMargins(6,3,6,3); bar->setSpacing(6);
-    mode=new QComboBox(controls); mode->setObjectName("fileMode"); mode->setAccessibleName("File view mode");
+    controls->setStyleSheet(Theme::fields());
+    mode=new PreviewComboBox(controls); mode->setObjectName("fileMode"); mode->setAccessibleName("File view mode");
     mode->setMinimumContentsLength(12); mode->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    wrap=new QCheckBox("Soft wrap",controls); wrap->setObjectName("fileWrap");
+    wrap=new Chrome::Filter("Soft wrap",controls); wrap->setObjectName("fileWrap");
     wrap->setToolTip("Soft wrap long lines (Alt+Z)"); wrap->setAccessibleName("Soft wrap (Alt+Z)");
-    context=new QCheckBox("Full context",controls); context->setObjectName("fileContext");
+    context=new Chrome::Filter("Full context",controls); context->setObjectName("fileContext");
     bar->addWidget(mode); bar->addWidget(wrap); bar->addWidget(context);
     auto button=[&](QString text,QString tip,auto callback) {
         auto* b=new QToolButton(controls); b->setText(text); b->setToolTip(tip); b->setAccessibleName(tip); b->setMinimumSize(28,28);
@@ -889,13 +893,15 @@ FileView::FileView(QWidget* parent):QWidget(parent) {
     summary=new QLabel(controls); summary->setObjectName("fileSummary"); summary->setTextFormat(Qt::RichText);
     summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     summary->setTextInteractionFlags(Qt::TextSelectableByMouse); bar->addWidget(summary,1);
-    searchTools=new QWidget(controls); searchToolbar=new QHBoxLayout(searchTools);
+    searchTools=new QWidget(controls); searchTools->setStyleSheet(Theme::fields()+Theme::actions()); searchToolbar=new QHBoxLayout(searchTools);
     searchTools->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);
     searchToolbar->setContentsMargins(0,0,0,0); searchToolbar->setSpacing(6);
     search=new QLineEdit(controls); search->setObjectName("fileSearch"); search->setPlaceholderText("Find in file…"); search->setAccessibleName("Find in file"); search->setMaximumWidth(220); search->setMinimumWidth(80);
     searchToolbar->addWidget(search);
     searchStatus=new QLabel(controls); searchStatus->setTextFormat(Qt::PlainText); searchToolbar->addWidget(searchStatus);
     auto* nextMatch=button("↓","Next match",[this] { find(); });
+    nextMatch->setIcon(Chrome::icon(Chrome::Symbol::Down));
+    nextMatch->setCursor(Qt::PointingHandCursor);
     searchToolbar->addWidget(nextMatch); bar->addWidget(searchTools);
     layout->addWidget(controls);
     filePicker=new ChangePicker(this); filePicker->setItemDelegate(new ChangeDelegate(filePicker)); filePicker->setObjectName("changedFilePicker"); filePicker->setAccessibleName("Changed file");
@@ -1239,6 +1245,10 @@ void FileView::resizeEvent(QResizeEvent* event) {
 }
 void FileView::changeEvent(QEvent* event) {
     QWidget::changeEvent(event);
-    if(event->type()==QEvent::PaletteChange && source) updateSummary();
+    if(event->type()==QEvent::PaletteChange && source) {
+        toolbar->parentWidget()->setStyleSheet(Theme::fields());
+        searchTools->setStyleSheet(Theme::fields()+Theme::actions());
+        updateSummary();
+    }
     if(event->type()==QEvent::FontChange && source) scheduleAlignment();
 }

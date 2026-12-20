@@ -422,12 +422,12 @@ class GalleryIntegration(unittest.TestCase):
         viewport = state["presentation"]["overview"]["viewport"]
         group = next(g for g in groups() if g["id"] == "art")
         button, close = group["gallery_button"], group["close_button"]
-        self.assertEqual(close["x"]+close["width"], viewport["x"]+viewport["width"]-12)
-        self.assertEqual(button["x"]+button["width"]+8, close["x"])
-        self.assertEqual(button["y"], viewport["y"]+15)
+        self.assertEqual(close["x"]+close["width"], viewport["x"]+viewport["width"]-8)
+        self.assertEqual(button["x"]+button["width"]+6, close["x"])
+        self.assertEqual(button["y"], viewport["y"]+11)
         self.assertEqual(close["y"], button["y"])
-        self.assertEqual(button["height"], 20)
-        self.assertEqual(close["height"], 20)
+        self.assertEqual(button["height"], 26)
+        self.assertEqual(close["height"], 26)
         harness.eventually(lambda: self.state()["presentation"]["overview"]["visible_ready"])
         self.rpc({"method": "capture", "path": str(self.root/"overview-group-gallery-desktop.png")})
         open_group("elsewhere", "other")

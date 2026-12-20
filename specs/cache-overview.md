@@ -194,9 +194,12 @@ path tooltips follow the application.
 
 Reflow builds ordered row bounds and a registration index. Painting, hover,
 scroll and demand use the intersecting rows. Only visible headings borrow
-Gallery and close buttons from a reusable pool. Home cards have a minimum
-width of 162 logical pixels and a 5 px gutter. At 1916 px, 21 single-project
-cards occupy two rows. Gallery uses a narrower 110 px minimum and 4 px gaps.
+Gallery and close buttons from a reusable pool. Ordinary cards use a 162 px minimum width,
+138 px height and 8 px gutters. At 1916 px, 21 individual cards occupy two rows.
+Gallery uses a 110 px minimum, 111 px height and 6 px gutters. When home consists
+entirely of multiple standalone project bundles, each heading shares its column
+with its cover (252 px minimum, 172 px tall). The headings in a row share a
+vertical range, so context menus resolve the target on both axes.
 
 Overview and Gallery paint raised cards using the alternate base on the same solid canvas as the window.
 The content well clips thumbnail corners and the selection ring stays outside
@@ -228,7 +231,7 @@ The toggle persists and applies only to Overview. Returning from Single keeps
 it active so newly viewed items disappear from the results. Escape inside
 Overview clears search first, then restores the all-project, all-preview view.
 An empty list with the filter active reads “No new previews.” Overview and
-Gallery place a small diamond beside the titles of New items and show
+Gallery place an amber dot beside the metadata of New items and show
 **New** or **Seen** in the tile tooltip.
 
 **Incoming only** sits beside **New only** and is mutually exclusive with it:
@@ -243,7 +246,7 @@ read “No incoming previews.” Escape from Incoming Gallery returns to all-pro
 grouped Overview with **Incoming only** cleared; Escape inside filtered Overview
 behaves identically to **New only**.
 
-Top-right checkboxes and Ctrl/Shift selection share the live cards' session-only
+The 28 px checkbox targets in the 42 px caption area and Ctrl/Shift selection share the live cards' session-only
 close selection described in [Preview lifecycle](preview.md). Modifier clicks
 and checkbox clicks keep the overview open without activating any ordinary view.
 Ctrl+Space toggles the keyboard target. Shift ranges follow the displayed result
@@ -483,8 +486,8 @@ demand; the selected preview keeps normal full-payload ownership. Cache budgets,
 hide cancellation and event-driven idle behavior are unchanged.
 Grouped Overview headers host native Qt buttons to open the filtered Gallery
 and close the group. Buttons share the raster viewport, follow committed header
-geometry on scroll/reflow, and reserve label width. Both actions match the icon's
-20 px height and 3 px top inset; the closing X mirrors its outer margin.
+geometry on scroll/reflow, and reserve label width. Both actions have a 26 px height and
+3 px top inset. The closing X mirrors the heading's outer margin.
 Compact Gallery and flat Overview hide these actions.
 `presentation.overview.groups[].gallery_button` and `close_button` expose visible
 button rectangles in window coordinates for native input checks.

@@ -163,6 +163,20 @@ class XInput:
             if found: return found
         return None
     def key(self,name,pressed):
+        # The Gamescope EIS bridge can forward the modifier key itself but
+        # lose its state on subsequent events. Keep locks inside our isolated
+        # test display and let pending key/button events cross EIS on release.
+        mask={"Control_L":4,"Shift_L":1,"Alt_L":8}.get(name)
+        if (mask and os.getenv("ASSET_PREVIEW_TEST_XDISPLAY") and
+                os.getenv("ASSET_PREVIEW_TEST_XDISPLAY")==os.getenv("DISPLAY") and
+                os.getenv("ASSET_PREVIEW_TEST_XKB")=="1"):
+            self.x.XkbLockModifiers.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_uint,ctypes.c_uint]
+            self.x.XSync(self.display,0)
+            time.sleep(.05)
+            if not self.x.XkbLockModifiers(self.display,0x100,mask,mask if pressed else 0):
+                raise RuntimeError("Cannot set isolated XKB modifier")
+            self.x.XSync(self.display,0)
+            return
         code=self.x.XKeysymToKeycode(self.display,self.x.XStringToKeysym(name.encode()))
         self.xt.XTestFakeKeyEvent(self.display,code,pressed,0)
     def shortcut(self,key):

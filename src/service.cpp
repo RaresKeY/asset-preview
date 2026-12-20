@@ -1,3 +1,4 @@
+#include "chrome.h"
 #include "animation_time.h"
 #include "inspection/part_previews.h"
 #include "crash_log.h"
@@ -268,13 +269,8 @@ protected:
         // Card overlays stay dark even when the application uses a light theme.
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const QRectF box((width()-16)/2.0,(height()-16)/2.0,16,16);
-        painter.setBrush(QColor(underMouse()?"#262628":"#171c22"));
-        painter.setPen(QPen(QColor(hasFocus()?"#62e7d5":"#87939f"),1));
-        painter.drawRect(box);
-        if (isChecked()) {
-            painter.setPen(QPen(QColor("#e8edf3"),2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            painter.drawPolyline(QPolygonF{box.topLeft()+QPointF(3,8),box.topLeft()+QPointF(7,12),box.topLeft()+QPointF(13,4)});
-        }
+        Chrome::check(painter,box,isChecked(),underMouse() || hasFocus(),Theme::overlayAccent,
+                      Theme::overlayInk,QColor("#a3b1cc"),QColor("#101722"));
     }
 };
 
@@ -288,12 +284,7 @@ public:
         // Small native overlays share the container's stacking context with the
         // embedded OpenGL window. A full-window overlay would intercept orbiting.
         setNativeOverlay(header,native);
-        const QString style="QFrame#viewOverlay {background:#101011;border:1px solid #343436;border-radius:4px;}"
-            "QFrame#viewOverlay QLabel {color:#e8edf3;background:transparent;border:none;}"
-            "QToolButton {color:#e8edf3;background:transparent;border:1px solid transparent;border-radius:4px;padding:2px;}"
-            "QToolButton:hover {background:#262628;} QToolButton:pressed {background:#343436;}"
-            "QToolButton:focus {border-color:#62e7d5;}"
-            "QToolButton:checked {background:#1b2926;border-color:#62e7d5;}";
+        const auto style=Theme::overlay();
         header->setStyleSheet(style);
         auto* row=new QHBoxLayout(header); row->setContentsMargins(7,1,7,1); row->setSpacing(0);
         name=new QLabel(title,header); name->setTextFormat(Qt::PlainText); name->setToolTip(title+"\n"+path);
@@ -304,29 +295,30 @@ public:
         auto* buttons=new QHBoxLayout(controls); buttons->setContentsMargins(3,1,3,1); buttons->setSpacing(1);
         fit=new QToolButton(controls); fit->setText("Fit"); fit->setToolTip("Fit camera / image (also double click)");
         reset=new QToolButton(controls); reset->setText("Reset"); reset->setToolTip("Reset camera angle, pan and zoom");
+        fit->setAccessibleName("Fit preview"); fit->setIcon(Chrome::icon(Chrome::Symbol::Fit,true));
+        reset->setIcon(Chrome::icon(Chrome::Symbol::Reset,true));
         reset->setAccessibleName("Reset camera"); reset->hide();
-        options=new QToolButton(controls); options->setText("⋯"); options->setToolTip("Preview options");
+        options=new QToolButton(controls); options->setIcon(Chrome::icon(Chrome::Symbol::More,true)); options->setToolTip("Preview options");
         options->setAccessibleName("Preview options");
-        remove=new QToolButton(controls); remove->setText("×"); remove->setToolTip("Remove this preview");
+        remove=new QToolButton(controls); remove->setObjectName("removePreview"); remove->setIcon(Chrome::icon(Chrome::Symbol::Close,true)); remove->setToolTip("Remove this preview");
         remove->setAccessibleName("Close preview");
-        for (auto* button:{fit,reset,options,remove}) { button->setFixedSize(button==reset?50:32,28); button->setFocusPolicy(Qt::StrongFocus); buttons->addWidget(button); }
-        selectBox=new PreviewCheckBox(controls); selectBox->setFixedSize(28,28);
+        for (auto* button:{fit,reset,options,remove}) { button->setCursor(Qt::PointingHandCursor); button->setFixedSize(32,28); button->setFocusPolicy(Qt::StrongFocus); buttons->addWidget(button); }
+        selectBox=new PreviewCheckBox(controls); selectBox->setCursor(Qt::PointingHandCursor); selectBox->setFixedSize(28,28);
         selectBox->setObjectName("selectPreview"); selectBox->setAccessibleName("Select preview: "+title);
         selectBox->setToolTip("Select for Close selected · Ctrl+click to toggle · Shift+click for a range");
         buttons->addWidget(selectBox);
         footer=new LoadingLabel(this); footer->setTextFormat(Qt::PlainText); setNativeOverlay(footer,native);
         footer->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        footer->setStyleSheet("color:#e8edf3;background:#101011;border:1px solid #343436;border-radius:4px;padding:2px 5px;");
+        footer->setStyleSheet("color:#c8d4eb;background:#191f2b;border:1px solid #3b4559;border-radius:6px;padding:2px 5px;");
         triangles=new QLabel(this); triangles->setTextFormat(Qt::PlainText); setNativeOverlay(triangles,native);
         triangles->setStyleSheet(footer->styleSheet()); triangles->setAccessibleName("Triangle count"); triangles->hide();
         if(kind=="model" || kind=="material") for(const auto& text:{"Perspective","Front","Right","Top"}) {
             auto* label=new QLabel(text,this); setNativeOverlay(label,native);
-            label->setStyleSheet("QLabel {color:#d8dde3;background:#202226;border:1px solid #414348;padding:2px 6px;}");
+            label->setStyleSheet("QLabel {color:#edf2ff;background:#191f2b;border:1px solid #3b4559;border-radius:5px;padding:2px 6px;}");
             label->setAttribute(Qt::WA_TransparentForMouseEvents); label->hide(); fourLabels.append(label);
         }
         if (playbackKind(kind)) {
             playback=new VideoControls(this,kind=="audio");
-            if (kind=="audio") playback->setStyleSheet(style);
         }
         if (kind=="model") {
             animation=new AnimationControls(this);
@@ -531,7 +523,7 @@ private:
             return;
         }
         name->ensurePolished(); footer->ensurePolished(); triangles->ensurePolished(); controls->ensurePolished();
-        const int inset=4;
+        const int inset=6;
         const bool dense=width()<300;
         fit->setVisible(!dense && presentation.fit); remove->setVisible(!dense);
         reset->setVisible(presentation.resetCamera && !dense);
@@ -3185,7 +3177,7 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
         if (entry && entry->surface) entry->surface->setFocus(Qt::OtherFocusReason);
     };
     auto action=[this](QMenu* menu,const QString& label,const QString& icon,const QKeySequence& shortcut,const std::function<void()>& run) {
-        auto* item=menu->addAction(QIcon::fromTheme(icon),label); item->setShortcut(shortcut); item->setAutoRepeat(false);
+        auto* item=menu->addAction(Chrome::desktop(icon),label); item->setShortcut(shortcut); item->setAutoRepeat(false);
         addAction(item); connect(item,&QAction::triggered,this,run); return item;
     };
     auto* file=menuBar()->addMenu("&File");
@@ -3295,8 +3287,8 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
     });
 
     auto* go=menuBar()->addMenu("&Go");
-    auto* previousAction=go->addAction(QIcon::fromTheme("go-previous"),"&Previous\tLeft");
-    auto* nextAction=go->addAction(QIcon::fromTheme("go-next"),"&Next\tRight");
+    auto* previousAction=go->addAction(Chrome::desktop("go-previous"),"&Previous\tLeft");
+    auto* nextAction=go->addAction(Chrome::desktop("go-next"),"&Next\tRight");
     connect(previousAction,&QAction::triggered,previous,&QToolButton::click); connect(nextAction,&QAction::triggered,next,&QToolButton::click);
     connect(go,&QMenu::aboutToShow,this,[this,previousAction,nextAction] { previousAction->setEnabled(previous->isEnabled()); nextAction->setEnabled(next->isEnabled()); });
     auto* reloadAction=action(go,"&Reload / Rebuild","view-refresh",QKeySequence("Ctrl+R"),[this,invoke] { if (!service->selected.isEmpty()) invoke({{"method","reload"},{"id",service->selected}}); });
@@ -3374,65 +3366,79 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     hoverPosition=QCursor::pos();
     setWindowTitle("Asset Preview"); setWindowIcon(QIcon(QStringLiteral(":/icon.svg")));
     setMinimumSize(540,380); resize(1000,720); setAcceptDrops(true);
-    auto* central=new QWidget; auto* vertical=new QVBoxLayout(central); vertical->setContentsMargins(3,3,3,3); vertical->setSpacing(3);
+    auto* central=new QWidget; auto* vertical=new QVBoxLayout(central); vertical->setContentsMargins(6,5,6,4); vertical->setSpacing(6);
     previewBody=central;
     auto* addButton=new QToolButton; addButton->setObjectName("openFiles"); addButton->setText("Open…"); addButton->setMinimumHeight(28);
-    addButton->setIcon(QIcon::fromTheme("document-open",style()->standardIcon(QStyle::SP_DialogOpenButton)));
+    addButton->setIcon(Chrome::icon(Chrome::Symbol::Open));
     addButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); addButton->setAutoRaise(true);
     closeAllButton=new QToolButton; closeAllButton->setText("Close All"); closeAllButton->setMinimumHeight(25); closeAllButton->setAutoRaise(true);
     closeAllButton->setObjectName("closeAll"); closeAllButton->setToolTip("Close all previews and stop their generators; keep files and remembered settings");
-    auto* controls=new QHBoxLayout; controls->setSpacing(4);
+    auto* controls=new QHBoxLayout; controls->setSpacing(5);
     explorerToggle=new QToolButton; explorerToggle->setObjectName("explorerToggle");
-    explorerToggle->setFixedSize(26,26); explorerToggle->setAutoRaise(true); explorerToggle->setCheckable(true);
-    explorerToggle->setIcon(QIcon::fromTheme("view-list-tree",style()->standardIcon(QStyle::SP_DirIcon)));
+    explorerToggle->setFixedSize(32,32); explorerToggle->setAutoRaise(true); explorerToggle->setCheckable(true);
+    explorerToggle->setIcon(Chrome::icon(Chrome::Symbol::Sidebar));
     explorerToggle->setAccessibleName("Toggle folder explorer");
     explorerToggle->setToolTip("Show / hide folder explorer (Ctrl+B)");
-    previous=new QToolButton; next=new QToolButton; previous->setFixedSize(26,26); next->setFixedSize(26,26);
-    previous->setIcon(QIcon::fromTheme("go-previous",style()->standardIcon(QStyle::SP_ArrowLeft)));
-    next->setIcon(QIcon::fromTheme("go-next",style()->standardIcon(QStyle::SP_ArrowRight)));
+    previous=new QToolButton; next=new QToolButton; previous->setObjectName("previousPreview"); next->setObjectName("nextPreview"); previous->setFixedSize(32,32); next->setFixedSize(32,32);
+    previous->setIcon(Chrome::icon(Chrome::Symbol::Back));
+    next->setIcon(Chrome::icon(Chrome::Symbol::Forward));
     previous->setAutoRaise(true); next->setAutoRaise(true);
     previous->setAccessibleName("Previous preview or page"); next->setAccessibleName("Next preview or page");
     previous->setToolTip("Previous preview / page (Left)"); next->setToolTip("Next preview / page (Right)");
-    selection=new PreviewComboBox; selection->setObjectName("previewSelection"); selection->setAccessibleName("Selected preview"); selection->setMinimumHeight(25); selection->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
+    selection=new PreviewComboBox; selection->setObjectName("previewSelection"); selection->setPlaceholderText("No preview selected"); selection->setAccessibleName("Selected preview"); selection->setMinimumHeight(25); selection->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
     selection->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); selection->setMinimumContentsLength(30); selection->setMinimumWidth(62); selection->setMaximumWidth(320);
     density=new PreviewComboBox; density->setObjectName("layoutPicker"); density->addItems({"Single","2×2","3×3","4×4","Overview","Projects","Gallery"}); density->setMinimumHeight(25);
-    density->setMinimumWidth(density->fontMetrics().horizontalAdvance("Overview")+42);
+    density->setAccessibleName("Preview layout");
+    density->setMinimumWidth(density->fontMetrics().horizontalAdvance("Overview")+61);
     density->setToolTip("Single / live grid / all open previews as lightweight thumbnails (Ctrl+0)");
     inspectionMode=new PreviewComboBox; inspectionMode->setObjectName("inspectionMode");
     inspectionMode->addItem("Preview","preview"); inspectionMode->addItem("Part mode","parts"); inspectionMode->addItem("Cut mode","cuts");
     inspectionMode->setMinimumHeight(25); inspectionMode->setAccessibleName("3D preview mode");
     inspectionMode->setToolTip("Switch between the ordinary preview, component selection and planar cuts (GLB/glTF)");
     connect(inspectionMode,&QComboBox::activated,this,&PreviewWindow::switchInspectionMode);
-    syncButton=new QCheckBox("Sync camera"); syncButton->setToolTip("Link orbit, pan and zoom in both comparison views"); syncButton->hide();
-    position=new QLabel; position->setObjectName("previewCount"); position->setMinimumWidth(65); position->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+    syncButton=new Chrome::Filter("Sync camera"); syncButton->setToolTip("Link orbit, pan and zoom in both comparison views"); syncButton->hide();
+    position=new QLabel; position->setObjectName("previewCount"); position->setAlignment(Qt::AlignCenter);
     controls->addWidget(explorerToggle);
     controls->addWidget(previous);
     controls->addWidget(next);
     controls->addWidget(selection);
     controls->addWidget(position);
     controls->addStretch(1);
-    auto* codexButton=new QToolButton; codexButton->setText("Agent ›"); codexButton->setObjectName("codexToggle"); codexButton->setAutoRaise(true);
+    auto* codexButton=new QToolButton; codexButton->setText("Agent"); codexButton->setObjectName("codexToggle"); codexButton->setAutoRaise(true);
+    codexButton->setCheckable(true);
     codexButton->setToolTip("Open / collapse the originating agent conversation (Ctrl+Shift+K)");
     connect(codexButton,&QToolButton::clicked,this,[this] { if(codexDock && codexDock->isVisible()) collapseCodex(); else openCodex(); });
     auto* referenceButton=new QToolButton; referenceButton->setText("Reference"); referenceButton->setObjectName("referenceView"); referenceButton->setAutoRaise(true);
     referenceButton->setToolTip("Capture what you are looking at, annotate it and attach it to the agent draft (Ctrl+Shift+A)");
     connect(referenceButton,&QToolButton::clicked,this,[this] { reference(); });
+    referenceButton->setIcon(Chrome::icon(Chrome::Symbol::Reference));
+    codexButton->setIcon(Chrome::icon(Chrome::Symbol::Agent));
+    addButton->setToolTip("Open assets (Ctrl+O)");
+    for(auto* button:{referenceButton,codexButton,previous,next,explorerToggle,addButton,closeAllButton}) {
+        button->setAccessibleName(button->accessibleName().isEmpty()?button->text():button->accessibleName());
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFocusPolicy(Qt::StrongFocus);
+        button->setMinimumHeight(32);
+        button->setIconSize({18,18});
+    }
+    for(auto* button:{referenceButton,codexButton})button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    selection->setMinimumHeight(32); density->setMinimumHeight(32); inspectionMode->setMinimumHeight(32);
     controls->addWidget(referenceButton); controls->addWidget(codexButton);
-    controls->addWidget(density); controls->addWidget(inspectionMode); controls->addWidget(syncButton); controls->addWidget(addButton); controls->addWidget(closeAllButton);
+    controls->addSpacing(4); controls->addWidget(density); controls->addWidget(inspectionMode); controls->addWidget(syncButton); controls->addWidget(addButton); controls->addWidget(closeAllButton);
     auto* toolbar=new QToolBar("Preview Toolbar",this); toolbar->setObjectName("previewToolbar"); toolbar->setMovable(false);
-    auto* toolbarControls=new QWidget; toolbarControls->setLayout(controls); controls->setContentsMargins(4,2,4,2);
+    auto* toolbarControls=new QWidget; toolbarControls->setLayout(controls); controls->setContentsMargins(7,5,7,5);
     toolbarControls->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); toolbar->addWidget(toolbarControls); addToolBar(toolbar);
     canvas=new QWidget; canvas->setFocusPolicy(Qt::StrongFocus);
     grid=new QGridLayout(canvas); grid->setContentsMargins(0,0,0,0); grid->setSpacing(6);
     projectTools=new QWidget(central); auto* projectBar=new QHBoxLayout(projectTools);
     projectBar->setContentsMargins(0,0,0,0); projectBar->setSpacing(4);
-    groupProjects=new QCheckBox("Group by project",projectTools); groupProjects->setObjectName("groupProjects");
-    unviewedOnly=new QCheckBox("New only",projectTools); unviewedOnly->setObjectName("unviewedOnly");
+    groupProjects=new Chrome::Filter("Group by project",projectTools); groupProjects->setObjectName("groupProjects");
+    unviewedOnly=new Chrome::Filter("New only",projectTools); unviewedOnly->setObjectName("unviewedOnly");
     unviewedOnly->setToolTip("Show only items you haven’t opened in Single (exclusive with Incoming only)");
-    incomingOnly=new QCheckBox("Incoming only",projectTools); incomingOnly->setObjectName("incomingOnly");
+    incomingOnly=new Chrome::Filter("Incoming only",projectTools); incomingOnly->setObjectName("incomingOnly");
     incomingOnly->setToolTip("Show only incoming previews from agents in order (exclusive with New only)");
     dismissIncoming=new QToolButton(projectTools); dismissIncoming->setObjectName("dismissIncoming");
-    dismissIncoming->setText("Dismiss all"); dismissIncoming->setAutoRaise(true);
+    dismissIncoming->setCursor(Qt::PointingHandCursor); dismissIncoming->setText("Dismiss all"); dismissIncoming->setAutoRaise(true);
     dismissIncoming->setToolTip("Dismiss all incoming preview notifications; keep files");
     projectFilter=new PreviewComboBox(projectTools); projectFilter->setObjectName("projectFilter"); projectFilter->setAccessibleName("Filter by project");
     projectFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); projectFilter->setMinimumContentsLength(17);
@@ -3446,7 +3452,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     central->installEventFilter(this);
     filterRow=new QBoxLayout(QBoxLayout::LeftToRight);
     filterRow->setSpacing(4);
-    filterRow->addWidget(projectTools,1);
+    filterRow->addWidget(projectTools,2);
     vertical->addLayout(filterRow);
     auto updateProjectLayout=[this](QJsonObject request) {
         request["method"]="layout"; const auto result=service->request(request);
@@ -3473,8 +3479,9 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     overviewSearch=new QLineEdit(central);
     overviewSearch->setObjectName("overviewSearch");
     overviewSearch->setAccessibleName("Search previews");
-    overviewSearch->setPlaceholderText("Search previews…");
+    overviewSearch->setPlaceholderText("Search previews   ·   Ctrl+F");
     overviewSearch->setToolTip("Search by name, ID, path, type, project or group (Ctrl+F)");
+    overviewSearch->addAction(Chrome::icon(Chrome::Symbol::Search),QLineEdit::LeadingPosition)->setEnabled(false);
     overviewSearch->setClearButtonEnabled(true);
     overviewSearch->setMinimumHeight(25);
     overviewSearch->setMaximumWidth(330);
@@ -3581,7 +3588,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     connect(explorer,&QTreeWidget::currentItemChanged,this,[openExplorerItem](QTreeWidgetItem* item,QTreeWidgetItem*) { openExplorerItem(item,false); });
     connect(explorer,&QTreeWidget::itemClicked,this,[openExplorerItem](QTreeWidgetItem* item,int) { openExplorerItem(item,false); });
     connect(explorer,&QTreeWidget::itemActivated,this,[openExplorerItem](QTreeWidgetItem* item,int) { openExplorerItem(item,true); });
-    statusBar()->showMessage("Drag files to add · Left / Right to switch · close to suspend");
+    statusBar()->showMessage("Drop files to add   ·   ← →  Navigate   ·   Esc  Overview   ·   F11  Full screen");
     connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
         if (message.isEmpty()) statusBar()->setVisible(!isFullScreen());
     });
@@ -3729,24 +3736,41 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
 void PreviewWindow::styleChrome() {
     auto* toolbar=findChild<QToolBar*>("previewToolbar");
     const bool dark=Theme::effective()=="dark";
-    const auto controls=Theme::controls(dark);
-    toolbar->setStyleSheet(controls+"QToolBar { border:none; padding:0; }");
-    // Desktop icon themes can supply dark glyphs even with a forced dark palette.
-    for(auto* button:{previous,next,explorerToggle,incomingButton,toolbar->findChild<QToolButton*>("openFiles")}) {
-        if(!button)continue;
-        const bool primary=button->objectName()=="openFiles";
-        QPixmap glyph=button->icon().pixmap(QSize(18,18),2.0);
-        if(glyph.isNull())continue;
-        QPainter ink(&glyph);
-        ink.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        ink.fillRect(glyph.rect(),QColor(dark!=primary?"#e3eaf1":"#10191c"));
-        ink.end();
-        button->setIcon(QIcon(glyph));
+    // Qt caches resolved palette roles on widgets with their own style
+    // sheets. Refresh the embedded panels without recreating native views.
+    for(auto* panel:findChildren<QWidget*>()) {
+        const auto& name=panel->objectName();
+        if(name=="inspectionPanel" || name=="materialGraph" || name=="selectionView" ||
+           name=="comparisonSearch" || name=="referenceEditor" || panel->property("agentAction").toBool())
+            panel->setStyleSheet(panel->styleSheet());
     }
+    const auto controls=Theme::controls(dark);
+    toolbar->setStyleSheet(controls+R"(
+        QToolBar { background:palette(alternate-base); border:none; border-bottom:1px solid palette(mid); padding:0; }
+    )");
+    menuBar()->setStyleSheet(Theme::menu()+R"(
+        QMenuBar { background:palette(alternate-base); padding:1px 4px; }
+        QMenuBar::item { background:transparent; border-radius:5px; padding:4px 8px; }
+        QMenuBar::item:selected { background:palette(midlight); }
+        QMenuBar::item:pressed { background:palette(mid); }
+        QToolButton#incomingPreviews { background:transparent; color:palette(button-text);
+                                      padding:0 6px; border:1px solid transparent; border-radius:6px; }
+        QToolButton#incomingPreviews[pending="true"] { color:palette(link); background:palette(midlight); }
+        QToolButton#incomingPreviews:hover, QToolButton#incomingPreviews:pressed { background:palette(midlight); }
+        QToolButton#incomingPreviews:focus { border-color:palette(highlight); }
+        QToolButton#incomingPreviews::menu-indicator { image:none; }
+    )");
+    statusBar()->setStyleSheet("QStatusBar {color:palette(placeholder-text);background:palette(alternate-base);"
+                              "border-top:1px solid palette(mid);padding:1px 5px;}");
     projectTools->setStyleSheet(controls);
-    overviewSearch->setStyleSheet(controls);
-    explorer->setStyleSheet("QTreeWidget {border:1px solid palette(mid);border-radius:5px;padding:2px;}"
-                            "QTreeWidget::item {padding:2px 1px;border-radius:3px;}");
+    overviewSearch->setStyleSheet(Theme::fields());
+    explorer->viewport()->setCursor(Qt::PointingHandCursor);
+    explorer->setStyleSheet(Theme::scrollBar()+R"(
+        QTreeWidget {background:palette(alternate-base);border:1px solid palette(mid);border-radius:8px;padding:4px;}
+        QTreeWidget::item {padding:5px 2px;border-radius:5px;}
+        QTreeWidget::item:hover:!selected {background:palette(midlight);}
+        QTreeWidget::item:selected {background:palette(highlight);color:palette(highlighted-text);}
+    )");
 }
 PreviewWindow::~PreviewWindow() {
     if(comparisonPicker) {
@@ -3771,7 +3795,7 @@ void PreviewWindow::setExplorerVisible(bool visible) {
 }
 void PreviewWindow::organizeProject(const QString& id,const QPoint& position) {
     if(!service->projects.contains(id))return;
-    QMenu menu(this);
+    QMenu menu(this); menu.setStyleSheet(Theme::menu());
     auto* move=menu.addMenu("Move to Project");
     bool hasGroups=false;
     for(const auto& value:service->projects)if(value.toObject()["parent"]==id) { hasGroups=true; break; }
@@ -3829,13 +3853,13 @@ void PreviewWindow::refreshExplorer() {
             folders[id]=folder;
             folder->setData(0,Qt::UserRole+1,true);
             folder->setData(0,Qt::UserRole,id.isEmpty()?QString("@ungrouped"):id);
-            folder->setIcon(0,style()->standardIcon(QStyle::SP_DirIcon));
+            folder->setIcon(0,Chrome::icon(Chrome::Symbol::Folder));
             folder->setToolTip(0,group["label"].toString()+"\nDouble-click or press Enter to open Gallery");
             for(const auto& member:group["members"].toArray()) {
                 const auto entry=member.toObject(); const auto path=entry["path"].toString();
                 auto* file=new QTreeWidgetItem(folder,{entry["label"].toString(QFileInfo(path).fileName())});
                 file->setData(0,Qt::UserRole,entry["id"]);
-                file->setIcon(0,style()->standardIcon(QStyle::SP_FileIcon));
+                file->setIcon(0,Chrome::icon(Chrome::Symbol::File));
                 file->setToolTip(0,entry["label"].toString()+"\n"+path);
             }
             folder->setExpanded(expanded.value(folder->data(0,Qt::UserRole).toString(),false));
@@ -3898,6 +3922,8 @@ void PreviewWindow::compareWith() {
     auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(8,8,8,8);layout->setSpacing(6);
     comparisonSearch=new QLineEdit(dialog);comparisonSearch->setObjectName("comparisonSearch");
     comparisonSearch->setPlaceholderText("Search previews…");comparisonSearch->setAccessibleName("Search comparison previews");
+    comparisonSearch->setStyleSheet(Theme::fields());
+    comparisonSearch->addAction(Chrome::icon(Chrome::Symbol::Search),QLineEdit::LeadingPosition)->setEnabled(false);
     comparisonSearch->setClearButtonEnabled(true);layout->addWidget(comparisonSearch);
     // This grid only displays cache entries; the existing window queue serves
     // its visible demand, retaining the shared decode/process limits.
@@ -4106,6 +4132,7 @@ void PreviewWindow::navigation() {
         for (const auto& id:pickerOrder) selection->addItem(service->entries[id]->config["label"].toString(),id);
     }
     selection->setCurrentIndex(pickerOrder.indexOf(service->selected));
+    selection->setEnabled(!pickerOrder.isEmpty());
     const auto currentEntry=service->entries.value(service->selected);
     selection->setToolTip(currentEntry?selection->currentText()+"\n"+currentEntry->config["path"].toString():QString());
     const int raw=int(navigationOrder.indexOf(service->selected)), n=navigationOrder.size();
@@ -4230,9 +4257,9 @@ QStringList PreviewWindow::prepareProjects() {
     return projectGrid->visibleIds();
 }
 void PreviewWindow::arrange(const QStringList& ids) {
-    const int inset=isFullScreen()?0:3;
+    const int inset=isFullScreen()?0:6;
     previewBody->layout()->setContentsMargins(inset,inset,inset,inset);
-    grid->setSpacing(4);
+    grid->setSpacing(6);
     statusBar()->setVisible(!isFullScreen());
     const bool showProjects=service->layout=="projects" && service->inspectionId.isEmpty() && service->comparison.isEmpty() && !isolatesPreview();
     projectGrid->setVisible(showProjects);
@@ -4666,6 +4693,7 @@ void PreviewWindow::refreshMarked() {
     overview->setMarked(marked);
     closeSelectedAction->setEnabled(!marked.isEmpty());
     closeAllButton->setText(marked.isEmpty()?"Close All":width()<780?QString("Close (%1)").arg(marked.size()):QString("Close selected (%1)").arg(marked.size()));
+    closeAllButton->setAccessibleName(closeAllButton->text());
     closeAllButton->setToolTip(marked.isEmpty()?"Close all previews and stop their generators; keep files and remembered settings":
         "Close selected previews and stop their generators; keep files and remembered settings");
     closeAllButton->setVisible(width()>=780 || !marked.isEmpty());
@@ -4843,7 +4871,7 @@ bool PreviewWindow::eventFilter(QObject* object,QEvent* event) {
     }
     if (!id.isEmpty() && event->type()==QEvent::ContextMenu && !object->property("previewContentContextMenu").toBool()) {
         auto* context=static_cast<QContextMenuEvent*>(event); selectCard(id);
-        QMenu menu(this); populatePreviewMenu(&menu,id,true); menu.exec(context->globalPos());
+        QMenu menu(this); menu.setStyleSheet(Theme::menu()); populatePreviewMenu(&menu,id,true); menu.exec(context->globalPos());
         const auto entry=service->entries.value(id); if (entry && entry->card) static_cast<PreviewCard*>(entry->card)->activity();
         return true;
     }
@@ -4857,11 +4885,20 @@ bool PreviewWindow::terminalFocus() const { return codexPanel && codexPanel->own
 void PreviewWindow::openCodex() {
     if (!codexDock) {
         codexDock=new QDockWidget("Agent · originating conversation",this); codexDock->setObjectName("codexDock");
+        if(auto* toggle=findChild<QToolButton*>("codexToggle"))
+            connect(codexDock,&QDockWidget::visibilityChanged,toggle,&QToolButton::setChecked);
         codexDock->setAllowedAreas(Qt::RightDockWidgetArea); codexDock->setFeatures(QDockWidget::DockWidgetClosable);
         auto* content=new QWidget; auto* layout=new QVBoxLayout(content); layout->setContentsMargins(4,4,4,4);
-        auto* actions=new QHBoxLayout;
+        auto* actions=new QHBoxLayout; actions->setSpacing(3);
         auto button=[&](const QString& label,const QString& name,const QString& tip,const std::function<void()>& run) {
-            auto* b=new QToolButton; b->setText(label); b->setObjectName(name); b->setToolTip(tip); b->setAutoRaise(true);
+            auto* b=new QToolButton; b->setText(label); b->setObjectName(name); b->setToolTip(tip); b->setAutoRaise(true); b->setCursor(Qt::PointingHandCursor);
+            b->setProperty("agentAction",true);
+            b->setStyleSheet(Theme::actions()+"QToolButton { padding:4px 3px; }");
+            if(name=="codexCollapse") {
+                b->setAccessibleName("Collapse Agent");
+                b->setIcon(Chrome::icon(Chrome::Symbol::Forward));
+                b->setFixedWidth(28);
+            }
             actions->addWidget(b); connect(b,&QToolButton::clicked,this,run);
         };
         button("View","dockReferenceView","Annotate and attach the current view",[this] { reference(); });
@@ -4944,11 +4981,11 @@ void PreviewWindow::cameraViews(QMenu* menu,const QString& id) {
     }
 }
 void PreviewWindow::addOriginalFileActions(QMenu* menu,const QString& id) {
-    auto* copy=menu->addAction(QIcon::fromTheme("edit-copy"),"Cop&y Original File");
+    auto* copy=menu->addAction(Chrome::desktop("edit-copy"),"Cop&y Original File");
 #ifdef _WIN32
-    auto* reveal=menu->addAction(QIcon::fromTheme("system-file-manager"),"Show in &Explorer");
+    auto* reveal=menu->addAction(Chrome::desktop("system-file-manager"),"Show in &Explorer");
 #else
-    auto* reveal=menu->addAction(QIcon::fromTheme("system-file-manager"),"Open in &Dolphin");
+    auto* reveal=menu->addAction(Chrome::desktop("system-file-manager"),"Open in &Dolphin");
 #endif
     const auto bindSource=[this,id,copy,reveal] {
         const auto entry=service->entries.value(id.isEmpty()?service->selected:id);
@@ -4997,7 +5034,7 @@ void PreviewWindow::addOriginalFileActions(QMenu* menu,const QString& id) {
     });
 }
 void PreviewWindow::showOriginalFileMenu(const QString& id,const QPoint& position) {
-    QMenu menu(this);
+    QMenu menu(this); menu.setStyleSheet(Theme::menu());
     addOriginalFileActions(&menu,id);
     menu.exec(position);
 }
@@ -5005,7 +5042,7 @@ void PreviewWindow::populatePreviewMenu(QMenu* menu,const QString& id,bool conte
     const auto entry=service->entries.value(id); if (!entry) return;
     const auto kind=entry->config["kind"].toString();
     auto action=[&](const QString& text,const QString& icon,const std::function<void()>& fn) {
-        auto* result=menu->addAction(QIcon::fromTheme(icon),text); connect(result,&QAction::triggered,this,fn); return result;
+        auto* result=menu->addAction(Chrome::desktop(icon),text); connect(result,&QAction::triggered,this,fn); return result;
     };
     addOriginalFileActions(menu,id);
     menu->addSeparator();
@@ -5120,7 +5157,7 @@ void PreviewWindow::populatePreviewMenu(QMenu* menu,const QString& id,bool conte
 void PreviewWindow::options(const QString& id) {
     const auto entry=service->entries.value(id); if (!entry) return;
     selectCard(id);
-    QMenu menu(this); populatePreviewMenu(&menu,id,true);
+    QMenu menu(this); menu.setStyleSheet(Theme::menu()); populatePreviewMenu(&menu,id,true);
     menu.exec(entry->optionsButton->mapToGlobal(QPoint(0,entry->optionsButton->height())));
     const auto current=service->entries.value(id); if (current && current->card) static_cast<PreviewCard*>(current->card)->activity();
 }
@@ -5205,7 +5242,11 @@ void PreviewWindow::resizeEvent(QResizeEvent* e) {
     if (!selection) return;
     refreshMarked();
     position->setVisible(width()>=810);
-    if(auto* reference=findChild<QToolButton*>("referenceView"))reference->setText(width()<720?"Ref":"Reference");
+    for(const auto* name:{"referenceView","codexToggle","openFiles"}) {
+        if(auto* action=findChild<QToolButton*>(name))
+            action->setToolButtonStyle(width()<(action->objectName()=="openFiles"?660:920)
+                ?Qt::ToolButtonIconOnly:Qt::ToolButtonTextBesideIcon);
+    }
     const auto source=service->entries.value(service->selected);
     syncButton->setText(width()<760?"Sync":source && source->config["kind"]=="image"?"Sync pan / zoom":"Sync camera");
     if (dismissIncoming) dismissIncoming->setText(width()<640?"Dismiss":"Dismiss all");

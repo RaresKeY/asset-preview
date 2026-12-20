@@ -142,6 +142,7 @@ class ThemeIntegration(unittest.TestCase):
         model = self.root / "fixture.glb"
         write_fixture(model)
         self.rpc({"method": "add", "entry": {"id": "model", "path": str(model)}})
+        self.rpc({"method": "layout", "layout": "single"})
         self.rpc({"method": "show"})
         eventually(lambda: self.row().get("metrics", {}).get("loads", 0) > 0)
         initial = self.row()
@@ -151,7 +152,6 @@ class ThemeIntegration(unittest.TestCase):
         controls = XInput()
         self.addCleanup(controls.close)
         def open_theme():
-            controls.press("Escape"); controls.press("Escape"); time.sleep(.1)
             controls.shortcut("s"); time.sleep(.1)
             controls.press("Home"); controls.press("Right"); time.sleep(.2)
         def choose(steps):

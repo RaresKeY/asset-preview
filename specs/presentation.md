@@ -1,11 +1,21 @@
 # Preview presentation by type
 
-Source ownership: `src/preview_presentation.h`, `src/preview_combo.h`, `src/theme.h`, card/menu routes in
+Source ownership: `src/preview_presentation.h`, `src/preview_combo.h`, `src/chrome.h`, `src/theme.h`, card/menu routes in
 `src/service.cpp` and each native view. Add a row when introducing a kind or a
 distinct content mode. This is the inventory of visible information and controls.
 
-Auto follows desktop palette roles and native menu and status bar styling.
-Dark uses a shared near-black canvas and window, subtle graphite surfaces, mint focus and coral warnings.
+Auto follows the desktop palette. Dark uses a slate canvas, layered blue-gray
+surfaces and pale blue focus. Light uses a cool gray window, white cards and
+cobalt focus. The window menu bar, status bar, toolbars and popups use Qt palette
+roles. Open uses the primary accent. Close actions use rose on hover.
+New items have an amber dot. The selection outline identifies the active card,
+while the check in the caption marks a file for batch actions.
+
+Toolbars use scalable line icons. Navigation and filter controls have 30–32 px
+targets. A filter accepts clicks anywhere inside its outline. Reference and
+Agent collapse to icons below 920 px, followed by Open below 660 px. Tooltips,
+accessible names and keyboard routes remain available. The layout selector
+shows the same glyph on its face and in its popup.
 On wide windows, navigation and a preview picker up to 320 logical pixels wide
 sit on the left. Spare width separates them from the right-aligned actions.
 Search is capped at 330 px on the shared row and uses the full width when stacked.
@@ -74,7 +84,7 @@ the resizable divider belong to [Projects](projects.md#gallery).
 
 ## Interface laws
 
-- Dark window and canvas share one neutral base. Raised surfaces are lighter
+- Dark window and canvas share one slate base. Raised surfaces are lighter
   than the canvas. Selection, text and tooltip contrast stay at least 4.5:1.
   Auto releases every forced palette role when selected.
 - A selector opens without changing the active entry. The tick denotes the

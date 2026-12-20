@@ -13,7 +13,9 @@ def main():
   os.environ.pop('CODEX_THREAD_ID',None);os.environ.pop('CODEX_SESSION_ID',None)
   try:
    image=fixture/'image.png';h.png(image,(40,170,210,255),512)
-   h.client.start();h.client.rpc({'method':'theme','mode':'dark'});h.client.rpc({'method':'add','entry':{'id':'image','path':str(image),'label':'Fixture image'}});h.client.rpc({'method':'show'})
+   h.client.start();h.client.rpc({'method':'theme','mode':'dark'})
+   h.client.rpc({'method':'layout','layout':'single'})
+   h.client.rpc({'method':'add','entry':{'id':'image','path':str(image),'label':'Fixture image'}});h.client.rpc({'method':'show'})
    h.eventually(lambda:h.row('image').get('metrics',{}).get('loads'));input=h.XInput()
    input.x.XResizeWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_uint,ctypes.c_uint]
    view=h.row('image')['viewport'];input.scroll(view['x']+view['width']//2,view['y']+view['height']//2);time.sleep(.2)

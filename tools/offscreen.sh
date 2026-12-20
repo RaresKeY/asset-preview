@@ -19,6 +19,7 @@ fi
 if gamescope --backend headless --expose-wayland -w "$preview_test_width" -h "$preview_test_height" -W "$preview_test_width" -H "$preview_test_height" -r 60 -- \
     env QT_QPA_PLATFORM="$preview_test_platform" bash -c '
         preview_status_target="$1"; shift
+        export ASSET_PREVIEW_TEST_XDISPLAY="$DISPLAY"
         "$@"
         preview_child_status=$?
         printf "%s\n" "$preview_child_status" > "$preview_status_target"

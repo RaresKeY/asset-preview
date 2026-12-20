@@ -1,3 +1,4 @@
+#include "theme.h"
 #include "reference_editor.h"
 #include <QApplication>
 #include <QClipboard>
@@ -100,12 +101,12 @@ void ReferenceCanvas::undo() { drawing=false; if (!marks.isEmpty()) { marks.remo
 
 void editReference(QImage image,QString label,QString context,std::function<bool(const QString&,const QString&)> attach,QWidget* parent) {
     if (image.isNull()) return;
-    QDialog dialog(parent); dialog.setObjectName("referenceEditor"); dialog.setWindowTitle("Annotate reference · "+label);
+    QDialog dialog(parent); dialog.setObjectName("referenceEditor"); dialog.setStyleSheet(Theme::actions()); dialog.setWindowTitle("Annotate reference · "+label);
     auto* layout=new QVBoxLayout(&dialog); auto* tools=new QHBoxLayout;
     auto* canvas=new ReferenceCanvas(std::move(image));
     const QList<QPair<QString,ReferenceCanvas::Tool>> choices{{"Circle",ReferenceCanvas::Ellipse},{"Pen",ReferenceCanvas::Pen},{"Highlight",ReferenceCanvas::Highlight},{"Number",ReferenceCanvas::Number},{"Text",ReferenceCanvas::Text}};
     for (const auto& choice:choices) {
-        auto* button=new QToolButton; button->setText(choice.first); button->setCheckable(true); button->setChecked(choice.second==canvas->tool);
+        auto* button=new QToolButton; button->setText(choice.first); button->setCursor(Qt::PointingHandCursor); button->setCheckable(true); button->setChecked(choice.second==canvas->tool);
         tools->addWidget(button);
         QObject::connect(button,&QToolButton::clicked,&dialog,[canvas,tools,button,tool=choice.second] {
             canvas->tool=tool;

@@ -1,3 +1,4 @@
+#include "theme.h"
 #include "animation_controls.h"
 #include "animation_time.h"
 #include <QSpinBox>
@@ -33,7 +34,7 @@ QIcon icon(QWidget* widget,QStyle::StandardPixmap glyph) {
     for (const auto mode:{QIcon::Normal,QIcon::Disabled}) {
         auto image=widget->style()->standardIcon(glyph).pixmap(QSize(16,16),widget->devicePixelRatioF());
         QPainter painter(&image); painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(image.rect(),mode==QIcon::Disabled?QColor("#63707d"):QColor("#eff0f1")); painter.end();
+        painter.fillRect(image.rect(),mode==QIcon::Disabled?QColor("#748196"):QColor("#edf2ff")); painter.end();
         result.addPixmap(image,mode);
     }
     return result;
@@ -46,7 +47,7 @@ AnimationControls::AnimationControls(QWidget* parent) : QFrame(parent) {
     auto button=[this](QStyle::StandardPixmap glyph,const QString& name) {
         auto* result=new QToolButton(this); result->setFixedSize(28,28);
         result->setIcon(icon(this,glyph)); result->setAccessibleName(name); result->setToolTip(name);
-        result->setFocusPolicy(Qt::StrongFocus); return result;
+        result->setFocusPolicy(Qt::StrongFocus); result->setCursor(Qt::PointingHandCursor); return result;
     };
     play=button(QStyle::SP_MediaPlay,"Play animation (Space)");
     setFocusPolicy(Qt::StrongFocus); setFocusProxy(play);
@@ -109,18 +110,18 @@ AnimationControls::AnimationControls(QWidget* parent) : QFrame(parent) {
     QWidget::setTabOrder(previous,next); QWidget::setTabOrder(next,stepped);
     QWidget::setTabOrder(stepped,fps); QWidget::setTabOrder(fps,timeline);
     // Match the existing dark preview overlays even under a light desktop theme.
-    const QString fields="QComboBox, QAbstractSpinBox {color:#eff0f1;background:#31363b;border:1px solid #454b50;border-radius:3px;padding:2px;}"
-        "QComboBox:focus, QAbstractSpinBox:focus {border-color:#3daee9;}"
-        "QComboBox:disabled, QAbstractSpinBox:disabled {color:#63707d;}"
-        "QComboBox QAbstractItemView {color:#eff0f1;background:#232629;selection-background-color:#28536b;}";
-    setStyleSheet("QFrame#viewOverlay {background:#232629;border:1px solid #454b50;border-radius:3px;}"
-        "QLabel {color:#bdc3c7;background:transparent;border:0;}"
-        "QToolButton {color:#eff0f1;background:transparent;border:1px solid transparent;border-radius:3px;padding:3px;}"
-        "QToolButton:hover {background:#31363b;border-color:#5d6870;}"
-        "QToolButton:checked {background:#28536b;border-color:#3daee9;}"
-        "QToolButton:pressed {background:#1b465e;}"
-        "QToolButton:focus {border-color:#3daee9;}");
-    clips->setStyleSheet(fields); speed->setStyleSheet(fields); fps->setStyleSheet(fields);
+    setStyleSheet(Theme::overlay()+R"(
+        QComboBox, QAbstractSpinBox {
+            color:#edf2ff; background:#242d3e; border:1px solid #46546c; border-radius:6px; padding:2px;
+        }
+        QComboBox:hover, QAbstractSpinBox:hover { border-color:#7386a9; }
+        QComboBox:focus, QAbstractSpinBox:focus { border-color:#9bbaff; }
+        QComboBox:disabled, QAbstractSpinBox:disabled { color:#78869c; }
+        QComboBox QAbstractItemView {color:#edf2ff; background:#191f2b; selection-background-color:#354f80; selection-color:white;}
+        QToolButton { padding:3px; }
+    )");
+    stepped->setCursor(Qt::PointingHandCursor); clips->setCursor(Qt::PointingHandCursor);
+    timeline->setCursor(Qt::PointingHandCursor);
     setPlayback({},{});
 }
 void AnimationControls::setPlayback(const QJsonObject& settings,const QJsonObject& metrics) {

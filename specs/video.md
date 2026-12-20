@@ -27,7 +27,7 @@ on hide or owning-server death.
 
 Playback defaults to unpaused, muted, looping. A native bottom overlay provides
 play/pause, restart, elapsed/total time, a seekable timeline, mute, loop and fullscreen.
-Video uses a full-width 3 px teal timeline with a round handle above 40 px dark
+Video uses a full-width 3 px pale blue timeline with a round handle above 40 px dark
 slate control pills. Play, mute and time sit at the left; restart, loop and
 fullscreen sit at the right. Native masks leave the gap between groups clear
 and available to the video surface. Their capsule outlines are rasterized at

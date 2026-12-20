@@ -9,6 +9,7 @@ class PreviewComboBox final : public QComboBox {
     class Rows final : public QStyledItemDelegate {
         QComboBox* owner;
 
+    public:
         static void layoutGlyph(QPainter& painter,QRect box,int row) {
             painter.save();
             painter.translate(box.topLeft());
@@ -33,11 +34,10 @@ class PreviewComboBox final : public QComboBox {
             }
             painter.restore();
         }
-    public:
         explicit Rows(QComboBox* combo) : QStyledItemDelegate(combo),owner(combo) {}
         QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex&) const override {
             // Fixed row metrics keep opening a large registry independent of label count.
-            return {owner->width(),qMax(27,option.fontMetrics.height()+9)};
+            return {owner->width(),qMax(32,option.fontMetrics.height()+12)};
         }
         void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
             auto row=option;
@@ -47,11 +47,11 @@ class PreviewComboBox final : public QComboBox {
             const auto accent=row.palette.color(QPalette::Highlight);
             painter->save();
             painter->setRenderHint(QPainter::Antialiasing);
-            const auto area=row.rect.adjusted(3,1,-3,-1);
+            const auto area=row.rect.adjusted(5,1,-5,-1);
             if(row.state & (QStyle::State_Selected|QStyle::State_MouseOver)) {
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(row.palette.color(QPalette::Midlight));
-                painter->drawRoundedRect(area,4,4);
+                painter->drawRoundedRect(area,6,6);
             }
             const auto visual=[&](QRect rect) { return QStyle::visualRect(row.direction,area,rect); };
             auto label=area.adjusted(8,0,-26,0);
@@ -64,6 +64,7 @@ class PreviewComboBox final : public QComboBox {
                 row.icon.paint(painter,visual({label.x(),y-8,16,16}));
                 label.adjust(22,0,0,0);
             }
+            if(checked)row.font.setWeight(QFont::DemiBold);
             painter->setFont(row.font);
             painter->setPen(ink);
             painter->drawText(visual(label),Qt::AlignVCenter|Qt::AlignLeading,
@@ -83,6 +84,8 @@ public:
         list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         list->setMouseTracking(true);
         list->setMinimumWidth(184);
+        setCursor(Qt::PointingHandCursor);
+        list->viewport()->setCursor(Qt::PointingHandCursor);
         setView(list);
         setItemDelegate(new Rows(this));
         setMaxVisibleItems(14);
@@ -93,10 +96,24 @@ protected:
         initStyleOption(&option);
         QStylePainter p(this);
         p.drawComplexControl(QStyle::CC_ComboBox,option);
-        const int space=width()-30-(option.currentIcon.isNull()?0:option.iconSize.width()+4);
-        option.currentText=fontMetrics().elidedText(option.currentText,Qt::ElideMiddle,qMax(0,space));
-        p.drawControl(QStyle::CE_ComboBoxLabel,option);
         p.setRenderHint(QPainter::Antialiasing);
+        const auto visual=[&](QRect r){ return QStyle::visualRect(layoutDirection(),rect(),r); };
+        auto label=rect().adjusted(10,0,-26,0);
+        const auto glyph=visual({label.left(),height()/2-8,16,16});
+        const auto ink=palette().color(QPalette::ButtonText);
+        if(objectName()=="layoutPicker") {
+            p.setPen(QPen(ink,1.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            Rows::layoutGlyph(p,glyph,currentIndex());
+            label.adjust(23,0,0,0);
+        } else if(!option.currentIcon.isNull()) {
+            option.currentIcon.paint(&p,glyph);
+            label.adjust(22,0,0,0);
+        }
+        const bool placeholder=currentIndex()<0 && !placeholderText().isEmpty();
+        if(placeholder)option.currentText=placeholderText();
+        p.setPen(placeholder?palette().color(QPalette::PlaceholderText):ink);
+        p.drawText(visual(label),Qt::AlignVCenter|Qt::AlignLeading,
+                   fontMetrics().elidedText(option.currentText,Qt::ElideMiddle,qMax(0,label.width())));
         const bool open=view()->isVisible();
         const auto color=palette().color(open?QPalette::Highlight:QPalette::ButtonText);
         p.setPen(QPen(color,1.4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));

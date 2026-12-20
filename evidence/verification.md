@@ -1,5 +1,25 @@
 # Verification
 
+## Desktop themes and controls · December 20, 2026
+
+A private Gamescope display used an NVIDIA GeForce RTX 2080 Ti. The final
+runs of `theme-gpu` (3 tests), `overview-gpu` (34), `gallery-gpu` (9),
+`files-gpu` (10), `notifications-gpu` (10) and `selection-gpu` (2) passed.
+The harness used `ASSET_PREVIEW_TEST_XKB=1` to preserve modifier state on
+this headless display. The hardware theme run covered the native menu and
+model lifecycle case skipped by the offscreen `theme` run.
+
+`overview-paint` compared 109 retained paints to full paints at each of
+100%, 125%, 150% and 200% under both Fusion and Breeze. All matched.
+`compact-gpu` retained the sidebar split at widths from 700 to 1920 px
+and across a restart. `overview-dispatch`, `project-grid-gpu`, `inspection-panel`,
+`video-controls` and `async-loading-gpu` passed, including the checker boundary
+and solid matte outside a panned image.
+
+Visual checks used an isolated registry with film stills. They covered
+grouped and flat Overview, Gallery, narrow grids, Markdown and audio controls
+across the two palettes. The release build passed `--check-backends`.
+
 ## Large collection thumbnail CPU · December 16, 2026
 
 A private Qt offscreen service opened flat Overview with a clean cache, hid

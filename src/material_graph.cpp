@@ -1,3 +1,6 @@
+#include "chrome.h"
+#include "theme.h"
+#include "preview_combo.h"
 #include "material_graph.h"
 #include "preview_navigation.h"
 #include <QApplication>
@@ -51,10 +54,10 @@ QString resolved(const QString& base,QString path) {
 }
 QString pretty(QString s) { s.replace('_',' '); if (!s.isEmpty()) s[0]=s[0].toUpper(); return s; }
 QColor nodeColor(const QString& kind) {
-    if (kind=="material") return QColor("#b8b8b8");
-    if (kind=="image") return QColor("#b7a58c");
-    if (kind=="channel") return QColor("#aaa3b9");
-    return QColor("#9eafb8");
+    if (kind=="material") return QColor("#9bbaff");
+    if (kind=="image") return QColor("#ffbe75");
+    if (kind=="channel") return QColor("#c8adfd");
+    return QColor("#b4c7ea");
 }
 QString stamp(const QString& path) {
     const QFileInfo f(path); return QString::number(f.lastModified().toMSecsSinceEpoch())+":"+QString::number(f.size());
@@ -91,23 +94,23 @@ public:
     QRectF boundingRect() const override { return {0,0,178,expanded?276.:node.kind=="channel"?126.:174.}; }
     void paint(QPainter* p,const QStyleOptionGraphicsItem*,QWidget*) override {
         p->setRenderHint(QPainter::Antialiasing);
-        p->setPen(QPen(selected?QColor("#b8b8b8"):QColor("#444444"),selected?2:1));
-        p->setBrush(QColor("#292929")); p->drawRoundedRect(boundingRect(),3,3);
+        p->setPen(QPen(selected?QColor("#9bbaff"):QColor("#475570"),selected?2:1));
+        p->setBrush(QColor("#222b3c")); p->drawRoundedRect(boundingRect(),3,3);
         const QColor accent=nodeColor(node.kind);
         p->setPen(accent); QFont font=p->font(); font.setPixelSize(10); font.setBold(true); p->setFont(font);
         p->drawText(QRectF(12,8,152,16),Qt::AlignLeft,node.kind.toUpper());
-        p->setPen(QColor("#e9e9e9")); font.setPixelSize(12); p->setFont(font);
+        p->setPen(QColor("#f0f4ff")); font.setPixelSize(12); p->setFont(font);
         p->drawText(QRectF(12,27,154,19),Qt::AlignLeft,p->fontMetrics().elidedText(node.label,Qt::ElideRight,154));
         const QRectF preview(12,53,154,node.kind=="channel"&&!expanded?44:87);
-        p->setPen(Qt::NoPen); p->setBrush(QColor("#202020")); p->drawRoundedRect(preview,2,2);
+        p->setPen(Qt::NoPen); p->setBrush(QColor("#121722")); p->drawRoundedRect(preview,2,2);
         if (!image.isNull()) {
             p->save(); QPainterPath clip; clip.addRoundedRect(preview,2,2); p->setClipPath(clip);
             p->drawImage(preview,image); p->restore();
         } else {
-            p->setPen(QColor("#929292")); font.setBold(false); font.setPixelSize(11); p->setFont(font);
+            p->setPen(QColor("#a5b2c9")); font.setBold(false); font.setPixelSize(11); p->setFont(font);
             p->drawText(preview,Qt::AlignCenter,node.preview.isEmpty()?"Recipe / no saved preview":"Waiting for preview");
         }
-        p->setPen(node.state=="error"?QColor("#e99c90"):node.state=="running"?QColor("#eac17e"):QColor("#a4aaa4"));
+        p->setPen(node.state=="error"?QColor("#e99c90"):node.state=="running"?QColor("#eac17e"):QColor("#a4bfbc"));
         font.setPixelSize(10); font.setBold(false); p->setFont(font);
         const auto footer=node.kind=="channel"&&!expanded?103:148;
         p->drawText(QRectF(12,footer,142,16),Qt::AlignLeft,node.state);
@@ -119,7 +122,7 @@ public:
                 content+="\n"+it.key()+": "+(it.value().isString()?it.value().toString():QString::fromUtf8(QJsonDocument(QJsonArray{it.value()}).toJson(QJsonDocument::Compact)).mid(1).chopped(1));
             p->drawText(QRectF(12,178,154,86),Qt::TextWordWrap,content.left(240));
         }
-        p->setBrush(accent); p->setPen(QPen(QColor("#202020"),2));
+        p->setBrush(accent); p->setPen(QPen(QColor("#121722"),2));
         p->drawEllipse(QPointF(0,85),5,5); p->drawEllipse(QPointF(178,85),5,5);
     }
 protected:
@@ -210,23 +213,28 @@ QStringList dependencies(const QString& path) {
 MaterialGraphView::MaterialGraphView(QWidget* parent):QWidget(parent) {
     QImageReader::setAllocationLimit(64);
     setObjectName("materialGraph"); setAccessibleName("Live material graph");
-    setStyleSheet("#materialGraph{background:#202020;color:#e4e4e4;} #materialGraph QLabel{color:#cdcdcd;} #materialGraph QPushButton,#materialGraph QComboBox{background:#292929;color:#dedede;border:1px solid #414141;border-radius:2px;padding:4px 7px;min-height:18px;} #materialGraph QPushButton:hover{background:#333333;border-color:#626262;} #materialGraph QPushButton:focus,#materialGraph QComboBox:focus{border:1px solid #a0a0a0;} #materialGraph QPlainTextEdit{background:#232323;color:#b8b8b8;border:0;font-size:11px;} #materialGraph QSplitter::handle{background:#353535;} #materialGraph QScrollBar{background:#222222;} #materialGraph QScrollBar::handle{background:#505050;min-height:18px;}");
+    setStyleSheet(Theme::actions()+Theme::fields()+Theme::scrollBar()+R"(
+        #materialGraph {background:palette(window); color:palette(window-text);}
+        #materialGraph QPlainTextEdit {background:palette(alternate-base); color:palette(text); border:0; font-size:11px;}
+        #materialGraph QSplitter::handle {background:palette(mid);}
+        #materialGraph QToolButton {min-height:24px; padding:0;}
+    )");
     auto* root=new QVBoxLayout(this); root->setContentsMargins(8,6,8,6); root->setSpacing(5);
-    auto* header=new QHBoxLayout; heading=new QLabel("Material graph"); heading->setStyleSheet("font-size:13px;font-weight:600;color:#ededed;"); heading->setMinimumWidth(0);heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);header->addWidget(heading,1);
+    auto* header=new QHBoxLayout; heading=new QLabel("Material graph"); heading->setStyleSheet("font-size:13px;font-weight:600;color:palette(window-text);"); heading->setMinimumWidth(0);heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);header->addWidget(heading,1);
     fitButton=new QPushButton("Fit graph"); fitButton->setToolTip("Fit all nodes · Ctrl+wheel to zoom · scroll to navigate"); header->addWidget(fitButton);
     connect(fitButton,&QPushButton::clicked,this,[this]{fit();}); root->addLayout(header);
-    summary=new QLabel("Choose a saved material recipe"); summary->setWordWrap(true); summary->setStyleSheet("font-size:10px;color:#929292;"); root->addWidget(summary);
+    summary=new QLabel("Choose a saved material recipe"); summary->setWordWrap(true); summary->setStyleSheet("font-size:10px;color:palette(placeholder-text);"); root->addWidget(summary);
     contentSplit=new QSplitter(Qt::Horizontal,this);contentSplit->setObjectName("graphSidebarSplit");contentSplit->setHandleWidth(1);contentSplit->setChildrenCollapsible(false);root->addWidget(contentSplit,1);
     scene=new QGraphicsScene(this); graph=new GraphCanvas(scene,contentSplit); graph->setObjectName("graphCanvas");
-    graph->setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform); graph->setBackgroundBrush(QColor("#1f1f1f"));
+    graph->setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform); graph->setBackgroundBrush(QColor("#11141b"));
     graph->setFrameShape(QFrame::NoFrame); graph->setTransformationAnchor(QGraphicsView::AnchorUnderMouse); graph->setMinimumHeight(140);
     inspectorPanel=new QWidget(contentSplit);inspectorPanel->setObjectName("materialSidebar");inspectorPanel->setMinimumWidth(225);auto* sidebar=new QVBoxLayout(inspectorPanel);sidebar->setContentsMargins(8,0,0,0);sidebar->setSpacing(0);
     inspectorSplit=new QSplitter(Qt::Vertical,inspectorPanel);inspectorSplit->setObjectName("materialInspectorSplit");inspectorSplit->setHandleWidth(1);inspectorSplit->setChildrenCollapsible(false);sidebar->addWidget(inspectorSplit);
     auto* previewPanel=new QWidget(inspectorSplit);previewPanel->setObjectName("materialPreviewPanel");auto* materialColumn=new QVBoxLayout(previewPanel);materialColumn->setContentsMargins(0,0,0,6);materialColumn->setSpacing(5);
-    auto* previewTitle=new QLabel("Material preview");previewTitle->setStyleSheet("font-size:11px;font-weight:600;color:#b5b5b5;");
+    auto* previewTitle=new QLabel("Material preview");previewTitle->setStyleSheet("font-size:11px;font-weight:600;color:palette(placeholder-text);");
     auto* navigation=new QHBoxLayout;navigation->setSpacing(2);navigation->addWidget(previewTitle,1);
     auto tool=[&](const QString& icon,const QString& label,const QString& name) {
-        auto* button=new QToolButton;button->setIcon(QIcon::fromTheme(icon));button->setFixedSize(24,24);button->setIconSize({16,16});button->setAutoRaise(true);
+        auto* button=new QToolButton;button->setIcon(Chrome::desktop(icon));button->setFixedSize(27,27);button->setCursor(Qt::PointingHandCursor);button->setIconSize({16,16});button->setAutoRaise(true);
         button->setToolTip(label);button->setAccessibleName(label);button->setObjectName(name);navigation->addWidget(button);return button;
     };
     zoomOutButton=tool("zoom-out","Zoom out","materialZoomOut");
@@ -238,12 +246,12 @@ MaterialGraphView::MaterialGraphView(QWidget* parent):QWidget(parent) {
     connect(previewFitButton,&QToolButton::clicked,this,[this]{fitPreview();});
     connect(panButton,&QToolButton::toggled,this,[this](bool enabled){preview::setPanMode(material.view,enabled);});
     materialColumn->addLayout(navigation);
-    auto* controls=new QHBoxLayout;controls->setSpacing(4);channels=new QComboBox;channels->setObjectName("materialChannel");channels->addItems({"Shaded","Albedo","Normal","ORM","Height"});channels->setAccessibleName("Material preview channel");controls->addWidget(channels,1);
-    targets=new QComboBox;targets->setObjectName("materialTarget");targets->setAccessibleName("Apply material to");targets->addItem("Sphere","sphere");targets->addItem("Cube","cube");targets->addItem("Plane","plane");targets->addItem("Open model…","open");targets->setToolTip("Preview saved maps on a shape or apply them to a UV-mapped GLB model");controls->addWidget(targets,1);materialColumn->addLayout(controls);
+    auto* controls=new QHBoxLayout;controls->setSpacing(4);channels=new PreviewComboBox;channels->setObjectName("materialChannel");channels->addItems({"Shaded","Albedo","Normal","ORM","Height"});channels->setAccessibleName("Material preview channel");controls->addWidget(channels,1);
+    targets=new PreviewComboBox;targets->setObjectName("materialTarget");targets->setAccessibleName("Apply material to");targets->addItem("Sphere","sphere");targets->addItem("Cube","cube");targets->addItem("Plane","plane");targets->addItem("Open model…","open");targets->setToolTip("Preview saved maps on a shape or apply them to a UV-mapped GLB model");controls->addWidget(targets,1);materialColumn->addLayout(controls);
     materialHost=new QWidget;materialHost->setObjectName("shadedMaterialHost");materialHost->setToolTip("Scroll to zoom · Drag to orbit · Pan tool, right drag or Shift+drag to pan · Double-click to fit");materialHost->setMinimumSize(130,115);materialLayout=new QVBoxLayout(materialHost);materialLayout->setContentsMargins(0,0,0,0);materialColumn->addWidget(materialHost,1);
-    previewStatus=new QLabel("No bake available");previewStatus->setStyleSheet("font-size:10px;color:#969696;");previewStatus->setWordWrap(true);materialColumn->addWidget(previewStatus);
+    previewStatus=new QLabel("No bake available");previewStatus->setStyleSheet("font-size:10px;color:palette(placeholder-text);");previewStatus->setWordWrap(true);materialColumn->addWidget(previewStatus);
     auto* nodePanel=new QWidget(inspectorSplit);nodePanel->setObjectName("materialNodePanel");auto* information=new QVBoxLayout(nodePanel);information->setContentsMargins(0,7,0,0);information->setSpacing(5);selectionTitle=new QLabel("Node details");selectionTitle->setStyleSheet("font-size:11px;font-weight:600;");selectionTitle->setWordWrap(true);information->addWidget(selectionTitle);
-    image=new QLabel("Select a node");image->setAlignment(Qt::AlignCenter);image->setMinimumHeight(65);image->setMaximumHeight(130);image->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);image->setStyleSheet("background:#191919;border:1px solid #333333;");information->addWidget(image,1);
+    image=new QLabel("Select a node");image->setAlignment(Qt::AlignCenter);image->setMinimumHeight(65);image->setMaximumHeight(130);image->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);image->setStyleSheet("background:palette(alternate-base);border:1px solid palette(mid);border-radius:6px;");information->addWidget(image,1);
     details=new QPlainTextEdit;details->setObjectName("nodeParameters");details->setReadOnly(true);details->setMaximumBlockCount(120);details->setMinimumHeight(55);information->addWidget(details,2);
     inspectorSplit->setSizes({310,260});contentSplit->setSizes({950,310});contentSplit->setStretchFactor(0,1);contentSplit->setStretchFactor(1,0);
     connect(channels,&QComboBox::currentIndexChanged,this,[this]{updateMaterial();});
@@ -301,7 +309,7 @@ void MaterialGraphView::drawGraph(bool autoFit) {
     for(const auto& e:doc.edges) {
         const auto from=positions[e.from]+QPointF(178,85),to=positions[e.to]+QPointF(0,85);
         QPainterPath path(from); const double bend=std::max(35.,(to.x()-from.x())*.5); path.cubicTo(from+QPointF(bend,0),to-QPointF(bend,0),to);
-        auto* line=scene->addPath(path,QPen(QColor("#777777"),1.7)); line->setZValue(-1);
+        auto* line=scene->addPath(path,QPen(QColor("#7181a2"),1.7)); line->setZValue(-1);
         line->setToolTip(QString("%1 [%2] → %3 [%4] %5").arg(e.from).arg(e.fromPort).arg(e.to).arg(e.toPort).arg(e.label));
     }
     for(const auto& n:doc.nodes) {

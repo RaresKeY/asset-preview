@@ -1,4 +1,5 @@
 #pragma once
+#include "theme.h"
 #include "animation_time.h"
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -65,13 +66,13 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         const auto area=QRectF(rect());
-        p.fillRect(area,QColor("#1b1e20"));
+        p.fillRect(area,QColor("#121722"));
         const double span=std::max(1,width()-10);
         const double frames=std::min(animationEndFrame(duration,fps),std::numeric_limits<double>::max());
         auto xAt=[&](double frame) { return 5+span*(frames>0?frame/frames:0); };
         const double shown=shownPosition();
         const double head=5+span*(duration>0?shown/duration:0);
-        const QColor accent(isEnabled()?"#3daee9":"#63707d");
+        const QColor accent=isEnabled()?Theme::overlayAccent:QColor("#748196");
         if (height()>20) {
             const int ruler=fontMetrics().height()+10;
             const double labelWidth=std::max(48,fontMetrics().horizontalAdvance(QString::number(std::ceil(frames),'f',0))+18);
@@ -82,16 +83,16 @@ protected:
             // Tick count is bounded by pixels, even for multi-hour clips.
             for (double frame=0;frame<=frames && frames>0;frame+=interval) {
                 const double x=xAt(frame);
-                p.setPen(QColor("#31363b")); p.drawLine(QPointF(x,ruler),QPointF(x,height()));
-                p.setPen(QColor("#aeb6bc"));
+                p.setPen(QColor("#273143")); p.drawLine(QPointF(x,ruler),QPointF(x,height()));
+                p.setPen(QColor("#a5b2c9"));
                 const QString label=QString::number(frame,'f',0);
                 const int w=fontMetrics().horizontalAdvance(label);
                 p.drawText(QRectF(std::clamp(x-w/2,2.0,std::max(2.0,double(width()-w-2))),2,w,ruler-4),Qt::AlignCenter,label);
             }
-            p.setPen(QColor("#454b50")); p.drawLine(0,ruler,width(),ruler);
+            p.setPen(QColor("#394357")); p.drawLine(0,ruler,width(),ruler);
             // Individual sample ticks are shown only when distinguishable.
             if (frames>0 && span/frames>=5) {
-                p.setPen(QColor("#65727f"));
+                p.setPen(QColor("#748196"));
                 for (int frame=0;frame<=frames;++frame)
                     p.drawLine(QPointF(xAt(frame),height()-8),QPointF(xAt(frame),height()-3));
             }
@@ -101,7 +102,7 @@ protected:
             const int w=fontMetrics().horizontalAdvance(label)+12;
             const double left=std::clamp(head-w/2,0.0,std::max(0.0,double(width()-w)));
             p.fillRect(QRectF(left,1,w,ruler-2),accent);
-            p.setPen(QColor("#11171d")); p.drawText(QRectF(left,1,w,ruler-2),Qt::AlignCenter,label);
+            p.setPen(QColor("#101722")); p.drawText(QRectF(left,1,w,ruler-2),Qt::AlignCenter,label);
         }
         p.setPen(QPen(accent,2)); p.drawLine(QPointF(head,0),QPointF(head,height()));
         if (hasFocus()) {

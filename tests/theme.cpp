@@ -1,4 +1,5 @@
 #include "theme.h"
+#include "chrome.h"
 #include "preview_combo.h"
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,8 @@ static double contrast(const QColor& first,const QColor& second) {
 int main(int argc,char** argv) {
     QApplication app(argc,argv);
     const auto original=app.palette();
+    QPixmap black(18,18); black.fill(Qt::black);
+    const auto icon=Chrome::desktop("preview-test-missing-icon",QIcon(black));
     for (const auto& mode : {QString("dark"),QString("light")}) {
         Theme::apply(mode);
         const auto palette=app.palette();
@@ -24,16 +27,28 @@ int main(int argc,char** argv) {
         for (const auto group : {QPalette::Active,QPalette::Inactive})
             for (const auto& roles : {std::pair{QPalette::WindowText,QPalette::Window},
                                      std::pair{QPalette::Text,QPalette::Base},
+                                     std::pair{QPalette::ButtonText,QPalette::Midlight},
+                                     std::pair{QPalette::PlaceholderText,QPalette::AlternateBase},
+                                     std::pair{QPalette::PlaceholderText,QPalette::Midlight},
+                                     std::pair{QPalette::Link,QPalette::AlternateBase},
                                      std::pair{QPalette::ButtonText,QPalette::Button},
                                      std::pair{QPalette::HighlightedText,QPalette::Highlight},
                                      std::pair{QPalette::ToolTipText,QPalette::ToolTipBase},
                                      std::pair{QPalette::PlaceholderText,QPalette::Base}})
                 if (contrast(palette.color(group,roles.first),palette.color(group,roles.second))<4.5) return 2;
+        const auto glyph=icon.pixmap(QSize(18,18),2.0).toImage();
+        if(glyph.isNull() || glyph.pixelColor(glyph.rect().center())!=palette.buttonText().color()) return 13;
         if(mode=="dark") {
             const auto base=palette.color(QPalette::Base);
-            if(base!=palette.color(QPalette::Window) || base.value()>12 || base.saturation()>35) return 5;
+            if(base!=palette.color(QPalette::Window) || base.value()>32 || base.saturation()>105) return 5;
             if(palette.color(QPalette::AlternateBase).value()<=base.value()) return 6;
         }
+        if(contrast(palette.highlight().color(),palette.button().color())<3.0) return 10;
+        Chrome::Filter toggle("Group by project");
+        toggle.resize(toggle.sizeHint());
+        if(toggle.height()<30 || toggle.width()<toggle.fontMetrics().horizontalAdvance(toggle.text())+35) return 11;
+        toggle.click();
+        if(!toggle.isChecked()) return 12;
         PreviewComboBox picker;
         picker.setObjectName("layoutPicker");
         picker.setStyleSheet(Theme::controls(mode=="dark"));
@@ -44,7 +59,7 @@ int main(int argc,char** argv) {
         picker.show();
         picker.showPopup();
         app.processEvents();
-        if(!list->isVisible() || list->width()<160 || list->sizeHintForRow(4)<25) return 8;
+        if(!list->isVisible() || list->width()<160 || list->sizeHintForRow(4)<32) return 8;
         picker.hidePopup();
         if(picker.currentIndex()!=4 || picker.currentText()!="Overview") return 9;
         picker.hide();

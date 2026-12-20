@@ -1,3 +1,6 @@
+#include "../chrome.h"
+#include "../theme.h"
+#include "../preview_combo.h"
 #include "panel.h"
 
 #include <QAbstractItemView>
@@ -123,7 +126,7 @@ QLabel* label(QWidget* parent, const QString& text={}) {
 
 QPushButton* button(QWidget* parent, const QString& text, const QString& name,
                     const QString& tooltip={}) {
-    auto* result=new QPushButton(text,parent);
+    auto* result=new QPushButton(text,parent); result->setCursor(Qt::PointingHandCursor);
     result->setObjectName(name);
     result->setAccessibleName(tooltip.isEmpty()?text:tooltip);
     result->setToolTip(tooltip.isEmpty()?text:tooltip);
@@ -153,6 +156,12 @@ QTreeWidget* tree(QWidget* parent, const QString& name, const QString& accessibl
 InspectionPanel::InspectionPanel(std::function<QJsonObject(const QJsonObject&)> dispatcher, QWidget* parent)
     : QWidget(parent), send(std::move(dispatcher)) {
     setObjectName("inspectionPanel");
+    setStyleSheet(Theme::actions()+Theme::fields()+Theme::scrollBar()+R"(
+        QGroupBox {border:1px solid palette(mid); border-radius:8px; margin-top:9px; padding-top:9px;}
+        QGroupBox::title {subcontrol-origin:margin; left:8px; padding:0 4px;}
+        QTreeWidget {border:1px solid palette(mid); border-radius:6px; background:palette(alternate-base);}
+        QTreeWidget::item:hover:!selected {background:palette(midlight);}
+    )");
     setAccessibleName("3D inspection");
     setMinimumWidth(280);
     auto* outer=new QVBoxLayout(this);
@@ -195,8 +204,8 @@ InspectionPanel::InspectionPanel(std::function<QJsonObject(const QJsonObject&)> 
     reviewPath->setAccessibleName("Review document path");
     reviewPath->setPlaceholderText("Review path unavailable");
     auto tool=[this,reviewBox](const QString& icon, QStyle::StandardPixmap fallback, const QString& name) {
-        auto* result=new QToolButton(reviewBox);
-        result->setIcon(QIcon::fromTheme(icon,style()->standardIcon(fallback)));
+        auto* result=new QToolButton(reviewBox); result->setCursor(Qt::PointingHandCursor);
+        result->setIcon(Chrome::desktop(icon,style()->standardIcon(fallback)));
         result->setAccessibleName(name);
         result->setToolTip(name);
         result->setFocusPolicy(Qt::StrongFocus);
@@ -330,7 +339,7 @@ InspectionPanel::InspectionPanel(std::function<QJsonObject(const QJsonObject&)> 
         cut.position->setKeyboardTracking(false);
         cut.position->setMinimumWidth(0);
         cut.position->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-        cut.keep=new QComboBox(cutsBox);
+        cut.keep=new PreviewComboBox(cutsBox);
         cut.keep->setObjectName("inspectionCut"+axis+"Keep");
         cut.keep->addItem("Keep +"+axis,"positive");
         cut.keep->addItem("Keep -"+axis,"negative");
@@ -426,7 +435,7 @@ InspectionPanel::InspectionPanel(std::function<QJsonObject(const QJsonObject&)> 
     commentsLayout->addWidget(comment);
     auto* commentOptions=new QGridLayout;
     commentOptions->setSpacing(4);
-    commentScope=new QComboBox(commentsBox);
+    commentScope=new PreviewComboBox(commentsBox);
     commentScope->setObjectName("inspectionCommentScope");
     commentScope->setAccessibleName("New comment target");
     commentScope->setToolTip("Current part or pin uses the selected component and surface point. Whole model creates a comment without a component target.");
@@ -434,7 +443,7 @@ InspectionPanel::InspectionPanel(std::function<QJsonObject(const QJsonObject&)> 
     commentScope->addItem("Whole model","model");
     commentScope->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     commentScope->setMinimumContentsLength(10);
-    commentStatus=new QComboBox(commentsBox);
+    commentStatus=new PreviewComboBox(commentsBox);
     commentStatus->setObjectName("inspectionCommentStatus");
     commentStatus->setAccessibleName("New comment status");
     commentStatus->addItem("Open","open");

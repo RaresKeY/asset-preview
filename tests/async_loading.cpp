@@ -234,6 +234,10 @@ static void imageDragBackgroundPainting() {
         view.settings({{"settings",QJsonObject{{"background",background},{"nearest",nearest}}}});
         view.setImageView({{"zoom",zoom},{"pan",QJsonArray{.1,-.15}}});
         const auto opaque=view.snapshot().convertToFormat(QImage::Format_RGBA8888);
+        if (QString(background)=="checker" && zoom==.5) {
+            require(opaque.pixelColor(5,5)==opaque.pixelColor(25,5),"Checker extended outside the image");
+            require(opaque.pixelColor(205,45)!=opaque.pixelColor(225,45),"Transparent image lost its checker");
+        }
         view.setAttribute(Qt::WA_OpaquePaintEvent,false);
         require(opaque==view.snapshot().convertToFormat(QImage::Format_RGBA8888),"Opaque repaint changed alpha, filtering or background pixels");
         view.setAttribute(Qt::WA_OpaquePaintEvent);

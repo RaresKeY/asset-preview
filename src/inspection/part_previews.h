@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../theme.h"
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -18,11 +19,8 @@ public:
     explicit PartPreviews(QWidget* parent) : QFrame(parent) {
         setObjectName("partPreviews");
         setAccessibleName("Selected part UVs and texture maps");
-        setStyleSheet("QFrame#partPreviews{background:#232629;border:1px solid #454b50;}"
-            "QLabel{color:#d8dde3;background:transparent;}"
-            "QToolButton{color:#e8edf3;background:#2c3033;border:1px solid #454b50;padding:2px;}"
-            "QToolButton:hover{background:#3a4249;} QToolButton:focus{border-color:#3daee9;}"
-            "QToolButton:disabled{color:#78828a;background:#232629;}");
+        setStyleSheet(Theme::overlay()+
+            "QFrame#partPreviews {background:#191f2b; border:1px solid #3b4559; border-radius:7px;}");
         auto* layout=new QVBoxLayout(this); layout->setContentsMargins(Margin,Margin,Margin,Margin); layout->setSpacing(3);
         auto* actions=new QHBoxLayout; actions->setSpacing(3);
         grip=button("Drag to resize pictures","↖",this);
@@ -124,7 +122,7 @@ private:
     struct Tile { QWidget* widget; QLabel *label,*detail; Picture* picture; QToolButton *prev,*next; int page=-1; };
 
     static QToolButton* button(const QString& name,const QString& text,QWidget* parent) {
-        auto* control=new QToolButton(parent); control->setText(text);
+        auto* control=new QToolButton(parent); control->setCursor(Qt::PointingHandCursor); control->setText(text);
         control->setToolTip(name); control->setAccessibleName(name); control->setMinimumSize(26,24);
         return control;
     }

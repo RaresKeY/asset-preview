@@ -37,6 +37,10 @@ static void bundleNavigation() {
         Theme::apply(mode);
         const auto corner=grid.viewport()->grab().toImage().pixelColor(1,1);
         require((corner.lightness()<128)==(mode=="dark"),"Overview retained the previous palette");
+        auto* action=grid.viewport()->findChild<QToolButton*>("overviewGalleryButton");
+        require(action && action->height()>=26,"Missing project action");
+        const auto button=action->grab().toImage().pixelColor(5,action->height()/2);
+        require((button.lightness()<128)==(mode=="dark"),"Project action retained the previous palette");
         require(grid.selectedId()=="a" && grid.itemCount()==2,"Theme change reset the gallery");
     }
     Theme::apply("auto");
@@ -56,6 +60,20 @@ static void bundleNavigation() {
     require(grid.itemCount()==2 && grid.selectedId()=="a","Clearing search lost bundle");
     grid.setItems(rows,"b",true,false,false,false);
     require(grid.itemCount()==3 && grid.selectedId()=="b","Gallery retained collapsed rows");
+
+    for(auto& item:rows) { item.parent.clear(); item.parentLabel.clear(); }
+    rows.append({"d","Tree","d.png","image","props","Props"});
+    grid.setItems(rows,"a",true,false,false,true);
+    const auto cards=grid.describe(grid.viewport())["tiles"].toArray();
+    require(cards.size()==2 && cards[0].toObject()["y"]==cards[1].toObject()["y"],
+            "Standalone project covers failed to share a row");
+    QString organized;
+    grid.organizeRequested=[&](const QString& id,const QPoint&){ organized=id; };
+    const auto second=cards[1].toObject();
+    const QPoint heading(second["x"].toInt()+42,second["y"].toInt()-18);
+    QContextMenuEvent context(QContextMenuEvent::Mouse,heading,grid.viewport()->mapToGlobal(heading));
+    QApplication::sendEvent(grid.viewport(),&context);
+    require(organized=="props","Second column targeted the wrong project");
 }
 static void suspensionAndDebounce() {
     QTemporaryDir root; require(root.isValid(),"Cannot create dispatch fixture");
@@ -186,7 +204,7 @@ static void hoverAfterOverflowWarming() {
     QImage source(64,64,QImage::Format_RGBA8888); source.fill(thumbColor);
     const auto path=root.filePath("tile.png"); require(source.save(path),"Cannot write overflow hover image");
     preview::PreviewCache cache;
-    QWidget window; window.resize(400,620);
+    QWidget window; window.resize(400,660);
     OverviewGrid grid(&cache,root.path(),&window);
     grid.setGeometry(window.rect());
     grid.setCompact(true); // Gallery strip layout
@@ -217,7 +235,7 @@ static void hoverAfterOverflowWarming() {
     const auto hasThumbPixel=[&](const QJsonObject& tile) {
         const auto capture=grid.viewport()->grab().toImage();
         const auto pixel=capture.pixelColor(tile["x"].toInt()+tile["width"].toInt()/2,tile["y"].toInt()+36);
-        // Hover adds an 8% highlight tint, so the green channel stays well above gray placeholders.
+        // The sampled thumbnail must still be green rather than the placeholder surface.
         return pixel.green()>130 && pixel.green()>pixel.red()+60 && pixel.green()>pixel.blue()+30;
     };
     for(const auto& value:visibleTiles) {

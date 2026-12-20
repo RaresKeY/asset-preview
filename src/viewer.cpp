@@ -192,6 +192,12 @@ void ImageView::paintEvent(QPaintEvent*) {
 }
 void ImageView::paintImage(QPainter& p,bool accelerated) {
     ++renders;
+    QRectF target;
+    if(!image.isNull()) {
+        const double scale=std::min(double(width())/image.width(),double(height())/image.height())*zoom;
+        const QSizeF size(image.width()*scale,image.height()*scale);
+        target={QPointF((width()-size.width())/2+pan.x()*width(),(height()-size.height())/2+pan.y()*height()),size};
+    }
     if (background == "checker") {
         static const QPixmap checker = [] {
             QPixmap tile(40, 40);
@@ -201,15 +207,17 @@ void ImageView::paintImage(QPainter& p,bool accelerated) {
             tp.fillRect(20, 20, 20, 20, QColor("#252c34"));
             return tile;
         }();
-        p.drawTiledPixmap(rect(), checker);
+        // Only transparency inside the image needs a checker. Keep its
+        // phase fixed to the viewport while the user pans and zooms.
+        const auto visible=target.intersected(QRectF(rect())).toAlignedRect();
+        if(visible!=rect())p.fillRect(rect(),QColor("#0d1017"));
+        if(!visible.isEmpty())p.drawTiledPixmap(visible,checker,visible.topLeft());
     } else {
         p.fillRect(rect(), background == "light" ? QColor("#e0e0e0") : QColor("#171c22"));
     }
     if (image.isNull()) return;
     p.setRenderHint(QPainter::SmoothPixmapTransform, !nearest);
-    const double scale = std::min(double(width()) / image.width(), double(height()) / image.height()) * zoom;
-    QSizeF size(image.width() * scale, image.height() * scale);
-    p.drawImage(QRectF(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2) + QPointF(pan.x()*width(),pan.y()*height()), size), accelerated?displayPixels:image);
+    p.drawImage(target,accelerated?displayPixels:image);
 }
 void ImageView::wheelEvent(QWheelEvent* e) {
     const auto delta=e->angleDelta().y()?e->angleDelta().y():e->pixelDelta().y();

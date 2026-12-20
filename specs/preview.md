@@ -120,8 +120,8 @@ the latest close or notification-dismiss action, restoring affected previews
 with their positions, display options and inspection state as well as any
 incoming notifications dismissed or pruned by that action in their original
 order. The history retains configuration and notice targets only.
-Each live card and overview tile has a top-right checkbox for a separate,
-session-only close selection. Checkbox clicks and Ctrl+clicks on content toggle
+Live cards have a top-right checkbox. Overview and Gallery put the same
+control beside each file caption. The checks form a session-only close selection. Checkbox clicks and Ctrl+clicks on content toggle
 one preview; Shift+click selects the inclusive registration-order range from
 the last toggled preview, including off-page entries. Ctrl+Shift adds that range
 to the checked set. Ordinary content clicks also set the range anchor; without
@@ -352,6 +352,9 @@ records actual verification and remaining limits.
 The isolated XTest input fixture uses X11 core input (`QT_XCB_NO_XI2=1`), since
 its synthetic wheel buttons are dropped on this Qt/XInput2 path. Production
 retains the normal device input path. Wheel tests assert actual zoom changes.
+On Gamescope builds that drop XTest modifier state through EIS, set
+`ASSET_PREVIEW_TEST_XKB=1` for the hardware test runner. Its XKB modifier
+fallback runs only on the private display recorded inside the headless child.
 Camera tests measure horizon roll through native input and pole limits, reload
 retention and Z-up. Native overlay clicks open/toggle the real popup. Functional
 checks verify grid paging, live/busy/error visibility and restart persistence.

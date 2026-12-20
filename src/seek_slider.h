@@ -1,4 +1,5 @@
 #pragma once
+#include "theme.h"
 #include "audio_waveform.h"
 #include <QMouseEvent>
 #include <QPainter>
@@ -26,13 +27,13 @@ protected:
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); painter.setPen(Qt::NoPen);
         const double span=std::max(1,width()-10), middle=height()/2.0;
         const int offset=QStyle::sliderPositionFromValue(minimum(),maximum(),sliderPosition(),int(span),option.upsideDown);
-        painter.setBrush(QColor("#414b57")); painter.drawRoundedRect(QRectF(5,middle-1.5,span,3),1.5,1.5);
-        painter.setBrush(QColor(isEnabled()?"#82d9c8":"#63707d"));
+        painter.setBrush(QColor("#44516b")); painter.drawRoundedRect(QRectF(5,middle-1.5,span,3),1.5,1.5);
+        painter.setBrush(isEnabled()?Theme::overlayAccent:QColor("#748196"));
         painter.drawRoundedRect(option.upsideDown?QRectF(5+offset,middle-1.5,span-offset,3):QRectF(5,middle-1.5,offset,3),1.5,1.5);
-        if (hasFocus() && isEnabled()) painter.setBrush(QColor("#e8edf3"));
+        if ((underMouse() || hasFocus() || isSliderDown()) && isEnabled()) painter.setBrush(QColor("#edf2ff"));
         painter.drawEllipse(QPointF(5+offset,middle),4.5,4.5);
         if (hasFocus()) {
-            painter.setBrush(Qt::NoBrush); painter.setPen(QPen(QColor("#82d9c8"),1,Qt::DotLine));
+            painter.setBrush(Qt::NoBrush); painter.setPen(QPen(Theme::overlayAccent,1,Qt::DotLine));
             painter.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),3,3);
         }
     }
@@ -53,7 +54,7 @@ private:
         QStyleOptionSlider option; initStyleOption(&option);
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const QRectF area=QRectF(rect()).adjusted(5,4,-5,-4);
-        painter.setPen(Qt::NoPen); painter.setBrush(QColor("#11171d"));
+        painter.setPen(Qt::NoPen); painter.setBrush(QColor("#101722"));
         painter.drawRoundedRect(QRectF(rect()).adjusted(0,1,0,-1),4,4);
         const double fraction=maximum()>minimum()?double(sliderPosition()-minimum())/(maximum()-minimum()):0;
         const double playhead=area.left()+(option.upsideDown?1-fraction:fraction)*area.width();
@@ -83,7 +84,7 @@ private:
         painter.setPen(Qt::NoPen); painter.setBrush(QColor("#f3f8fc"));
         painter.drawRoundedRect(QRectF(playhead-3,2,6,3),1,1);
         if (hasFocus()) {
-            painter.setBrush(Qt::NoBrush); painter.setPen(QPen(QColor("#82d9c8"),1,Qt::DotLine));
+            painter.setBrush(Qt::NoBrush); painter.setPen(QPen(Theme::overlayAccent,1,Qt::DotLine));
             painter.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),4,4);
         }
     }

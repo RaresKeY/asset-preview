@@ -1,3 +1,4 @@
+#include "theme.h"
 #include "agy_conversation.h"
 #include <QDir>
 #include <QFile>
@@ -120,6 +121,9 @@ AgyConversation::AgyConversation(QString conversation,AgyChannels& channels,QWid
     status->setWordWrap(true);
     actions->addWidget(status,1);
     sendButton=new QPushButton("Send",this);
+    sendButton->setProperty("agentAction",true);
+    sendButton->setStyleSheet(Theme::actions());
+    sendButton->setCursor(Qt::PointingHandCursor);
     sendButton->setObjectName("agySend");
     sendButton->setEnabled(false);
     actions->addWidget(sendButton);

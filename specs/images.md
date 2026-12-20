@@ -46,7 +46,9 @@ Checking shortcut availability leaves both registrations untouched, including un
 Wheel zoom anchors at the pointer, drag pans, and double click/Fit restores the
 fit. Zoom and viewport-normalized pan persist per registration, separate from
 remembered defaults. Anti-aliasing and checker/dark/light backgrounds are
-display choices. The Anti-aliasing checkbox is checked for smooth filtering and
+display choices. The checker fills the image bounds, with a solid dark matte
+outside the image. Panning and zooming keep the checker anchored to the viewport.
+The Anti-aliasing checkbox is checked for smooth filtering and
 unchecked for nearest-neighbor sampling. Automatic anti-aliasing is the default
 when `nearest` is absent or `"auto"`: raster sources with both dimensions at most
 256 pixels use no AA; larger raster sources and SVGs use AA. Classification uses
