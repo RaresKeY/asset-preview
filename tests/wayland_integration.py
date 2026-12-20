@@ -138,6 +138,8 @@ class WaylandIntegration(unittest.TestCase):
         for name,path in sources.items():self.add(name,path)
         client.rpc({'method':'show'})
         key,press=self.compositor_keys()
+        # show() returns before the compositor has given the window keyboard focus.
+        eventually(lambda:(p:=client.rpc({'method':'list'})['presentation'])['active'] and p['exposed'])
         for name,path in sources.items():
             client.rpc({'method':'select','id':name})
             key('Alt_L',1);press('f');key('Alt_L',0)

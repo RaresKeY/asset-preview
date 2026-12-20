@@ -7,7 +7,7 @@
 #include <QStyle>
 
 namespace Chrome {
-enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Down, Folder, File, Grid, Single, Menu, Spark, Inbox, Large, Small, Navigate, Settings, Info, ZoomIn, ZoomOut, Desktop };
+enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Up, Down, Folder, File, Grid, Single, Menu, Spark, Inbox, Large, Small, Navigate, Settings, Info, ZoomIn, ZoomOut, Desktop };
 
 // Draw toolbar artwork at the target device scale, including disabled and
 // checked states, independently of which desktop icon set is installed.
@@ -56,6 +56,7 @@ public:
             p->drawRoundedRect(QRectF(1.5,3,17,14),2.5,2.5); p->drawLine(7,3,7,17); break;
         case Symbol::Back: p->drawPolyline(QPolygon{{12,4},{6,10},{12,16}}); break;
         case Symbol::Forward: p->drawPolyline(QPolygon{{8,4},{14,10},{8,16}}); break;
+        case Symbol::Up: p->drawPolyline(QPolygon{{4,13},{10,7},{16,13}}); break;
         case Symbol::Down: p->drawPolyline(QPolygon{{4,7},{10,13},{16,7}}); break;
         case Symbol::Folder:
             p->drawPolygon(QPolygon{{2,4},{8,4},{10,6},{18,6},{18,16},{2,16}});
@@ -161,7 +162,7 @@ public:
         setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
         setAttribute(Qt::WA_Hover);
     }
-    QSize sizeHint() const override { return {text().isEmpty()?36:fontMetrics().horizontalAdvance(text())+41,qMax(34,fontMetrics().height()+12)}; }
+    QSize sizeHint() const override { return {text().isEmpty()?32:fontMetrics().horizontalAdvance(text())+35,qMax(30,fontMetrics().height()+9)}; }
 protected:
     bool hitButton(const QPoint& pos) const override { return rect().contains(pos); }
     void paintEvent(QPaintEvent*) override {
@@ -173,16 +174,16 @@ protected:
         p.setPen(hasFocus()?QPen(accent,1.5):QPen(Qt::NoPen));
         QColor tint=accent; tint.setAlpha(hot?52:33);
         p.setBrush(isChecked()?tint:pal.color(hot?QPalette::Midlight:QPalette::Button));
-        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),9,9);
+        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),6,6);
         const auto visual=[&](QRect r){ return QStyle::visualRect(layoutDirection(),rect(),r); };
         const auto glyph=objectName()=="groupProjects"?Symbol::Stack:objectName()=="incomingOnly"?Symbol::Inbox:
                          objectName()=="unviewedOnly"?Symbol::Spark:Symbol::Desktop;
-        const auto area=visual({10,(height()-16)/2,16,16});
+        const auto area=visual({8,(height()-16)/2,16,16});
         if(glyph==Symbol::Desktop)
             check(p,area,isChecked(),hot,accent,pal.color(QPalette::HighlightedText),pal.color(QPalette::PlaceholderText),pal.color(QPalette::Base));
         else Chrome::icon(glyph).paint(&p,area,Qt::AlignCenter,QIcon::Normal,isChecked()?QIcon::On:QIcon::Off);
         p.setPen(isChecked()?accent:ink);
-        p.drawText(visual(rect().adjusted(31,0,-7,0)),Qt::AlignVCenter|Qt::AlignLeading,text());
+        p.drawText(visual(rect().adjusted(28,0,-6,0)),Qt::AlignVCenter|Qt::AlignLeading,text());
     }
 };
 }

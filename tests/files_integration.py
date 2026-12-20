@@ -381,6 +381,8 @@ class FilesIntegration(unittest.TestCase):
             area = self.row(identifier)["viewport"]
             return area["x"] + area["width"]//2 + dx, area["y"] + area["height"]//2 + dy
 
+        input.chord("Control_L", "f")
+        eventually(lambda: search()["focused"])
         for mode in ("rendered", "source"):
             self.rpc({"method": "settings", "id": "guide", "settings": {"file_mode": mode}})
             input.click(*point("guide"))

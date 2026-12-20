@@ -878,7 +878,7 @@ FileView::FileView(QWidget* parent):QWidget(parent) {
     auto* controls=new QWidget(this); auto* bar=new QHBoxLayout(controls);
     toolbar=bar;
     controls->setObjectName("fileToolbar");
-    bar->setContentsMargins(6,3,6,3); bar->setSpacing(6);
+    bar->setContentsMargins(6,2,6,2); bar->setSpacing(4);
     controls->setStyleSheet(Theme::fields());
     mode=new PreviewComboBox(controls); mode->setObjectName("fileMode"); mode->setAccessibleName("File view mode");
     mode->setMinimumContentsLength(12); mode->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -886,23 +886,34 @@ FileView::FileView(QWidget* parent):QWidget(parent) {
     wrap->setToolTip("Soft wrap long lines (Alt+Z)"); wrap->setAccessibleName("Soft wrap (Alt+Z)");
     context=new Chrome::Filter("Full context",controls); context->setObjectName("fileContext");
     bar->addWidget(mode); bar->addWidget(wrap); bar->addWidget(context);
-    auto button=[&](QString text,QString tip,auto callback) {
-        auto* b=new QToolButton(controls); b->setText(text); b->setToolTip(tip); b->setAccessibleName(tip); b->setMinimumSize(28,28);
-        connect(b,&QToolButton::clicked,this,callback); bar->addWidget(b); return b;
-    };
     summary=new QLabel(controls); summary->setObjectName("fileSummary"); summary->setTextFormat(Qt::RichText);
     summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     summary->setTextInteractionFlags(Qt::TextSelectableByMouse); bar->addWidget(summary,1);
     searchTools=new QWidget(controls); searchTools->setStyleSheet(Theme::fields()+Theme::actions()); searchToolbar=new QHBoxLayout(searchTools);
     searchTools->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);
-    searchToolbar->setContentsMargins(0,0,0,0); searchToolbar->setSpacing(6);
+    searchToolbar->setContentsMargins(0,0,0,0); searchToolbar->setSpacing(3);
     search=new QLineEdit(controls); search->setObjectName("fileSearch"); search->setPlaceholderText("Find in file…"); search->setAccessibleName("Find in file"); search->setMaximumWidth(220); search->setMinimumWidth(80);
     searchToolbar->addWidget(search);
-    searchStatus=new QLabel(controls); searchStatus->setTextFormat(Qt::PlainText); searchToolbar->addWidget(searchStatus);
-    auto* nextMatch=button("↓","Next match",[this] { find(); });
-    nextMatch->setIcon(Chrome::icon(Chrome::Symbol::Down));
-    nextMatch->setCursor(Qt::PointingHandCursor);
-    searchToolbar->addWidget(nextMatch); bar->addWidget(searchTools);
+    // Reuse the arrows' space for feedback so a miss never moves the field.
+    searchActions=new QStackedWidget(searchTools);
+    auto* arrows=new QWidget;
+    auto* pairLayout=new QHBoxLayout(arrows);
+    pairLayout->setContentsMargins(0,0,0,0); pairLayout->setSpacing(2);
+    for(bool backwards:{true,false}) {
+        auto* button=new QToolButton(arrows);
+        button->setObjectName(backwards?"previousMatch":"nextMatch");
+        button->setAccessibleName(backwards?"Previous match":"Next match");
+        button->setToolTip(button->accessibleName()+(backwards?" (Shift+F3)":" (F3)"));
+        button->setIcon(Chrome::icon(backwards?Chrome::Symbol::Up:Chrome::Symbol::Down));
+        button->setFixedSize(28,28); button->setCursor(Qt::PointingHandCursor);
+        connect(button,&QToolButton::clicked,this,[this,backwards] { find(backwards); });
+        pairLayout->addWidget(button);
+    }
+    searchActions->addWidget(arrows);
+    auto* missing=new QLabel("No match"); missing->setAlignment(Qt::AlignCenter);
+    searchActions->addWidget(missing);
+    searchActions->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+    searchToolbar->addWidget(searchActions); bar->addWidget(searchTools);
     layout->addWidget(controls);
     filePicker=new ChangePicker(this); filePicker->setItemDelegate(new ChangeDelegate(filePicker)); filePicker->setObjectName("changedFilePicker"); filePicker->setAccessibleName("Changed file");
     filePicker->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed); layout->addWidget(filePicker);
@@ -933,7 +944,11 @@ FileView::FileView(QWidget* parent):QWidget(parent) {
     connect(wrap,&QCheckBox::toggled,this,[this](bool value) { if(!refreshing) patch({{"file_wrap",value}}); });
     connect(context,&QCheckBox::toggled,this,[this](bool value) { if(!refreshing) patch({{"file_context",value}}); });
     connect(search,&QLineEdit::returnPressed,this,[this] { find(); });
-    connect(search,&QLineEdit::textChanged,this,[this] { searchStatus->clear(); });
+    connect(search,&QLineEdit::textChanged,this,[this] { clearMatch(); searchActions->setCurrentIndex(0); });
+    for (auto* pane:QList<QTextEdit*>{source,rendered,inlineDiff,left,right})
+        connect(pane,&QTextEdit::selectionChanged,this,[this,pane] {
+            if(matchPane==pane)matchPane=nullptr;
+        });
     connect(files,&QTreeWidget::currentItemChanged,this,[this](QTreeWidgetItem* item) { if(!refreshing && item) { selected=files->indexOfTopLevelItem(item); render(); } });
     connect(filePicker,&QComboBox::currentIndexChanged,this,[this](int index) {
         if(!refreshing && index>=0) { selected=index; QSignalBlocker guard(files); files->setCurrentItem(files->topLevelItem(index)); render(); }
@@ -941,7 +956,7 @@ FileView::FileView(QWidget* parent):QWidget(parent) {
     for(const auto key:{QKeySequence::Find,QKeySequence::FindNext,QKeySequence::FindPrevious}) {
         auto* shortcut=new QShortcut(key,this); shortcut->setContext(Qt::WidgetWithChildrenShortcut);
         connect(shortcut,&QShortcut::activated,this,[this,key] {
-            if(key==QKeySequence::Find) { search->setFocus(); search->selectAll(); }
+            if(key==QKeySequence::Find) focusFind();
             else find(key==QKeySequence::FindPrevious);
         });
     }
@@ -963,6 +978,7 @@ void FileView::patch(QJsonObject value) {
 bool FileView::reload(const QJsonObject& next,QString& error) {
     FilePreview::Document candidate;
     if(!FilePreview::load(next["path"].toString(),next["before"].toString(),candidate,error)) return false;
+    if(path!=next["path"].toString() || config.value("before")!=next.value("before")) clearMatch();
     doc=std::move(candidate); path=next["path"].toString(); config=next; ++loads;
     static_cast<MarkdownDocument*>(rendered->document())->invalidateImages();
     lineCount=doc.text.count('\n')+1;
@@ -1001,9 +1017,21 @@ void FileView::render() {
     filePicker->setVisible(doc.changes.size()>1 && width()<760 && comparing);
     filePicker->setCurrentIndex(selected);
     const int page=view=="rendered"?1:view=="inline"?2:view=="split"?3:0;
-    pages->setCurrentIndex(page);
     const ContentStamp stamp{loads,comparing?selected:-1,comparing && context->isChecked()};
     const bool rebuild=prepared[page]!=stamp;
+    int previousStart=-1,previousEnd=-1;
+    QString previousText;
+    if(rebuild || pages->currentIndex()!=page) {
+        searchActions->setCurrentIndex(0);
+        if(matchPane && matchPane==searchPane() && prepared[page].file==stamp.file) {
+            const auto cursor=matchPane->textCursor();
+            previousStart=cursor.selectionStart();
+            previousEnd=cursor.selectionEnd();
+            previousText=matchPane->document()->toRawText();
+        }
+        clearMatch();
+    }
+    pages->setCurrentIndex(page);
     // A presentation toggle must not reconstruct or highlight other documents.
     // Each page prepares lazily against the complete input/file/context stamp.
     const auto wrapping=wrap->isChecked()?QTextEdit::WidgetWidth:QTextEdit::NoWrap;
@@ -1094,6 +1122,20 @@ void FileView::render() {
         rendered->verticalScrollBar()->setValue(readingVertical);
         rendered->horizontalScrollBar()->setValue(readingHorizontal);
     }
+    if(previousStart>=0) {
+        // A reparse can move the hit while leaving its old offsets valid.
+        // Keep the same occurrence across edits on either side, then let
+        // Qt validate the range against the actual displayed document.
+        auto* pane=searchPane();
+        const auto updated=pane->document()->toRawText();
+        const QStringView old(previousText);
+        if(!updated.startsWith(old.left(previousEnd)) && updated.endsWith(old.sliced(previousStart)))
+            previousStart+=updated.size()-previousText.size();
+        const int y=pane->verticalScrollBar()->value(),x=pane->horizontalScrollBar()->value();
+        find(false,std::min(previousStart,int(updated.size())));
+        pane->verticalScrollBar()->setValue(y);
+        pane->horizontalScrollBar()->setValue(x);
+    }
     refreshing=false;
     if(page==3) scheduleAlignment();
 }
@@ -1111,20 +1153,44 @@ void FileView::updateSummary() {
         summary->setToolTip(QString("%1\nUTF-8 · %2 lines · read only").arg(path).arg(lineCount));
     }
 }
-void FileView::find(bool backwards) {
-    if(search->text().isEmpty()) return;
-    const auto flags=backwards?QTextDocument::FindBackward:QTextDocument::FindFlags{};
+void FileView::focusFind() {
+    search->setFocus(Qt::ShortcutFocusReason);
+    search->selectAll();
+}
+QTextEdit* FileView::searchPane() const {
     const auto view=mode->currentData().toString();
-    bool found=false;
-    if(view=="rendered") {
-        found=rendered->find(search->text(),flags);
-        if(!found) { rendered->moveCursor(backwards?QTextCursor::End:QTextCursor::Start); found=rendered->find(search->text(),flags); }
-    } else {
-        auto* editor=view=="inline"?inlineDiff:view=="split"?(searchBefore?left:right):source;
-        found=editor->find(search->text(),flags);
-        if(!found) { editor->moveCursor(backwards?QTextCursor::End:QTextCursor::Start); found=editor->find(search->text(),flags); }
+    if(view=="rendered")return rendered;
+    if(view=="inline")return inlineDiff;
+    if(view=="split")return searchBefore?left:right;
+    return source;
+}
+void FileView::clearMatch() {
+    if(!matchPane)return;
+    auto* pane=matchPane;
+    matchPane=nullptr;
+    auto cursor=pane->textCursor();
+    const int y=pane->verticalScrollBar()->value(),x=pane->horizontalScrollBar()->value();
+    cursor.setPosition(cursor.selectionStart());
+    pane->setTextCursor(cursor);
+    pane->verticalScrollBar()->setValue(y);
+    pane->horizontalScrollBar()->setValue(x);
+}
+void FileView::find(bool backwards,int start) {
+    if(search->text().isEmpty()) return;
+    auto* pane=searchPane();
+    if(matchPane!=pane)clearMatch();
+    const auto* document=pane->document();
+    const auto flags=backwards?QTextDocument::FindBackward:QTextDocument::FindFlags{};
+    if(start<0)start=backwards?pane->textCursor().selectionStart():pane->textCursor().selectionEnd();
+    auto match=document->find(search->text(),start,flags);
+    const int wrapAt=backwards?document->characterCount()-1:0;
+    if(match.isNull() && start!=wrapAt)match=document->find(search->text(),wrapAt,flags);
+    if(!match.isNull()) {
+        pane->setTextCursor(match);
+        matchPane=pane;
     }
-    searchStatus->setText(found?QString():"No match");
+    if(match.isNull() && searchActions->isAncestorOf(QApplication::focusWidget()))search->setFocus();
+    searchActions->setCurrentIndex(match.isNull()?1:0);
 }
 void FileView::addNavigationActions(QMenu* menu) {
     const auto view=mode->currentData().toString();

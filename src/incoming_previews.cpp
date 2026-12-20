@@ -187,11 +187,11 @@ public:
         setStyleSheet(Popup::listStyle()+R"(
             QLabel { background:transparent; color:palette(text); }
             QLabel#counter { background:palette(midlight); color:palette(link);
-                padding:2px 8px; border-radius:10px; }
+                padding:1px 7px; border-radius:8px; }
             QLabel#empty { color:palette(placeholder-text); }
             QFrame#divider { background:palette(mid); border:none; }
             QPushButton { background:transparent; color:palette(text); border:1px solid transparent;
-                padding:7px 12px; border-radius:9px; }
+                padding:5px 10px; border-radius:6px; }
             QPushButton:hover { background:palette(midlight); }
             QPushButton:pressed { background:palette(mid); }
             QPushButton#openAll:enabled {
@@ -201,11 +201,11 @@ public:
             QPushButton:focus, QPushButton#openAll:hover { border-color:palette(text); }
         )");
         auto* layout=new QVBoxLayout(this);
-        layout->setContentsMargins(16,20,16,19); layout->setSpacing(0);
+        layout->setContentsMargins(14,15,14,14); layout->setSpacing(0);
         auto* header=new QHBoxLayout;
-        header->setContentsMargins(10,1,10,11);
+        header->setContentsMargins(7,0,7,6);
         auto* title=new QLabel("Incoming previews");
-        title->setFont(Library::type(font(),17,QFont::DemiBold));
+        title->setFont(Library::type(font(),15,QFont::DemiBold));
         header->addWidget(title);
         counter=new QLabel;
         counter->setObjectName("counter");
@@ -243,7 +243,7 @@ public:
         } else {
             auto* line=new QFrame;
             line->setObjectName("divider"); line->setFixedHeight(1);
-            column->addSpacing(9); column->addWidget(line); column->addSpacing(11);
+            column->addSpacing(6); column->addWidget(line); column->addSpacing(7);
             auto* footer=new QHBoxLayout;
             footer->setContentsMargins(3,0,3,0);
             dismiss=new QPushButton("Dismiss all"); dismiss->setObjectName("dismissAll");
@@ -264,7 +264,7 @@ public:
         const int available=owner->height()-pos.y()-sizeHint().height()-6;
         const int row=Library::PreviewRow::Height;
         list->setFixedHeight(row*qMin(list->count(),qBound(1,available/row,6)));
-        setFixedSize(qMin(list->count()?404:318,owner->width()-12),sizeHint().height());
+        setFixedSize(qMin(list->count()?378:304,owner->width()-12),sizeHint().height());
         move(Popup::below(button,width()));
         show();
         if(list->count()) {
@@ -276,7 +276,7 @@ public:
     QListWidget* list;
     QPushButton *open=nullptr,*dismiss=nullptr;
 protected:
-    void paintEvent(QPaintEvent*) override { Popup::paint(this,17); }
+    void paintEvent(QPaintEvent*) override { Popup::paint(this,11); }
     bool eventFilter(QObject* target,QEvent* event) override {
         if(target==list && event->type()==QEvent::KeyPress) {
             auto* key=static_cast<QKeyEvent*>(event);
@@ -340,7 +340,7 @@ void PreviewWindow::setupIncomingButton() {
     incomingButton->setFocusPolicy(Qt::StrongFocus);
     incomingButton->setIconSize({19,19});
     // Reserve both digits even when empty so arrivals cannot shift adjacent targets.
-    incomingButton->setFixedWidth(qMax(60,incomingButton->fontMetrics().horizontalAdvance("88")+46));
+    incomingButton->setFixedWidth(qMax(50,incomingButton->fontMetrics().horizontalAdvance("88")+38));
     connect(incomingButton,&QToolButton::clicked,this,[this] {
         auto* panel=new IncomingPanel(this);
         panel->rows->thumbnail=[this](const QString& id){return overview->cachedThumbnail(id);};

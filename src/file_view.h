@@ -11,6 +11,7 @@ class QLabel;
 class QTreeWidget;
 class QStackedWidget;
 class QTextBrowser;
+class QTextEdit;
 class QSplitter;
 class QHBoxLayout;
 class CodePane;
@@ -26,13 +27,16 @@ public:
     QImage snapshot() override { return grab().toImage(); }
     void setCardWidgets(QWidget* actions,QWidget* status);
     void addNavigationActions(QMenu* menu);
+    void focusFind();
 protected:
     void resizeEvent(QResizeEvent*) override;
     void changeEvent(QEvent*) override;
 private:
     void render();
     void updateSummary();
-    void find(bool backwards=false);
+    QTextEdit* searchPane() const;
+    void clearMatch();
+    void find(bool backwards=false,int start=-1);
     void hunk(int direction);
     void patch(QJsonObject);
     void alignPair();
@@ -43,7 +47,9 @@ private:
     QComboBox *mode,*filePicker;
     QCheckBox *wrap,*context;
     QLineEdit* search;
-    QLabel *summary,*searchStatus;
+    QTextEdit* matchPane=nullptr;
+    QLabel* summary;
+    QStackedWidget* searchActions;
     QTreeWidget* files;
     QStackedWidget* pages;
     QTextBrowser* rendered;

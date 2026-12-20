@@ -21,7 +21,7 @@ inline QString listStyle() {
 
 // Keep the shadow inside the transparent native surface. Desktop compositors
 // needn't add decorations to a Qt::Popup or support background blur.
-inline void paint(QWidget* widget,int radius=14) {
+inline void paint(QWidget* widget,int radius=10) {
     QPainter p(widget);
     p.setCompositionMode(QPainter::CompositionMode_Source);
     p.fillRect(widget->rect(),Qt::transparent);
@@ -112,7 +112,7 @@ public:
             popup->setObjectName("pickerPopup");
             popup->setStyleSheet(listStyle()+R"(
                 #pickerPopup { background:transparent; border:none; }
-                QAbstractItemView { padding:13px 8px; }
+                QAbstractItemView { padding:11px 8px; }
             )");
             list->viewport()->setAutoFillBackground(false);
             list->verticalScrollBar()->setAttribute(Qt::WA_OpaquePaintEvent,false);

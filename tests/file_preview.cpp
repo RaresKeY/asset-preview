@@ -157,6 +157,40 @@ int main(int argc,char** argv) {
         FilePreview::Document document; QString error;
         check(FilePreview::load(path,{},document,error) && document.markdown,"Markdown detection");
         {
+            const auto file=temporary.filePath("search.md");
+            const QByteArray contents="# First needle\n\nA line with a **needle** here.\n";
+            write(file,contents);
+            const QJsonObject input{{"path",file}};
+            FileView reader;
+            reader.resize(940,430);
+            check(reader.reload(input,error),"open find fixture");
+            reader.show(); QTest::qWait(25);
+            auto* page=reader.findChild<QTextBrowser*>("fileMarkdown");
+            auto* field=reader.findChild<QLineEdit*>("fileSearch");
+            reader.focusFind(); field->setText("needle");
+            QTest::keyClick(field,Qt::Key_Return);
+            const auto first=page->textCursor().selectionStart();
+            reader.findChild<QToolButton*>("nextMatch")->click();
+            const auto second=page->textCursor().selectionStart();
+            check(first<second && page->textCursor().selectedText()=="needle","next arrow selects the second rendered hit");
+            write(file,"Preface with a 🦊 and some words.\n\n"+contents);
+            check(reader.reload(input,error) && page->textCursor().selectionStart()>second &&
+                  page->textCursor().selectedText()=="needle","find follows an edited Markdown document in UTF-16 coordinates");
+            reader.findChild<QToolButton*>("previousMatch")->click();
+            check(page->textCursor().block().text().contains("First"),"previous arrow selects the first hit");
+            field->setText("here");
+            check(!page->textCursor().hasSelection(),"query edits clear the old find result");
+            page->setTextCursor(page->document()->find("Preface"));
+            field->setText("needle");
+            check(page->textCursor().selectedText()=="Preface","query edits leave manual selections alone");
+            QTest::keyClick(field,Qt::Key_Return);
+            const auto bounds=field->geometry();
+            write(file,"# Another title\n\nAll matches removed.\n");
+            check(reader.reload(input,error),"reload while searching");
+            QTest::qWait(20);
+            check(!page->textCursor().hasSelection() && field->geometry()==bounds,"a vanished hit leaves no stale selection or field movement");
+        }
+        {
             const auto renderedThumb=FilePreview::thumbnail({{"path",path}},error);
             const auto sourceThumb=FilePreview::thumbnail({{"path",path},{"settings",QJsonObject{{"file_mode","source"}}}},error);
             check(renderedThumb.size()==QSize(160,100) && sourceThumb.size()==QSize(160,100),"bounded document thumbnails");

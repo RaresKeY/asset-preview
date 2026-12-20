@@ -484,9 +484,9 @@ class GalleryIntegration(unittest.TestCase):
         viewport = state["presentation"]["overview"]["viewport"]
         group = next(g for g in groups() if g["id"] == "art")
         button, close = group["gallery_button"], group["close_button"]
-        self.assertEqual(close["x"]+close["width"], viewport["x"]+viewport["width"]-18)
+        self.assertEqual(close["x"]+close["width"], viewport["x"]+viewport["width"]-13)
         self.assertEqual(button["x"]+button["width"]+4, close["x"])
-        self.assertEqual(button["y"], viewport["y"]+15)
+        self.assertEqual(button["y"], viewport["y"]+11)
         self.assertEqual(close["y"], button["y"])
         self.assertEqual(button["height"], 30)
         self.assertEqual(close["height"], 30)

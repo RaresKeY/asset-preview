@@ -187,19 +187,19 @@ QLabel* label(const QString& text,QWidget* parent,bool bold=false) {
 SelectionView::SelectionView(QWidget* parent):QWidget(parent) {
     setObjectName("selectionView");
     auto* outer=new QVBoxLayout(this); outer->setContentsMargins(0,0,0,0); outer->setSpacing(0);
-    auto* header=new QWidget(this); toolbar=new QHBoxLayout(header); toolbar->setContentsMargins(14,8,10,8); toolbar->setSpacing(8);
+    auto* header=new QWidget(this); toolbar=new QHBoxLayout(header); toolbar->setContentsMargins(10,4,6,4); toolbar->setSpacing(5);
     title=label("Selection",header,true); title->setObjectName("selectionTitle"); title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); toolbar->addWidget(title,1);
     mode=new PreviewComboBox(header); mode->addItems({"Batch","One at a time"}); mode->setAccessibleName("Selection presentation"); mode->setObjectName("selectionMode"); toolbar->addWidget(mode);
     outer->addWidget(header);
-    searchTools=new QWidget(this); searchbar=new QHBoxLayout(searchTools); searchbar->setContentsMargins(14,0,14,9); searchbar->setSpacing(8);
+    searchTools=new QWidget(this); searchbar=new QHBoxLayout(searchTools); searchbar->setContentsMargins(10,0,10,5); searchbar->setSpacing(4);
     filter=new PreviewComboBox(searchTools); filter->addItems({"All options","Undecided","Accepted","Denied"}); filter->setAccessibleName("Filter decisions"); filter->setObjectName("selectionFilter"); searchbar->addWidget(filter);
     search=new QLineEdit(searchTools); search->setPlaceholderText("Find an option"); search->setClearButtonEnabled(true); search->setAccessibleName("Find an option"); searchbar->addWidget(search,1);
     previous=new QToolButton(searchTools); previous->setIcon(Chrome::icon(Chrome::Symbol::Back)); previous->setAccessibleName("Previous option"); previous->setFixedSize(32,30); searchbar->addWidget(previous);
     position=label("0 / 0",searchTools); position->setAlignment(Qt::AlignCenter); position->setMinimumWidth(65); searchbar->addWidget(position);
     next=new QToolButton(searchTools); next->setIcon(Chrome::icon(Chrome::Symbol::Forward)); next->setAccessibleName("Next option"); next->setFixedSize(32,30); searchbar->addWidget(next);
     outer->addWidget(searchTools);
-    counts=label("0 accepted   ·   0 denied   ·   0 undecided",this); counts->setObjectName("selectionCounts"); counts->setContentsMargins(14,7,14,7); outer->addWidget(counts);
-    notice=label({},this); notice->setObjectName("selectionNotice"); notice->setContentsMargins(14,6,14,6); notice->hide(); outer->addWidget(notice);
+    counts=label("0 accepted   ·   0 denied   ·   0 undecided",this); counts->setObjectName("selectionCounts"); counts->setContentsMargins(10,4,10,4); outer->addWidget(counts);
+    notice=label({},this); notice->setObjectName("selectionNotice"); notice->setContentsMargins(10,4,10,4); notice->hide(); outer->addWidget(notice);
     scroll=new QScrollArea(this); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* content=new QWidget(scroll); content->setObjectName("selectionContent"); contents=new QVBoxLayout(content); contents->setContentsMargins(0,0,0,10); contents->setSpacing(0);
     scroll->setWidget(content); outer->addWidget(scroll,1);
@@ -235,7 +235,7 @@ void SelectionView::rebuild() {
     while (auto* child=contents->takeAt(0)) { delete child->widget(); delete child; }
     auto* parent=scroll->widget();
     if (!document.markdown.isEmpty()) {
-        auto* intro=new QWidget(parent); auto* box=new QVBoxLayout(intro); box->setContentsMargins(18,10,18,10);
+        auto* intro=new QWidget(parent); auto* box=new QVBoxLayout(intro); box->setContentsMargins(12,7,12,7);
         box->addWidget(new SelectionMarkdown(document.markdown,intro)); contents->addWidget(intro);
     }
     QString section;
@@ -246,7 +246,7 @@ void SelectionView::rebuild() {
         if (section!=item.section) {
             section=item.section;
             auto* head=new QWidget(parent); head->setObjectName("selectionSection"); head->setProperty("sectionId",item.section);
-            auto* box=new QVBoxLayout(head); box->setContentsMargins(18,16,18,10); box->setSpacing(4);
+            auto* box=new QVBoxLayout(head); box->setContentsMargins(12,10,12,6); box->setSpacing(4);
             auto* title=label(item.sectionTitle,head,true);
             auto* sectionBar=new QHBoxLayout;
             sectionBar->addWidget(title,1);
@@ -287,9 +287,9 @@ void SelectionView::rebuild() {
         Row row; row.strip=strip; row.widget=new QWidget(strip?strip->widget():parent);
         row.widget->setObjectName(strip?"selectionVariant":"selectionRow"); row.widget->setProperty("optionId",item.id);
         auto* line=new QBoxLayout(strip?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight,row.widget);
-        line->setContentsMargins(strip?10:18,strip?8:14,strip?10:14,strip?8:14); line->setSpacing(strip?8:0);
+        line->setContentsMargins(strip?8:12,strip?6:9,strip?8:10,strip?6:9); line->setSpacing(strip?6:0);
         auto* textArea=new QWidget(row.widget); textArea->setMinimumWidth(60); auto* textBox=new QVBoxLayout(textArea);
-        textBox->setContentsMargins(0,0,strip?0:18,0); textBox->setSpacing(7);
+        textBox->setContentsMargins(0,0,strip?0:12,0); textBox->setSpacing(7);
         auto* heading=label(item.title,textArea,true); heading->setTextInteractionFlags(Qt::TextSelectableByMouse); textBox->addWidget(heading);
         if (strip) heading->setMinimumHeight(40);
         if (!item.recommendation.isEmpty()) {
@@ -429,12 +429,12 @@ void SelectionView::resizePreviews() {
         const bool expanded=visibleCounts.value(row.strip)==1;
         int cardWidth=scroll->viewport()->width();
         if (row.strip) {
-            cardWidth=274;
             if (document.largeImages) {
-                const int stripWidth=std::max(1,scroll->viewport()->width()-36);
+                const auto margins=row.strip->parentWidget()->layout()->contentsMargins();
+                const int stripWidth=std::max(1,cardWidth-margins.left()-margins.right());
                 const int columns=std::clamp(stripWidth/400,1,std::min(3,std::max(1,visibleCounts.value(row.strip))));
                 cardWidth=std::min(620,stripWidth/columns);
-            }
+            } else cardWidth=274;
             row.widget->setMinimumWidth(expanded?0:cardWidth);
             row.widget->setMaximumWidth(expanded?QWIDGETSIZE_MAX:cardWidth);
             row.widget->setSizePolicy(expanded?QSizePolicy::Expanding:QSizePolicy::Fixed,QSizePolicy::Preferred);

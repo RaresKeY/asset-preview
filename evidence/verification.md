@@ -1,5 +1,31 @@
 # Verification
 
+## Desktop controls and search · December 21, 2026
+
+Linux Release, Qt 6.12.1, isolated Gamescope and nested Wayland on the RTX
+2080 Ti. With the same 1100 × 800 output and nine local images, the toolbar
+went from 57 to 43 px. Five incoming items occupied a 378 × 329 panel,
+down from 404 × 409. The 540 × 380 check kept whole rows, both actions
+and the panel inside the window. Dark and light captures covered menus,
+pickers, project panes, Jump to and attached file controls.
+
+Before the fix, inserting a paragraph above a Markdown hit selected an
+unrelated word after reload. Editing the query retained that highlight.
+The repeat check followed the second hit and cleared it on edit. Returning
+to Overview search after moving right now outlines the entry Enter opens.
+Regression checks include manual selections, UTF-16 offsets, removed matches,
+the two find buttons, initial keyboard focus and stable field geometry.
+
+Native suites passed for Overview (38), Projects (18), Gallery (11),
+notifications (11), files (10), selection (2) and themes (3). Two animation
+transport checks and two nested Wayland menu and comparison checks passed.
+The clipboard fixture now waits for compositor activation and exposure
+before sending its first shortcut. Compact layout, project grid, playback
+geometry, Overview dispatch, backend preflight and desktop startup passed.
+The native theme run covered the hardware case skipped by the offscreen run.
+Fusion and Breeze each passed Overview paint checks at 1×, 1.25×, 1.5× and
+2× with 872 retained frames and 24 Wayland compositor captures in total.
+
 ## Image navigation · December 20, 2026
 
 `tools/profile_stepping.py` sends a native arrow event and samples the center

@@ -121,6 +121,7 @@ protected:
     void dropEvent(QDropEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void hideEvent(QHideEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
     bool eventFilter(QObject*, QEvent*) override;
 private:
     friend class Service;

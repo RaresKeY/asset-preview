@@ -193,6 +193,8 @@ class AgentNotifications(unittest.TestCase):
         ids = self.rpc({"method": "open", "agent": True, "paths": paths})["ids"]
         initial = show()
         self.assertEqual(initial["count"], 64)
+        self.assertEqual(initial["list"]["height"] % 46, 0)
+        self.assertIn(initial["list"]["height"] // 46, range(1, 7))
         self.assertEqual(original_bell, view()["incoming_button"])
         for axis, extent in (("x", "width"), ("y", "height")):
             self.assertGreaterEqual(initial[axis], 0)

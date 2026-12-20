@@ -43,7 +43,7 @@ QIcon icon(QWidget* widget,QStyle::StandardPixmap glyph) {
 AnimationControls::AnimationControls(QWidget* parent) : QFrame(parent) {
     setObjectName("viewOverlay");
     setAccessibleName("3D animation playback controls");
-    row=new QGridLayout(this); row->setContentsMargins(5,3,5,3); row->setSpacing(3);
+    row=new QGridLayout(this); row->setContentsMargins(4,2,4,2); row->setSpacing(2);
     auto button=[this](QStyle::StandardPixmap glyph,const QString& name) {
         auto* result=new QToolButton(this); result->setFixedSize(28,28);
         result->setIcon(icon(this,glyph)); result->setAccessibleName(name); result->setToolTip(name);
@@ -205,7 +205,7 @@ void AnimationControls::place() {
 void AnimationControls::setCondensed(bool value) {
     if (condensed==value) return;
     condensed=value; timeline->setFixedHeight(value?10:std::max(34,fontMetrics().height()+16));
-    row->setContentsMargins(value?3:5,value?1:3,value?3:5,value?1:3); row->setSpacing(value?2:3);
+    row->setContentsMargins(value?3:4,value?1:2,value?3:4,value?1:2);
     place(); updateGeometry();
 }
 void AnimationControls::focusPlayback(bool backwards) {

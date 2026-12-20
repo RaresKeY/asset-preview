@@ -52,7 +52,7 @@ inline QString actions() {
     return QStringLiteral(R"(
         QToolButton, QPushButton {
             background:palette(button); color:palette(button-text); border:1px solid palette(mid);
-            border-radius:9px; padding:4px 6px;
+            border-radius:6px; padding:3px 6px;
         }
         QLineEdit QToolButton { padding:0; border:0; min-height:0; background:transparent; }
         QToolButton:checked, QPushButton:checked { background:palette(midlight); border-color:palette(link); }
@@ -68,7 +68,7 @@ inline QString fields() {
     return QStringLiteral(R"(
         QComboBox, QLineEdit {
             background:palette(button); color:palette(button-text); border:1px solid palette(mid);
-            border-radius:9px; padding:0 8px; min-height:28px;
+            border-radius:6px; padding:0 7px; min-height:26px;
         }
         QComboBox:hover, QLineEdit:hover { border-color:palette(placeholder-text); }
         QComboBox:focus, QLineEdit:focus { border-color:palette(highlight); }
@@ -83,12 +83,12 @@ inline QString fields() {
 
 inline QString menu() {
     return QStringLiteral(R"(
-        QMenu { background:transparent; color:palette(text); border:none; padding:13px; menu-scrollable:1; }
-        QMenu::item { padding:8px 24px 8px 16px; border-radius:8px; }
-        QMenu::icon { margin-left:8px; }
+        QMenu { background:transparent; color:palette(text); border:none; padding:11px; menu-scrollable:1; }
+        QMenu::item { padding:5px 24px 5px 10px; border-radius:5px; }
+        QMenu::icon { margin-left:6px; }
         QMenu::item:selected:enabled { color:palette(window-text); background:palette(midlight); }
         QMenu::item:disabled { color:palette(placeholder-text); }
-        QMenu::separator { margin:4px 8px; height:1px; background:palette(mid); }
+        QMenu::separator { margin:3px 6px; height:1px; background:palette(mid); }
     )");
 }
 
@@ -96,8 +96,8 @@ inline QString controls(bool dark) {
     return fields()+QStringLiteral(R"(
         QToolBar { background:palette(alternate-base); border:none; padding:0; }
         QToolButton {
-            min-height:32px; padding:0 6px; color:palette(button-text);
-            background:transparent; border:1px solid transparent; border-radius:9px;
+            min-height:26px; padding:0 5px; color:palette(button-text);
+            background:transparent; border:1px solid transparent; border-radius:6px;
         }
         QToolButton:hover, QToolButton:checked { background:palette(midlight); }
         QToolButton:pressed { background:palette(mid); }
@@ -105,30 +105,30 @@ inline QString controls(bool dark) {
         QToolButton:disabled { color:palette(button-text); background:transparent; }
         QToolButton::menu-indicator { image:none; }
         QToolButton#openFiles { background:palette(highlight); color:palette(highlighted-text);
-            font-weight:600; padding:0 11px; border-radius:10px; }
+            font-weight:600; padding:0 9px; border-radius:6px; }
         QToolButton#openFiles:hover { background:%1; }
         QToolButton#openFiles:pressed { background:%2; }
-        QToolButton#openFiles:focus { border:2px solid palette(window-text); padding:0 10px; min-height:30px; }
+        QToolButton#openFiles:focus { border:2px solid palette(window-text); padding:0 8px; min-height:24px; }
         QToolButton#closeAll, QToolButton#dismissIncoming { color:%3; }
         QToolButton#closeAll:hover, QToolButton#dismissIncoming:hover { background:%4; }
         QToolButton#incomingPreviews[pending="true"] { color:palette(link); background:%5; }
-        QFrame#modeSwitch { background:%6; border-radius:11px; }
+        QFrame#modeSwitch { background:%6; border-radius:7px; }
         QFrame#modeSwitch QToolButton:focus { border-color:palette(highlight); }
-        QFrame#modeSwitch QToolButton { min-height:28px; padding:0; border-radius:8px; }
+        QFrame#modeSwitch QToolButton { min-height:24px; padding:0; border-radius:5px; }
         QFrame#modeSwitch QToolButton:checked { background:palette(button); border-color:palette(mid); }
         QComboBox { background:transparent; border-color:transparent; border-radius:8px; }
         QComboBox:hover, QComboBox:on { background:palette(midlight); }
         QComboBox:focus { border-color:palette(highlight); }
-        QFrame#modeSwitch QComboBox { padding:0; min-height:28px; }
+        QFrame#modeSwitch QComboBox { padding:0; min-height:24px; }
         QComboBox#projectFilter, QComboBox#projectDensity {
-            min-height:31px; border-radius:9px; border-color:palette(mid); background:palette(alternate-base);
+            min-height:26px; border-radius:6px; border-color:palette(mid); background:palette(alternate-base);
         }
         QComboBox#projectFilter:hover, QComboBox#projectDensity:hover { background:palette(midlight); }
         QComboBox#projectFilter:focus, QComboBox#projectDensity:focus,
         QComboBox#projectFilter:on, QComboBox#projectDensity:on { border-color:palette(highlight); }
         QLineEdit#overviewSearch {
-            background:palette(base); border:1px solid palette(mid); border-radius:11px;
-            padding:0 9px; min-height:34px; color:palette(text);
+            background:palette(base); border:1px solid palette(mid); border-radius:7px;
+            padding:0 7px; min-height:28px; color:palette(text);
         }
         QLineEdit#overviewSearch:hover { border-color:palette(placeholder-text); }
         QLineEdit#overviewSearch:focus { border-color:palette(highlight); }

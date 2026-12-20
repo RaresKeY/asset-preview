@@ -113,6 +113,14 @@ changed-file picker.
 Soft wrapping is on by default, with Ctrl+F / F3 / Shift+F3 search. Alt+Z toggles
 Soft wrap in source and both diff modes. It never edits or executes
 the file. Search wraps within the selected file and displayed mode.
+Ctrl+F also reaches the selected active file when focus is still on window
+controls. Enter and the down arrow button select the next result. The up
+arrow button selects the previous one. A miss replaces the arrows in place.
+The native text cursor owns the visible match. Editing the query or switching
+panes clears only a search-owned selection. A successful reparse maps the
+active hit through unchanged leading or trailing document text, then checks
+the query against the new Qt document. The old offsets cannot select unrelated
+text. Reload preserves the reading scroll position.
 Mouse movement within or across previews preserves the Find text box's focus
 and keyboard input. Explicit clicks, scrolling and preview selection retain their
 ordinary targeting behavior. Transient `file_search` metrics expose its focus

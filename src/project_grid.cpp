@@ -22,9 +22,9 @@ QString headerStyle() {
     return Theme::fields()+QStringLiteral(R"(
         QFrame#projectHeader {
             background:%1; border:1px solid palette(mid); border-bottom:none;
-            border-top-left-radius:11px; border-top-right-radius:11px;
+            border-top-left-radius:8px; border-top-right-radius:8px;
         }
-        QComboBox { min-height:26px; border-radius:8px; }
+        QComboBox { min-height:23px; border-radius:5px; }
         QComboBox:hover { background:palette(midlight); }
     )").arg(Theme::effective()=="dark"?"palette(alternate-base)":"palette(window)");
 }
@@ -86,8 +86,8 @@ void ProjectGrid::setProjects(const QJsonArray& items,int requested) {
             Slot slot; slot.pane=new QFrame(content); slot.pane->setObjectName("projectPane");
             slot.body=new QVBoxLayout(slot.pane); slot.body->setContentsMargins(0,0,0,0); slot.body->setSpacing(0);
             auto* bar=new QFrame(slot.pane); bar->setObjectName("projectHeader");
-            auto* line=new QHBoxLayout(bar); line->setContentsMargins(9,6,6,6); line->setSpacing(6);
-            slot.mark=new QLabel(bar); slot.mark->setPixmap(projectIcon(id).pixmap(20,20)); slot.mark->setFixedSize(20,20);
+            auto* line=new QHBoxLayout(bar); line->setContentsMargins(7,3,4,3); line->setSpacing(4);
+            slot.mark=new QLabel(bar); slot.mark->setPixmap(projectIcon(id).pixmap(18,18)); slot.mark->setFixedSize(18,18);
             slot.label=new QLabel(bar); slot.label->setTextFormat(Qt::PlainText); slot.label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             bar->setStyleSheet(headerStyle());
             auto labelFont=slot.label->font(); labelFont.setWeight(QFont::DemiBold); slot.label->setFont(labelFont);

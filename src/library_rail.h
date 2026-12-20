@@ -40,17 +40,17 @@ inline void drawRow(QPainter& p,const QRect& rect,const QIcon& icon,const QStrin
     QColor tint=accent; tint.setAlpha(35);
     p.setPen(focus?QPen(accent,1.4):QPen(Qt::NoPen));
     p.setBrush(current?tint:hover?pal.color(QPalette::Midlight):QColor(Qt::transparent));
-    p.drawRoundedRect(QRectF(rect).adjusted(1,1,-1,-1),9,9);
-    icon.paint(&p,rect.left()+12+indent,rect.center().y()-9,19,19,Qt::AlignCenter,QIcon::Normal,current?QIcon::On:QIcon::Off);
+    p.drawRoundedRect(QRectF(rect).adjusted(1,1,-1,-1),6,6);
+    icon.paint(&p,rect.left()+9+indent,rect.center().y()-9,19,19,Qt::AlignCenter,QIcon::Normal,current?QIcon::On:QIcon::Off);
     const auto font=p.font();
     p.setPen(current?accent:pal.color(QPalette::PlaceholderText));
     p.setFont(type(font,12,QFont::Medium));
-    const auto counter=rect.adjusted(0,0,-12,0);
+    const auto counter=rect.adjusted(0,0,-9,0);
     p.drawText(counter,Qt::AlignVCenter|Qt::AlignRight,count);
-    const int margin=p.fontMetrics().horizontalAdvance(count)+21;
+    const int margin=p.fontMetrics().horizontalAdvance(count)+17;
     p.setFont(type(font,14,current?QFont::DemiBold:QFont::Medium));
     p.setPen(current?accent:pal.color(QPalette::Text));
-    const auto text=rect.adjusted(41+indent,0,-margin,0);
+    const auto text=rect.adjusted(35+indent,0,-margin,0);
     p.drawText(text,Qt::AlignVCenter|Qt::AlignLeft,p.fontMetrics().elidedText(title,Qt::ElideRight,text.width()));
     p.restore();
 }
@@ -108,7 +108,7 @@ class Shortcut final : public QToolButton {
 public:
     Shortcut(QString label,Chrome::Symbol symbol,QWidget* parent):QToolButton(parent) {
         setIcon(Chrome::icon(symbol)); setText(label); setAccessibleName(label);
-        setFixedHeight(39); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        setFixedHeight(32); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         setFocusPolicy(Qt::StrongFocus); setAttribute(Qt::WA_Hover); setCursor(Qt::PointingHandCursor);
         setCheckable(true);
     }
@@ -126,7 +126,7 @@ public:
 class ProjectRow final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex&) const override { return {120,36}; }
+    QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex&) const override { return {120,30}; }
     void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
         const auto state=option.state;
         drawRow(*p,option.rect,index.data(Qt::DecorationRole).value<QIcon>(),index.data().toString(),
@@ -145,18 +145,18 @@ public:
     explicit Rail(QWidget* parent):QFrame(parent) {
         setObjectName("libraryRail"); setFixedWidth(222);
         auto* box=new QVBoxLayout(this);
-        box->setContentsMargins(12,15,12,12); box->setSpacing(1);
+        box->setContentsMargins(8,8,8,8); box->setSpacing(1);
         auto caption=[&](QString name) {
             auto* title=new QLabel(name,this);
-            title->setFont(type(font(),12,QFont::DemiBold)); title->setContentsMargins(12,0,0,0);
-            title->setFixedHeight(31); box->addWidget(title);
+            title->setFont(type(font(),12,QFont::DemiBold)); title->setContentsMargins(9,0,0,0);
+            title->setFixedHeight(25); box->addWidget(title);
         };
         caption("Library");
         all=new Shortcut("All previews",Chrome::Symbol::Grid,this);
         unseen=new Shortcut("New",Chrome::Symbol::Spark,this);
         inbox=new Shortcut("Incoming",Chrome::Symbol::Inbox,this);
         for(auto* control:{all,unseen,inbox})box->addWidget(control);
-        box->addSpacing(16);
+        box->addSpacing(9);
         caption("Projects");
         projects=new QListWidget(this);
         projects->setAccessibleName("Library projects");
@@ -187,19 +187,19 @@ public:
         jump->setIcon(Chrome::icon(Chrome::Symbol::Search));
         jump->setText(" Jump to…    Ctrl+K"); jump->setToolTip("Jump to a project or preview (Ctrl+K)");
         jump->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); jump->setCursor(Qt::PointingHandCursor);
-        jump->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); jump->setFixedHeight(37);
+        jump->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); jump->setFixedHeight(31);
         folders=new QToolButton(this); folders->setIcon(Chrome::icon(Chrome::Symbol::Folder));
         folders->setText(" Browse files"); folders->setToolTip("Browse folders and files (Ctrl+B)");
         folders->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); folders->setCursor(Qt::PointingHandCursor);
-        folders->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); folders->setFixedHeight(37);
-        box->addSpacing(10); box->addWidget(jump); box->addWidget(folders);
+        folders->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); folders->setFixedHeight(31);
+        box->addSpacing(6); box->addWidget(jump); box->addWidget(folders);
     }
     void restyle() {
         setStyleSheet(Theme::scrollBar()+QStringLiteral(R"(
             QFrame#libraryRail { background:%1; border:0; border-right:1px solid %2; }
             QListWidget { background:transparent; border:none; outline:none; }
             QLabel { color:palette(placeholder-text); }
-            QToolButton { background:transparent; border:1px solid transparent; border-radius:8px; }
+            QToolButton { background:transparent; border:1px solid transparent; border-radius:6px; }
             QToolButton:hover { background:palette(midlight); }
             QToolButton:focus { border-color:palette(highlight); }
         )").arg(Theme::effective()=="dark"?"palette(alternate-base)":"palette(window)",Theme::effective()=="dark"?"#29292c":"#e7e7ea"));

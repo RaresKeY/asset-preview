@@ -21,10 +21,10 @@
 #include <tuple>
 
 namespace {
-constexpr int Gap=18,HeadingInset=3,HeadingIconSize=30,HeadingActionGap=4;
-constexpr int CaptionHeight=49,FilmCaptionHeight=32;
-QRect imageWell(const QRect& tile,bool compact,bool bundle) {
-    return tile.adjusted(3,bundle?12:3,-3,compact?-FilmCaptionHeight:-CaptionHeight);
+constexpr int Gap=13,HeadingInset=3,HeadingIconSize=30,HeadingActionGap=4;
+constexpr int CaptionHeight=44,FilmCaptionHeight=30;
+QRect imageWell(const QRect& tile,bool singleLine,bool bundle) {
+    return tile.adjusted(3,bundle?12:3,-3,singleLine?-FilmCaptionHeight:-CaptionHeight);
 }
 class HeadingAction final : public QToolButton {
     bool close;
@@ -133,12 +133,12 @@ QRect OverviewGrid::paintArea(int i) const {
     return tile(i).adjusted(-2,-2,2,2);
 }
 QRectF OverviewGrid::spinnerRect(int i) const {
-    const auto imageArea=imageWell(tile(i),compact,items.value(i).bundleSize);
+    const auto imageArea=imageWell(tile(i),compact || projectCards,items.value(i).bundleSize);
     return QRectF(imageArea.right()-20,imageArea.bottom()-20,14,14);
 }
 QRect OverviewGrid::checkbox(int i) const {
     const auto r=tile(i);
-    return {r.right()-28,r.bottom()-(compact?29:39),28,28};
+    return {r.right()-28,r.bottom()-(compact?28:36),28,28};
 }
 std::pair<int,int> OverviewGrid::visibleTileRange(const QRect& area,int margin) const {
     if(rows.isEmpty() || area.isEmpty())return {0,0};
@@ -352,7 +352,7 @@ void OverviewGrid::setCompact(bool value) {
     reflow(anchor); syncDemand();
 }
 void OverviewGrid::reflow(const ScrollAnchor& anchor) {
-    const int Gap=compact?10:thumbnailStep<2?12 : ::Gap;
+    const int Gap=compact?8:thumbnailStep<2?10 : ::Gap;
     // A library of standalone project covers can share a row without
     // detaching a heading from any of its siblings.
     if(reflowing)return;
@@ -389,12 +389,12 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
         if(projectCards && items.size()<cols && extent.width()<=items.size()*500)
             cols=int(items.size());
         const int available=std::max(cols,extent.width()-Gap*(cols+1));
-        const int TileHeight=(compact?FilmCaptionHeight:CaptionHeight)+
+        const int TileHeight=(compact || projectCards?FilmCaptionHeight:CaptionHeight)+
             std::clamp(qRound((available/cols-6)*(compact?.45:.56)),60,compact && incomingOnly?62:320)+(bundled?10:3);
         QList<QRect> nextTiles; QList<Row> nextRows; QList<Heading> nextHeadings;
         nextTiles.reserve(items.size());
         nextRows.reserve((items.size()+cols-1)/cols);
-        int y=compact?10:12,col=0; QString previous,previousRoot; bool first=true;
+        int y=8,col=0; QString previous,previousRoot; bool first=true;
         for(const auto& item:items) {
             const bool nestedBundle=bundled && !item.parent.isEmpty();
             const auto section=nestedBundle?item.parent:item.project;
@@ -673,7 +673,7 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
             const auto& item=items[i]; const bool active=item.id==current;
             const bool hot=hover==i;
             const bool marked=checked.contains(item.id);
-            const auto imageArea=imageWell(r,compact,item.bundleSize);
+            const auto imageArea=imageWell(r,compact || projectCards,item.bundleSize);
             const auto radius=compact?8:11;
             const QRectF frame=QRectF(imageArea).adjusted(-2,-2,2,2);
             if(item.bundleSize) {
@@ -720,7 +720,7 @@ void OverviewGrid::paintEvent(QPaintEvent* event) {
                 p.drawRoundedRect(frame,radius+2,radius+2);
             }
             if(projectCards) {
-                auto label=r.adjusted(4,r.height()-CaptionHeight,-23,0);
+                auto label=r.adjusted(4,r.height()-FilmCaptionHeight,-23,0);
                 if(!item.viewed) {
                     p.setPen(Qt::NoPen); p.setBrush(unseen);
                     p.drawEllipse(QPoint(label.left()+3,label.center().y()),3,3);
@@ -1065,6 +1065,7 @@ QJsonObject OverviewGrid::describe(QWidget* window) const {
         if(parent->internalWinId())++nativeAncestors;
     result["native_ancestors"]=nativeAncestors;
     result["items"]=items.size(); result["columns"]=columns(); result["tiles"]=visible;
+    result["highlighted"]=current;
     const auto origin=viewport()->mapTo(window,QPoint());
     result["viewport"]=QJsonObject{{"x",origin.x()},{"y",origin.y()},{"width",viewport()->width()},{"height",viewport()->height()}};
     if(emptyAction->isVisible()) {

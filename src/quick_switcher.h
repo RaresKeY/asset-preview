@@ -27,17 +27,17 @@ public:
         setStyleSheet(Popup::listStyle()+R"(
             QLineEdit { color:palette(text); background:transparent; border:none; padding:0 4px; }
             QLabel { color:palette(placeholder-text); }
-            QToolButton { color:palette(text); border-radius:8px; background:transparent; padding:5px 11px; }
+            QToolButton { color:palette(text); border-radius:6px; background:transparent; padding:4px 9px; }
             QToolButton:hover { background:palette(midlight); }
             QToolButton:checked { color:palette(highlighted-text); background:palette(highlight); }
         )");
-        auto* column=new QVBoxLayout(this); column->setContentsMargins(13,12,13,12); column->setSpacing(6);
+        auto* column=new QVBoxLayout(this); column->setContentsMargins(10,9,10,9); column->setSpacing(4);
         auto* search=new QHBoxLayout;
-        auto* glass=new QLabel(this); glass->setPixmap(Chrome::icon(Chrome::Symbol::Search).pixmap(22,22));
-        search->addSpacing(9); search->addWidget(glass);
+        auto* glass=new QLabel(this); glass->setPixmap(Chrome::icon(Chrome::Symbol::Search).pixmap(18,18));
+        search->addSpacing(7); search->addWidget(glass);
         query=new QLineEdit(this); query->setAccessibleName("Find projects and previews");
         query->setPlaceholderText("Find a project or preview"); clearAction(query);
-        query->setFont(type(font(),18,QFont::Medium)); query->setFixedHeight(39);
+        query->setFont(type(font(),16,QFont::Medium)); query->setFixedHeight(32);
         query->installEventFilter(this);
         search->addWidget(query,1);
         auto* escape=new QToolButton;
@@ -71,7 +71,7 @@ public:
         empty=new QLabel("No matches. Try a shorter name.");
         empty->setAlignment(Qt::AlignCenter); column->addWidget(empty,1);
         auto* hints=new QLabel("↑ ↓   Navigate        ↵   Open        Tab   Change filter");
-        hints->setContentsMargins(10,3,0,1); column->addWidget(hints);
+        hints->setContentsMargins(7,2,0,1); column->addWidget(hints);
         connect(query,&QLineEdit::textChanged,this,[this]{refine();});
         connect(group,&QButtonGroup::idClicked,this,[this]{refine();});
         connect(results,&QListWidget::itemClicked,this,[this](QListWidgetItem*){openCurrent();});
@@ -81,15 +81,20 @@ public:
         for(auto& entry:targets)
             entry.keywords=(entry.label+" "+entry.detail+" "+entry.keywords+" "+entry.id).toCaseFolded();
         const auto* owner=parentWidget();
-        resize(qMin(620,owner->width()-36),qMin(518,owner->height()-56));
+        refine();
+        // Reserve whole rows once on open. Filtering must not move the popup.
+        const int chrome=sizeHint().height()-(results->isHidden()?empty:static_cast<QWidget*>(results))->sizeHint().height();
+        const int room=owner->height()-56;
+        const int rows=qBound(1,(room-chrome)/PreviewRow::Height,qBound(1,results->count(),7));
+        resize(qMin(540,owner->width()-36),qMin(room,chrome+rows*PreviewRow::Height));
         move(owner->mapToGlobal(QPoint((owner->width()-width())/2,(owner->height()-height())/3)));
-        refine(); show(); query->setFocus(Qt::ShortcutFocusReason);
+        show(); query->setFocus(Qt::ShortcutFocusReason);
     }
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
         p.setBrush(palette().alternateBase()); p.setPen(palette().mid().color());
-        p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),18,18);
+        p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),11,11);
     }
     bool eventFilter(QObject* object,QEvent* event) override {
         if(object==query && event->type()==QEvent::KeyPress) {

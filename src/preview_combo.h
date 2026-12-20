@@ -50,19 +50,19 @@ class PreviewComboBox final : public Popup::ComboBox {
             const auto accent=row.palette.color(QPalette::Highlight);
             painter->save();
             painter->setRenderHint(QPainter::Antialiasing);
-            const auto area=row.rect.adjusted(5,1,-5,-1);
+            const auto area=row.rect.adjusted(3,1,-3,-1);
             if(enabled && (row.state & (QStyle::State_Selected|QStyle::State_MouseOver))) {
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(row.palette.color(QPalette::Midlight));
                 painter->drawRoundedRect(area,6,6);
             }
             const auto visual=[&](QRect rect) { return QStyle::visualRect(row.direction,area,rect); };
-            auto label=area.adjusted(10,0,-28,0);
+            auto label=area.adjusted(8,0,-25,0);
             const int y=area.center().y();
             if(owner->objectName()=="layoutPicker" || owner->objectName()=="projectDensity") {
                 painter->setPen(QPen(ink,1.15,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
                 layoutGlyph(*painter,visual({label.x(),y-8,16,16}),owner->objectName()=="projectDensity" && !index.row()?-1:index.row());
-                label.adjust(24,0,0,0);
+                label.adjust(22,0,0,0);
             } else if(!row.icon.isNull()) {
                 row.icon.paint(painter,visual({label.x(),y-8,16,16}));
                 label.adjust(22,0,0,0);
@@ -96,13 +96,14 @@ public:
         const auto* owner=window();
         const auto origin=mapTo(owner,QPoint());
         const int room=qMax(origin.y(),owner->height()-origin.y()-height());
-        setMaxVisibleItems(qBound(3,(room-26)/qMax(32,fontMetrics().height()+12),14));
+        setMaxVisibleItems(qBound(3,(room-22)/qMax(32,fontMetrics().height()+12),14));
         const bool named=objectName()=="projectFilter" || objectName()=="projectMember" || objectName()=="previewSelection";
         // Wayland can anchor a native combo to the field's leading edge
         // independently of the requested popup position.
         const int space=isRightToLeft()?origin.x()+width():owner->width()-origin.x();
-        const int preferred=objectName()=="projectDensity"?136:named?304:212;
-        view()->setMinimumWidth(qBound(136,space,preferred));
+        const int preferred=objectName()=="projectDensity"?136:named?280:184;
+        const int minimum=objectName()=="layoutPicker"?160:136;
+        view()->setMinimumWidth(qBound(minimum,space,preferred));
         Popup::ComboBox::showPopup();
     }
 protected:
@@ -113,7 +114,7 @@ protected:
         p.drawComplexControl(QStyle::CC_ComboBox,option);
         p.setRenderHint(QPainter::Antialiasing);
         const auto visual=[&](QRect r){ return QStyle::visualRect(layoutDirection(),rect(),r); };
-        auto label=rect().adjusted(10,0,-26,0);
+        auto label=rect().adjusted(8,0,-23,0);
         const auto glyph=visual({label.left(),height()/2-8,16,16});
         const auto ink=palette().color(QPalette::ButtonText);
         const bool arrowOnly=objectName()=="layoutPicker" && width()==42 && (currentIndex()<1 || currentIndex()>3);

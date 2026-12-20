@@ -269,16 +269,20 @@ QJsonObject inspectionConfig(const Entry& entry) {
 }
 
 class PreviewCheckBox final : public QCheckBox {
+    const bool overlay;
 public:
-    using QCheckBox::QCheckBox;
+    PreviewCheckBox(QWidget* parent,bool overlay):QCheckBox(parent),overlay(overlay) {}
 protected:
     bool hitButton(const QPoint& point) const override { return rect().contains(point); }
     void paintEvent(QPaintEvent*) override {
-        // Card overlays stay dark even when the application uses a light theme.
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const QRectF box((width()-16)/2.0,(height()-16)/2.0,16,16);
-        Chrome::check(painter,box,isChecked(),underMouse() || hasFocus(),Theme::overlayAccent,
-                      Theme::overlayInk,QColor("#c1c1c5"),QColor("#242428"));
+        const auto pal=palette();
+        Chrome::check(painter,box,isChecked(),underMouse() || hasFocus(),
+                      overlay?Theme::overlayAccent:pal.highlight().color(),
+                      overlay?Theme::overlayInk:pal.highlightedText().color(),
+                      overlay?QColor("#c1c1c5"):pal.placeholderText().color(),
+                      overlay?QColor("#242428"):pal.base().color());
     }
 };
 
@@ -299,19 +303,23 @@ public:
         name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         name->setFont(Library::type(name->font(),13,QFont::DemiBold)); row->addWidget(name,1);
         controls=new QFrame(this); controls->setObjectName("viewOverlay"); setNativeOverlay(controls,native);
-        controls->setStyleSheet(style);
-        auto* buttons=new QHBoxLayout(controls); buttons->setContentsMargins(3,1,3,1); buttons->setSpacing(1);
+        const bool overlay=!presentation.integratedHeader;
+        controls->setStyleSheet(overlay?style:Theme::actions()+R"(
+            QToolButton { padding:0; }
+            QToolButton#removePreview:hover { background:rgba(224,50,87,48); border-color:#dc4665; }
+        )");
+        auto* buttons=new QHBoxLayout(controls); buttons->setContentsMargins(overlay?3:0,1,overlay?3:0,1); buttons->setSpacing(overlay?1:2);
         fit=new QToolButton(controls); fit->setText("Fit"); fit->setToolTip("Fit camera / image (also double click)");
         reset=new QToolButton(controls); reset->setText("Reset"); reset->setToolTip("Reset camera angle, pan and zoom");
         fit->setAccessibleName("Fit preview"); fit->setIcon(Chrome::icon(Chrome::Symbol::Fit,true));
         reset->setIcon(Chrome::icon(Chrome::Symbol::Reset,true));
         reset->setAccessibleName("Reset camera"); reset->hide();
-        options=new QToolButton(controls); options->setIcon(Chrome::icon(Chrome::Symbol::More,true)); options->setToolTip("Preview options");
+        options=new QToolButton(controls); options->setIcon(Chrome::icon(Chrome::Symbol::More,overlay)); options->setToolTip("Preview options");
         options->setAccessibleName("Preview options");
-        remove=new QToolButton(controls); remove->setObjectName("removePreview"); remove->setIcon(Chrome::icon(Chrome::Symbol::Close,true)); remove->setToolTip("Remove this preview");
+        remove=new QToolButton(controls); remove->setObjectName("removePreview"); remove->setIcon(Chrome::icon(Chrome::Symbol::Close,overlay)); remove->setToolTip("Remove this preview");
         remove->setAccessibleName("Close preview");
         for (auto* button:{fit,reset,options,remove}) { button->setCursor(Qt::PointingHandCursor); button->setFixedSize(32,28); button->setFocusPolicy(Qt::StrongFocus); buttons->addWidget(button); }
-        selectBox=new PreviewCheckBox(controls); selectBox->setCursor(Qt::PointingHandCursor); selectBox->setFixedSize(28,28);
+        selectBox=new PreviewCheckBox(controls,overlay); selectBox->setCursor(Qt::PointingHandCursor); selectBox->setFixedSize(28,28);
         selectBox->setObjectName("selectPreview"); selectBox->setAccessibleName("Select preview: "+title);
         selectBox->setToolTip("Select for Close selected · Ctrl+click to toggle · Shift+click for a range");
         buttons->addWidget(selectBox);
@@ -334,7 +342,7 @@ public:
                 QToolButton { background:transparent; color:#f5f5f5; font-weight:600; }
                 QToolButton:hover { background:#37373b; }
                 QToolButton:pressed { background:#47474b; }
-                QFrame#imageMagnification { background:#29292d; border-radius:9px; }
+                QFrame#imageMagnification { background:#29292d; border-radius:6px; }
             )");
             auto* zoom=new QFrame(shelf);
             zoom->setObjectName("imageMagnification");
@@ -613,7 +621,7 @@ private:
         reset->setVisible(presentation.resetCamera && !dense);
         const int headerHeight=34;
         const bool dock=shelf && !inFullscreen && height()>=125;
-        const int barHeight=dock?height()>=235?46:38:0;
+        const int barHeight=dock?34:0;
         const bool centerZoom=dock && width()>=600;
         if(shelf) {
             shelf->setVisible(dock);
@@ -3596,7 +3604,7 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
             if(prefs.status()!=QSettings::NoError) { protect->setChecked(service->protectView); reportError("Could not save the agent view preference"); return; }
             service->protectView=enabled;
         });
-        settings->addSeparator(); settings->addSection("Defaults for New Previews");
+        settings->addSection("Defaults for New Previews");
         for (const auto& group:QStringList{"image","video","audio","3d"}) {
             auto* defaults=settings->addMenu(group=="3d"?"&3D / Materials":group=="image"?"&Images":group=="audio"?"&Audio / Music":"&Videos");
             populateSettings(defaults,group=="3d"?"material":group,service->preferences.value(group).toObject(),[this,group](QJsonObject patch) {
@@ -3637,14 +3645,14 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     addButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); addButton->setAutoRaise(true);
     closeAllButton=new QToolButton; closeAllButton->setText("Close All"); closeAllButton->setMinimumHeight(25); closeAllButton->setAutoRaise(true);
     closeAllButton->setObjectName("closeAll"); closeAllButton->setToolTip("Close all previews and stop their generators; keep files and remembered settings");
-    auto* controls=new QHBoxLayout; controls->setSpacing(6);
+    auto* controls=new QHBoxLayout; controls->setSpacing(4);
     brand=new QToolButton;
     brand->setObjectName("libraryHome"); brand->setText(" Asset Preview");
     brand->setAccessibleName("Asset Preview library");
     brand->setToolTip("Back to library (Esc)");
     brand->setCursor(Qt::PointingHandCursor);
-    brand->setIcon(windowIcon()); brand->setIconSize({32,32});
-    brand->setFont(Library::type(font(),17,QFont::Bold)); brand->setFocusPolicy(Qt::StrongFocus);
+    brand->setIcon(windowIcon()); brand->setIconSize({26,26});
+    brand->setFont(Library::type(font(),16,QFont::Bold)); brand->setFocusPolicy(Qt::StrongFocus);
     auto* separator=new QFrame; separator->setObjectName("hairline"); separator->setFixedSize(1,23);
     controls->addWidget(brand); controls->addWidget(separator);
     connect(brand,&QToolButton::clicked,this,[this] {
@@ -3654,11 +3662,11 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         if(!result["ok"].toBool())reportError(result["error"].toString());
     });
     explorerToggle=new QToolButton; explorerToggle->setObjectName("explorerToggle");
-    explorerToggle->setFixedSize(32,32); explorerToggle->setAutoRaise(true); explorerToggle->setCheckable(true);
+    explorerToggle->setFixedSize(30,30); explorerToggle->setAutoRaise(true); explorerToggle->setCheckable(true);
     explorerToggle->setIcon(Chrome::icon(Chrome::Symbol::Sidebar));
     explorerToggle->setAccessibleName("Toggle folder explorer");
     explorerToggle->setToolTip("Show / hide folder explorer (Ctrl+B)");
-    previous=new QToolButton; next=new QToolButton; previous->setObjectName("previousPreview"); next->setObjectName("nextPreview"); previous->setFixedSize(32,32); next->setFixedSize(32,32);
+    previous=new QToolButton; next=new QToolButton; previous->setObjectName("previousPreview"); next->setObjectName("nextPreview"); previous->setFixedSize(30,30); next->setFixedSize(30,30);
     previous->setIcon(Chrome::icon(Chrome::Symbol::Back));
     next->setIcon(Chrome::icon(Chrome::Symbol::Forward));
     previous->setAutoRaise(true); next->setAutoRaise(true);
@@ -3700,10 +3708,10 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     controls->addWidget(closeAllButton);
     modeSwitch=new QFrame;
     modeSwitch->setObjectName("modeSwitch");
-    auto* modes=new QHBoxLayout(modeSwitch); modes->setContentsMargins(3,3,3,3); modes->setSpacing(1);
+    auto* modes=new QHBoxLayout(modeSwitch); modes->setContentsMargins(2,2,2,2); modes->setSpacing(1);
     auto mode=[&](Chrome::Symbol symbol,const QString& label,int index) {
         auto* button=new QToolButton(modeSwitch);
-        button->setIcon(Chrome::icon(symbol)); button->setIconSize({18,18}); button->setFixedSize(36,30);
+        button->setIcon(Chrome::icon(symbol)); button->setIconSize({18,18}); button->setFixedSize(32,26);
         button->setCheckable(true); button->setProperty("index",index);
         button->setCursor(Qt::PointingHandCursor); button->setFocusPolicy(Qt::StrongFocus);
         button->setAccessibleName(label); button->setToolTip(label);
@@ -3717,7 +3725,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     modes->addWidget(density);
     controls->addWidget(modeSwitch);
     auto* rule=new QFrame; rule->setObjectName("hairline"); rule->setFixedSize(1,22);
-    controls->addSpacing(4); controls->addWidget(rule); controls->addSpacing(4);
+    controls->addSpacing(3); controls->addWidget(rule); controls->addSpacing(3);
     auto* codexButton=new QToolButton; codexButton->setText("Agent"); codexButton->setObjectName("codexToggle"); codexButton->setAutoRaise(true);
     codexButton->setCheckable(true);
     codexButton->setToolTip("Open / collapse the originating agent conversation (Ctrl+Shift+K)");
@@ -3732,10 +3740,10 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         button->setAccessibleName(button->accessibleName().isEmpty()?button->text():button->accessibleName());
         button->setCursor(Qt::PointingHandCursor);
         button->setFocusPolicy(Qt::StrongFocus);
-        button->setMinimumHeight(32);
+        button->setMinimumHeight(30);
         button->setIconSize({18,18});
     }
-    selection->setMinimumHeight(34); inspectionMode->setMinimumHeight(34);
+    selection->setMinimumHeight(30); inspectionMode->setMinimumHeight(30);
     selection->setFont(Library::type(font(),14,QFont::DemiBold));
     selection->setMinimumWidth(48);
     setupIncomingButton();
@@ -3747,13 +3755,13 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     menuButton->setIcon(Chrome::icon(Chrome::Symbol::Menu)); menuButton->setIconSize({20,20});
     controls->addWidget(menuButton);
     auto* toolbar=new QToolBar("Preview Toolbar",this); toolbar->setObjectName("previewToolbar"); toolbar->setMovable(false);
-    auto* toolbarControls=new QWidget; toolbarControls->setLayout(controls); controls->setContentsMargins(12,10,12,10);
+    auto* toolbarControls=new QWidget; toolbarControls->setLayout(controls); controls->setContentsMargins(10,6,10,6);
     toolbarControls->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); toolbar->addWidget(toolbarControls); addToolBar(toolbar);
     canvas=new QWidget; canvas->setFocusPolicy(Qt::StrongFocus);
     grid=new QGridLayout(canvas); grid->setContentsMargins(0,0,0,0); grid->setSpacing(6);
     projectTools=new QWidget(central); auto* projectBar=new QHBoxLayout(projectTools);
-    projectBar->setContentsMargins(21,14,19,4); projectBar->setSpacing(8);
-    libraryTitle=new QLabel; libraryTitle->setFont(Library::type(font(),25,QFont::Bold));
+    projectBar->setContentsMargins(16,7,14,2); projectBar->setSpacing(6);
+    libraryTitle=new QLabel; libraryTitle->setFont(Library::type(font(),21,QFont::Bold));
     libraryTitle->setTextFormat(Qt::PlainText); libraryTitle->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
     libraryTitle->setMinimumWidth(0);
     libraryCount=new QLabel; libraryCount->setObjectName("previewCount");
@@ -3773,7 +3781,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     projectDensity=new PreviewComboBox(projectTools); projectDensity->setObjectName("projectDensity"); projectDensity->setAccessibleName("Project grid size");
     projectDensity->addItems({"Auto","2 × 2","3 × 3","4 × 4"});
     projectDensity->setToolTip("Project grid size");
-    projectDensity->setFixedWidth(qMax(120,projectDensity->fontMetrics().horizontalAdvance("4 × 4")+66));
+    projectDensity->setFixedWidth(qMax(106,projectDensity->fontMetrics().horizontalAdvance("4 × 4")+58));
     projectBar->addWidget(libraryTitle);
     projectBar->addWidget(libraryCount);
     projectBar->addStretch(0);
@@ -4265,8 +4273,8 @@ void PreviewWindow::layoutChrome() {
     dismissIncoming->setVisible(!projects && service->overviewIncomingOnly && !service->incoming.isEmpty());
     if(projects) {
         projectTools->setBackgroundRole(QPalette::Base);
-        bar->setContentsMargins(16,10,16,10);
-        bar->setSpacing(9);
+        bar->setContentsMargins(12,6,12,6);
+        bar->setSpacing(6);
         libraryTitle->setText("Projects"); libraryTitle->setToolTip({});
         libraryTitle->setVisible(heading);
         libraryCount->setNum(projectGrid->count()); libraryCount->setToolTip("Visible projects");
@@ -4281,7 +4289,7 @@ void PreviewWindow::layoutChrome() {
     if(gallery) {
         libraryTitle->hide(); libraryCount->hide(); sizeControls->hide();
         projectTools->setBackgroundRole(QPalette::AlternateBase);
-        projectTools->layout()->setContentsMargins(7,6,7,5);
+        projectTools->layout()->setContentsMargins(6,4,6,4);
         projectTools->layout()->setSpacing(2);
         projectFilter->setMinimumWidth(65); projectFilter->setMaximumWidth(260); projectFilter->show();
         groupProjects->setVisible(!service->overviewIncomingOnly); groupProjects->setText({});
@@ -4291,9 +4299,9 @@ void PreviewWindow::layoutChrome() {
         return;
     }
     projectTools->setBackgroundRole(QPalette::Base);
-    projectFilter->setMinimumWidth(85); projectTools->layout()->setSpacing(8);
+    projectFilter->setMinimumWidth(85); projectTools->layout()->setSpacing(6);
     dismissIncoming->setIcon({}); dismissIncoming->setText(available<640?"Dismiss":"Dismiss all");
-    projectTools->layout()->setContentsMargins(showRail?22:12,home && showRail?16:7,showRail?20:12,home && showRail?4:7);
+    projectTools->layout()->setContentsMargins(showRail?16:10,showRail?7:5,showRail?14:10,showRail?2:5);
     groupProjects->setVisible(home || gallery);
     groupProjects->setText(available<645?QString():QString("Group"));
     projectFilter->setVisible(!showRail);
@@ -4337,7 +4345,7 @@ void PreviewWindow::styleChrome() {
     gallerySplitter->setStyleSheet("QSplitter::handle { background:palette(mid); }");
     menuBar()->setStyleSheet(R"(
         QMenuBar { background:palette(alternate-base); padding:1px 4px; }
-        QMenuBar::item { background:transparent; border-radius:5px; padding:4px 8px; }
+        QMenuBar::item { background:transparent; border-radius:5px; padding:3px 7px; }
         QMenuBar::item:selected { background:palette(midlight); }
         QMenuBar::item:pressed { background:palette(mid); }
     )");
@@ -4345,8 +4353,8 @@ void PreviewWindow::styleChrome() {
 
     explorer->viewport()->setCursor(Qt::PointingHandCursor);
     explorer->setStyleSheet(Theme::scrollBar()+R"(
-        QTreeWidget {background:palette(alternate-base);border:none;padding:8px;}
-        QTreeWidget::item {padding:5px 2px;border-radius:5px;}
+        QTreeWidget {background:palette(alternate-base);border:none;padding:5px;}
+        QTreeWidget::item {padding:4px 2px;border-radius:5px;}
         QTreeWidget::item:hover:!selected {background:palette(midlight);}
         QTreeWidget::item:selected {background:palette(highlight);color:palette(highlighted-text);}
     )");
@@ -5367,8 +5375,26 @@ void PreviewWindow::hoverCard(const QString& id,const QPoint& position,bool expl
     // consume another preview's M shortcut.
     if (service->selected==id) entry->surface->setFocus(Qt::MouseFocusReason);
 }
+void PreviewWindow::keyPressEvent(QKeyEvent* event) {
+    // The first file can open with focus still on window chrome. Give a
+    // focused child (including a different file in a grid) first refusal.
+    if (event->matches(QKeySequence::Find) && !terminalFocus()) {
+        const auto entry=service->entries.value(service->selected);
+        if (entry && entry->active) {
+            if (auto* file=dynamic_cast<FileView*>(entry->view)) {
+                file->focusFind();
+                event->accept();
+                return;
+            }
+        }
+    }
+    QMainWindow::keyPressEvent(event);
+}
 bool PreviewWindow::eventFilter(QObject* object,QEvent* event) {
     if(object==workspace && event->type()==QEvent::Resize && menuButton)layoutChrome();
+    // Enter in the field opens the first result, even after browsing other tiles.
+    if (object==overviewSearch && event->type()==QEvent::FocusIn && overview->searching())
+        overview->select(overview->firstId(),true);
     if (object==overviewSearch && event->type()==QEvent::KeyPress) {
         auto* key=static_cast<QKeyEvent*>(event);
         if (key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier && overview->searching() && overview->itemCount()) {

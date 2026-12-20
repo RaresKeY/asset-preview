@@ -40,6 +40,7 @@ Frame numbers are zero-based on the selected sampling rate, not authored source
 keyframes. A partial terminal frame is numbered with the rounded-up frame count. When the final glTF float32 timestamp represents a whole sample interval, the ruler, readout and adjacent steps share that endpoint index and seek its exact stored time.
 The footer shows current/end frame; its tooltip retains elapsed/duration seconds.
 The ruler sits above transport controls and spans the full preview width.
+The transport keeps 28 px buttons with 2 px gaps in both layouts.
 Wayland reserves a strip below the native viewport for the transport.
 Text fields match the dark preview overlay under either desktop theme.
 A single transport row below the slim ruler offers Previous/Next frame, Stepped

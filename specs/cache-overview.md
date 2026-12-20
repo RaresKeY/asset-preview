@@ -214,9 +214,9 @@ Gallery and close buttons from a reusable pool. The Overview size control offers
 minimum widths from 120 to 480 logical pixels. Its initial step is 190 px.
 Clicks on the track, dragging, the two end buttons and keyboard navigation
 adjust the step. The preference lives in `window.ini`. The two smallest sizes
-use 12 px gutters and the others use 18 px. At the smallest step 21 individual
+use 10 px gutters and the others use 13 px. At the smallest step 21 individual
 previews fit in two rows at 1916 px and reflow into four columns at 565 px.
-Gallery independently uses a 170 px minimum width and 10 px gutters.
+Gallery independently uses a 170 px minimum width and 8 px gutters.
 
 Thumbnail wells clip the corners, preserve the whole frame of individual
 files and draw selection outside the image. Captions sit on the canvas.
@@ -235,8 +235,10 @@ preview ID, path, type, or project/group names and IDs. Matching ignores case
 and word order. Each group ranks exact labels and IDs first, followed by label
 prefixes, ID prefixes, other label/ID matches and metadata matches. Ties keep
 their original order. Flat Overview ranks across the whole result set.
-Ctrl+F focuses the field and selects its text. Enter in a nonblank field opens
-the first result. Tab moves into the results for arrow navigation and Enter.
+Ctrl+F focuses the field and selects its text. Returning to a nonblank field
+outlines the first result, which Enter will open, without changing the
+saved selection. Tab moves into the results for arrow navigation and Enter.
+`presentation.overview.highlighted` identifies the outlined tile.
 Opening a search result keeps the query while the preview is open. Esc returns
 to the same project filter, grouping and scroll position, and restores focus to
 the search field or results, depending on how the preview opened. Results
@@ -267,7 +269,7 @@ read “No incoming previews.” Escape from Incoming Gallery returns to all-pro
 grouped Overview with **Incoming only** cleared; Escape inside filtered Overview
 behaves identically to **New only**.
 
-The 28 px checkbox targets in the 42 px caption area and Ctrl/Shift selection share the live cards' session-only
+The 28 px checkbox targets in the 44 px caption area and Ctrl/Shift selection share the live cards' session-only
 close selection described in [Preview lifecycle](preview.md). Modifier clicks
 and checkbox clicks keep the overview open without activating any ordinary view.
 Ctrl+Space toggles the keyboard target. Shift ranges follow the displayed result
@@ -522,7 +524,7 @@ demand; the selected preview keeps normal full-payload ownership. Cache budgets,
 hide cancellation and event-driven idle behavior are unchanged.
 Grouped Overview headers host native Qt buttons to open the filtered Gallery
 and close the group. Buttons share the raster viewport, follow committed header
-geometry on scroll/reflow, and reserve label width. Both actions have a 26 px height and
+geometry on scroll/reflow, and reserve label width. Both actions have a 30 px height and
 3 px top inset. The closing X mirrors the heading's outer margin.
 Compact Gallery and flat Overview hide these actions.
 `presentation.overview.groups[].gallery_button` and `close_button` expose visible

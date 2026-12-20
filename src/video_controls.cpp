@@ -55,12 +55,12 @@ VideoControls::VideoControls(QWidget* parent, bool isAudio) : QFrame(parent), au
         QToolButton#mediaPlay:enabled { background:#b94a19; }
         QToolButton#mediaPlay:hover { background:#cf551e; }
         QToolButton#mediaPlay:pressed { background:#923616; }
-    )")+(audio?"QLabel { padding-left:6px; font-weight:500; }":"QToolButton { border-radius:20px; }"));
+    )")+(audio?"QLabel { padding-left:6px; font-weight:500; }":"QToolButton { border-radius:17px; }"));
     setAccessibleName(audio?"Audio playback controls":"Video playback controls");
     controls=new QGridLayout(this);
-    controls->setContentsMargins(audio?6:0,audio?2:0,audio?6:0,audio?2:0); controls->setSpacing(audio?3:4);
+    controls->setContentsMargins(audio?6:0,audio?2:0,audio?6:0,audio?2:0); controls->setSpacing(3);
     auto button=[this](const QString& theme,QStyle::StandardPixmap fallback,const QString& name) {
-        auto* result=new QToolButton(this); result->setFixedSize(audio?QSize(32,28):QSize(40,40)); result->setIconSize({16,16});
+        auto* result=new QToolButton(this); result->setFixedSize(audio?QSize(32,28):QSize(34,34)); result->setIconSize({16,16});
         result->setIcon(mediaIcon(this,theme,fallback)); result->setCursor(Qt::PointingHandCursor);
         result->setAccessibleName(name); result->setToolTip(name); result->setFocusPolicy(Qt::StrongFocus);
         return result;
@@ -91,7 +91,7 @@ VideoControls::VideoControls(QWidget* parent, bool isAudio) : QFrame(parent), au
         "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#f7f6f5;border-color:#f7f6f5;}")));
     clock=new QLabel(this); clock->setTextFormat(Qt::PlainText); clock->setMinimumWidth(0);
     clock->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    if (!audio) { clock->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred); clock->setContentsMargins(12,0,12,0); clock->setFixedHeight(40); }
+    if (!audio) { clock->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred); clock->setContentsMargins(9,0,9,0); clock->setFixedHeight(34); }
     clock->setAccessibleName("Playback time");
     connect(play,&QToolButton::clicked,this,[this] {
         if (settingsRequested) settingsRequested({{"paused",!settings["paused"].toBool(audio)}});
@@ -164,12 +164,12 @@ void VideoControls::setCondensed(bool value) {
     if (condensed==value) return;
     condensed=value;
     if (!audio) {
-        const int extent=condensed?28:40;
+        const int extent=condensed?28:34;
         for (auto* widget:{play,restart,mute,loop,fullscreen}) {
             widget->setFixedSize(extent,extent);
             widget->setStyleSheet(QString("QToolButton {border-radius:%1px;}").arg(extent/2));
         }
-        timeline->setFixedHeight(condensed?10:14); controls->setSpacing(condensed?2:4);
+        timeline->setFixedHeight(condensed?10:14); controls->setSpacing(condensed?2:3);
         place(); updateGeometry(); return;
     }
     for (auto* widget:{static_cast<QWidget*>(timeline),static_cast<QWidget*>(play),static_cast<QWidget*>(restart),
@@ -215,7 +215,7 @@ void VideoControls::focusPlayback(bool backwards) {
 void VideoControls::place() {
     if (!audio) {
         clock->ensurePolished();
-        clock->setFixedHeight(std::max(40,clock->fontMetrics().height()));
+        clock->setFixedHeight(std::max(34,clock->fontMetrics().height()));
         const int rowHeight=condensed?28:clock->height();
         if (controls->rowMinimumHeight(1)!=rowHeight) controls->setRowMinimumHeight(1,rowHeight);
         restart->setVisible(!condensed && width()>=420);

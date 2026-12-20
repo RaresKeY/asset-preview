@@ -164,8 +164,9 @@ their own Escape handling.
 per group, including empty waiting panes and one ungrouped fallback pane. Each
 pane contains the ordinary image/model/material/graph/audio/video card and its
 controls. The Projects heading shows the filtered pane count when space permits.
-The project filter and grid size picker share one row. The header inside each
-pane uses a stable 45/55 split between the title and current preview, with
+The project filter and grid size picker share one row with a 6 px gap and
+12 px outer side margins. Each member picker has 3 px of vertical clearance.
+The header inside each pane uses a stable 45/55 split between the title and current preview, with
 a 310 px cap on the picker. Switching members or changing a label leaves
 the control in place. Filter width follows the workspace width. Project header
 dropdowns persist a chosen member without changing the global selection/layout.
@@ -309,12 +310,13 @@ incoming-filter change chooses its first member if the prior selection is outsid
 the filtered set, atomically with the layout save. Failed saves preserve selection,
 filters and the active preview.
 
-The splitter is resizable; the initial sidebar is 380 px, narrowing to roughly a
-third of the window below 760 px. Compact tiles use a 110 px minimum width and
-116 px height. Existing grid multiselection and thumbnail tooltips remain
+The resizable sidebar initially requests a fifth of the window width, bounded
+to 192–270 px. Below 760 px an oversized sidebar narrows toward one third of
+the window width. Compact tiles use a 170 px target width, 8 px gutters and
+a 30 px single-line caption. Existing grid multiselection and thumbnail tooltips remain
 available. Small raster thumbnails retain their source pixels and enlarge with
 nearest-neighbor sampling in the sidebar; larger images still shrink smoothly.
-Aspect-ratio fit and tile geometry remain unchanged. The ordinary preview retains its image zoom, pan, filtering and
+The ordinary preview retains its image zoom, pan, filtering and
 background controls. Gallery can also select the existing other preview kinds.
 Only the selected filtered member is active; hide/minimize suspends it normally.
 Inspection/comparison temporarily use their ordinary workspaces. Escape returns

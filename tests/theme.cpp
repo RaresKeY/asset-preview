@@ -49,6 +49,19 @@ int main(int argc,char** argv) {
         if(toggle.height()<30 || toggle.width()<toggle.fontMetrics().horizontalAdvance(toggle.text())+35) return 11;
         toggle.click();
         if(!toggle.isChecked()) return 12;
+        QMenu menu;
+        Popup::prepareMenu(&menu);
+        auto* action=menu.addAction(icon,"Open Assets…");
+        action->setShortcut(QKeySequence::Open);
+        auto* divider=menu.addSeparator();
+        menu.addAction("Close");
+        menu.ensurePolished();
+        menu.resize(menu.sizeHint());
+        const auto row=menu.actionGeometry(action);
+        const auto gap=menu.actionGeometry(divider);
+        const int content=qMax(menu.fontMetrics().height(),menu.style()->pixelMetric(QStyle::PM_SmallIconSize));
+        if(row.top()<=Popup::Inset || row.height()<content+6 || row.height()>content+12 ||
+           gap.top()<=row.bottom() || gap.height()>9) return 14;
         PreviewComboBox picker;
         picker.setObjectName("layoutPicker");
         picker.setStyleSheet(Theme::controls(mode=="dark"));

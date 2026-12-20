@@ -22,17 +22,24 @@ to a view with that picker synchronizes its entries and selection.
 The action area includes notifications, Reference, Agent, selection actions
 and Open. The application menu and F10 expose the native menus. Ctrl+M pins
 the menu bar and saves that preference in `window.ini`.
+Desktop toolbars use 6 px vertical insets, 4 px gaps and a single line of
+controls around 30 px high. The image footer occupies 34 px at both small
+and large card heights. Library shortcuts are 32 px tall and project rows
+are 30 px tall. Touch layouts keep their own controls.
 The transient status bar floats above the bottom controls. Errors and copy or save
 feedback never consume layout space, change the fit transform or move the
 toolbar. Long messages elide within the surface. The comparison picker keeps
-two columns whenever both small tiles fit with their gutters. Preview controls
-retain a dark backing over content.
+two columns whenever both small tiles fit with their gutters. Controls over imagery retain a dark backing. Attached file and selection
+controls follow the application palette.
 
 Application, context and nested menus and combo lists share a translucent
 rounded surface with an inset shadow. Qt still handles menu actions,
 mnemonics, focus and scrolling. Picker widths and visible row counts adapt
 to the window. Under an explicit Wayland Qt scale override, the combo anchor
 uses the same scale as the popup surface. The pinned menu bar retains its text labels.
+Menu actions add 5 px above and below the content. Keyboard shortcuts and
+icons use Qt's native columns. Desktop pickers retain at least 32 px per row
+and the layout list has a 160 px minimum width.
 
 The Library sidebar appears in Overview when the workspace is at least 840 × 350,
 outside fullscreen and with the file explorer closed. All previews resets the
@@ -46,6 +53,9 @@ Ctrl+K opens Jump to. A blank query starts with five recent previews, followed
 by projects. Type words from labels, IDs, paths or displayed details to search.
 Matches ignore case and rank exact labels before prefixes, other label hits
 and metadata. The popup presents at most 80 results and reports the total.
+Jump to and notifications share 46 px rows with a 44 × 32 thumbnail.
+Jump to fits up to seven whole rows when opened. Typing or switching
+filters keeps the popup and search field in place.
 Tab cycles through All, Projects and Previews. Arrows navigate, Enter opens
 and Escape cancels. Opening a project goes to its Overview. Opening a preview
 uses the ordinary Single route. The popup reads resident thumbnails only.
