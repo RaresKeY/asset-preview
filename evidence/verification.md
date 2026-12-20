@@ -21,9 +21,18 @@ giving 48 timings per layout per build. Host contention was high throughout.
 | Previously installed, 53521ea | 183.55 / 489.41 | 154.76 / 201.69 |
 | Reused image display | 47.59 / 68.11 | 52.24 / 67.64 |
 
+After activation, the same six-process comparison ran against the installed
+executable as contention eased. Compare builds within the same run.
+
+| Build | Gallery median / p95, ms | Single median / p95, ms |
+| --- | ---: | ---: |
+| Before the redesign, 41257cd | 184.67 / 302.45 | 144.06 / 205.08 |
+| Previous installation, 53521ea | 95.81 / 138.38 | 72.73 / 94.96 |
+| Installed, 80c28f1 | 32.66 / 35.66 | 32.68 / 34.07 |
+
 With 40 entries and 1,536 × 1,536 PNGs, one forward and reverse pass of
 eight steps each measured 189.75 → 36.09 ms median in Gallery and
-218.29 → 70.10 ms in Single against the installed build.
+218.29 → 70.10 ms in Single against 53521ea before activation.
 
 The Gallery (11), Projects (18), focused image and persistence (10),
 registration optimization (4), platform contract (7) and rebuild activation
@@ -32,13 +41,27 @@ The first checks caught an optional thumbnail field written by a read and a
 Gallery selection scrolled above the sidebar during initial sizing. Both
 regressions passed after the fixes.
 
-Under heavy CPU contention 32 of 38 Overview cases passed together. The
-small-window capture passed on retry. Five cases still timed out during
-background model thumbnail preparation, including the Escape test which also
-lost a grid request on retry. The prior installed executable reproduced the
-initial OBJ thumbnail timeout. Wayland comparison and returning from native
-layouts passed, the latter on retry. The mixed image/model/material test
-timed out waiting for its model engine. These runs used the normal deadlines.
+Under heavy CPU contention, one capture and five Overview cases involving
+background models timed out. A retry also lost a grid request, and the
+previous installation reproduced the initial OBJ thumbnail timeout. As load
+eased the installed build passed all 38 Overview cases together in 102.20 s
+and all 11 Gallery cases together in 17.56 s. After two initial Wayland
+timeouts the installed build passed the comparison picker, return from native
+layouts and image/model/material checks together in 51.81 s. All runs used
+the normal deadlines.
+
+For Overview, `tools/profile_navigation.py` switched projects in a library
+of 2,700 distinct files. Across two passes with four warmups and 12 timed
+requests per build per pass, the median request fell from 80.80 to 44.61 ms.
+The second pass reversed the order of the two builds.
+This measures the layout response separately from key-to-image timing.
+
+The main checkout rebuilt the desktop executable and all requested modules.
+Backend checks, desktop startup, five activation cases and the launcher
+check passed. The service stayed hidden across activation. The running
+executable matched the installed file, and the ordered IDs, project contents,
+selection, layout, filters, preferences and notifications matched the
+pre-activation readback.
 
 ## Platform profiles and navigation · December 20, 2026
 
