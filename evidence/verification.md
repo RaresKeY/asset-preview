@@ -1,5 +1,45 @@
 # Verification
 
+## Image navigation · December 20, 2026
+
+`tools/profile_stepping.py` sends a native arrow event and samples the center
+of the application window until it shows the next source color. A matching
+thumbnail counts as the first visible response. The test also checks the
+selected ID in memory and on disk, one active view and zero active views on
+hide. It excludes physical display scanout and does not measure full decode
+completion. Separate burst tests check the final full image dimensions.
+
+Linux Release builds ran in one private 1280 × 850 Gamescope session on the
+RTX 2080 Ti. Each fresh library had 2,700 registrations and 300 projects.
+The first 13 files were distinct 384 × 384 PNGs. Each pass moved forward 12
+times and back 12 times. The builds ran in the order below and then in reverse,
+giving 48 timings per layout per build. Host contention was high throughout.
+
+| Build | Gallery median / p95, ms | Single median / p95, ms |
+| --- | ---: | ---: |
+| Before the redesign, 41257cd | 288.26 / 371.18 | 268.16 / 355.74 |
+| Previously installed, 53521ea | 183.55 / 489.41 | 154.76 / 201.69 |
+| Reused image display | 47.59 / 68.11 | 52.24 / 67.64 |
+
+With 40 entries and 1,536 × 1,536 PNGs, one forward and reverse pass of
+eight steps each measured 189.75 → 36.09 ms median in Gallery and
+218.29 → 70.10 ms in Single against the installed build.
+
+The Gallery (11), Projects (18), focused image and persistence (10),
+registration optimization (4), platform contract (7) and rebuild activation
+(5) cases passed along with desktop startup, forwarding and restoration.
+The first checks caught an optional thumbnail field written by a read and a
+Gallery selection scrolled above the sidebar during initial sizing. Both
+regressions passed after the fixes.
+
+Under heavy CPU contention 32 of 38 Overview cases passed together. The
+small-window capture passed on retry. Five cases still timed out during
+background model thumbnail preparation, including the Escape test which also
+lost a grid request on retry. The prior installed executable reproduced the
+initial OBJ thumbnail timeout. Wayland comparison and returning from native
+layouts passed, the latter on retry. The mixed image/model/material test
+timed out waiting for its model engine. These runs used the normal deadlines.
+
 ## Platform profiles and navigation · December 20, 2026
 
 Measured Release builds against 4300d6a on Linux x86_64 with Qt 6.12.1 and an

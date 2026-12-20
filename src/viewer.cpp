@@ -49,10 +49,23 @@ ImageView::ImageView(QWidget* parent) : QWidget(parent) {
         surface->hide();
     }
 }
-ImageView::~ImageView() {
+ImageView::~ImageView() { releaseSource(); }
+void ImageView::releaseSource() {
+    // Workers check their own token before publication, even when this same
+    // live display already belongs to a different image.
     if (cancelled) *cancelled=true;
     if (cache && !cachedKey.isEmpty() && cachedKey==preview::sourceCacheKey("image-v1-4096",cachedPath))
         cache->put(cachedKey,{std::move(image),originalSize,{}});
+}
+void ImageView::resetSource(QImage placeholder) {
+    releaseSource();
+    cancelled.reset();
+    image={}; displayPixels={}; previewImage=std::move(placeholder); originalSize={};
+    cachedKey.clear(); cachedPath.clear(); loadTiming={};
+    pending=restored=cacheHit=automaticNearest=nearest=false;
+    background="checker"; nearestMode={};
+    loads=renders=0; zoom=1; pan=last={};
+    repaintImage();
 }
 bool ImageView::reload(const QJsonObject& cfg, QString& error) {
     if (cancelled) *cancelled=true;
@@ -132,6 +145,7 @@ bool ImageView::reload(const QJsonObject& cfg, QString& error) {
             if (guard->cache && !fromCache) guard->cache->observe("image","decode",key,next.sizeInBytes(),reuse?"cache_miss":"forced_reload",elapsedUs,{{"success",failure.isEmpty()}});
             if (source!=preview::sourceCacheKey("image-source-v1",path)) failure="Image changed during decode";
             if (failure.isEmpty()) { guard->previewImage=std::move(thumb); guard->publish(std::move(next),size,path,key,std::move(prepared),vectorImage); }
+            if (!failure.isEmpty() && guard->image.isNull()) guard->repaintImage();
             if (guard->loaded) guard->loaded(failure.isEmpty(),failure);
         },Qt::QueuedConnection);
     }));
@@ -193,9 +207,13 @@ void ImageView::paintEvent(QPaintEvent*) {
 void ImageView::paintImage(QPainter& p,bool accelerated) {
     ++renders;
     QRectF target;
-    if(!image.isNull()) {
-        const double scale=std::min(double(width())/image.width(),double(height())/image.height())*zoom;
-        const QSizeF size(image.width()*scale,image.height()*scale);
+    // A warm thumbnail belongs to the newly selected source. It can cover
+    // a slow first decode but is never exported or counted as a loaded image.
+    const bool placeholder=pending && image.isNull();
+    const auto& pixels=placeholder?previewImage:image;
+    if(!pixels.isNull()) {
+        const double scale=std::min(double(width())/pixels.width(),double(height())/pixels.height())*zoom;
+        const QSizeF size(pixels.width()*scale,pixels.height()*scale);
         target={QPointF((width()-size.width())/2+pan.x()*width(),(height()-size.height())/2+pan.y()*height()),size};
     }
     if (background == "checker") {
@@ -215,9 +233,9 @@ void ImageView::paintImage(QPainter& p,bool accelerated) {
     } else {
         p.fillRect(rect(), background == "light" ? QColor("#e0e0e0") : QColor("#19191c"));
     }
-    if (image.isNull()) return;
+    if (pixels.isNull()) return;
     p.setRenderHint(QPainter::SmoothPixmapTransform, !nearest);
-    p.drawImage(target,accelerated?displayPixels:image);
+    p.drawImage(target,accelerated && !placeholder?displayPixels:pixels);
 }
 void ImageView::wheelEvent(QWheelEvent* e) {
     const auto delta=e->angleDelta().y()?e->angleDelta().y():e->pixelDelta().y();

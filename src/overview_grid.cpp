@@ -311,7 +311,10 @@ void OverviewGrid::select(const QString& id,bool reveal) {
     if (id.isEmpty() || idx>=0) current=id;
     if (reveal && idx>=0 && idx<tiles.size()) {
         const auto r=tile(idx);
-        if (r.top()<0) verticalScrollBar()->setValue(verticalScrollBar()->value()+r.top()-Gap);
+        // A newly mounted Gallery can still be shorter than one tile.
+        // Align the top until there's room to reveal the entire selection.
+        if (r.top()<0 || viewport()->height()<r.height()+2*Gap)
+            verticalScrollBar()->setValue(verticalScrollBar()->value()+r.top()-Gap);
         else if (r.bottom()>viewport()->height()) verticalScrollBar()->setValue(verticalScrollBar()->value()+r.bottom()-viewport()->height()+Gap);
     }
     if(previous!=current) { updateTile(previous); updateTile(current); }

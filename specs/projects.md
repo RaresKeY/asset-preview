@@ -13,13 +13,24 @@ Restore and successful saves publish changes. The rail counts children once per
 group and reads viewed flags from live entries in the selected scope.
 
 Every durable edit still uses a complete, private, atomic version 1 JSON write.
-Unchanged entries can reuse the last compact array only after an ordered
-comparison of every configuration. Retention stops above 2 MiB of encoded
-entries. Configuration objects share Qt storage. Failed writes leave the
-previous bytes and indexes intact. The service reports save time, encoding time
-and reuse in `performance.save`. Exercise selection, changes and rollback with
+The service compares each ID and configuration against the same position in
+the last successful save. Equal rows reuse their exact byte spans. When all
+rows match, the entire compact array is shared. Retention stops above 2 MiB
+of encoded entries. Failed writes leave the previous bytes and indexes intact.
+The service reports save time, encoding time, whole-array reuse and the number
+of matching rows in `performance.save`. Exercise selection, changes and rollback with
 the project and optimization suites. `tools/profile_navigation.py` measures
 Overview project switches on a private test display.
+
+An ordinary step in Single or Gallery can keep the current picker order and
+sidebar when layout, filters and membership have not changed. The explorer
+indexes its own file rows while building its tree. An Overview arrow that has
+already revealed its destination updates selection without rebuilding the
+grid. If the Gallery sidebar is shorter than one tile while mounting, the
+selected tile aligns to the top so that it remains visible after resizing.
+Incoming changes, project promotion, comparisons and inspection use the
+full reconciliation path. Failed saves never transfer a live display.
+See [image stepping](images.md) for the display lifetime and timing check.
 
 ## Project, group/gallery and preview hierarchy
 

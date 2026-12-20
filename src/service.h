@@ -43,6 +43,7 @@ class QVBoxLayout;
 class QDialog;
 class QLineEdit;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 struct PublicationSnapshot {
     QMap<QString,QString> stamps;
@@ -86,9 +87,9 @@ public:
     explicit PreviewWindow(Service* service);
     ~PreviewWindow() override;
     void present(bool activate=true);
-    void navigation();
-    void arrange(const QStringList& ids);
-    void createCard(Entry& entry);
+    void navigation(bool step=false);
+    void arrange(const QStringList& ids,bool step=false);
+    void createCard(Entry& entry,QFrame* retained=nullptr);
     void removeCard(Entry& entry);
     void reportError(const QString& error);
     void refreshInspection();
@@ -150,6 +151,7 @@ private:
     void leaveFullscreen();
     void fullscreenChanged();
     void resizeCodex();
+    void refreshViewActions();
     void refreshExplorer();
     void organizeProject(const QString& id,const QPoint& position);
     void setExplorerVisible(bool visible);
@@ -176,6 +178,9 @@ private:
     };
     QList<ExplorerRow> explorerGroups;
     QList<preview::LibrarySource> explorerFiles;
+    QHash<QString,QTreeWidgetItem*> explorerItems;
+    QList<preview::LibrarySource> pickerFiles;
+    QStringList pickerIds;
     QString explorerSelection;
     int explorerWidth=270;
     QComboBox* inspectionMode=nullptr;
@@ -304,6 +309,7 @@ private:
     QHash<QString,QStringList> membersByProject;
     QList<QJsonObject> savedEntries;
     QByteArray encodedEntries;
+    QList<int> encodedEnds;
     bool protectView=true;
     bool backgroundPublication=false;
     bool reconciling=false;
@@ -334,8 +340,9 @@ private:
     void watchers();
     void changed();
     void reload(const QString& id);
-    void activate(const QString& id);
-    void deactivate(const QString& id);
+    void reconcileViews(const QString& stepFrom);
+    void activate(const QString& id,QFrame* retained=nullptr);
+    void deactivate(const QString& id,bool retainCard=false);
     void build(const QString& id);
     void stopBuilder(Entry&);
     void status(Entry&, const QString&);
@@ -370,6 +377,9 @@ private:
     QLocalServer server;
     QLocalSocket* activeSocket = nullptr;
     QFileSystemWatcher watcher;
+    QSet<QString> registeredPaths, extraWatches;
+    QStringList subscribedFiles, subscribedDirectories;
+    bool completeWatches=false;
     QTimer debounce;
     int clients = 0;
     bool releasedViews = false;

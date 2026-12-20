@@ -362,6 +362,68 @@ class GalleryIntegration(unittest.TestCase):
         self.rpc({"method": "show"})
         self.loaded("second")
 
+    def test_image_steps_rebind_display_and_save_only_changed_rows(self):
+        first = self.image("first", image_view={"zoom": 2, "pan": [.1, .2]})
+        second = self.image("second", image_view={"zoom": 3, "pan": [-.2, 0]})
+        self.image("last")
+        self.gallery()
+        self.rpc({"method": "select", "id": "first"})
+        self.loaded("first")
+        registry = self.fixture.state_dir / "previews.json"
+        original = json.loads(registry.read_text())["entries"]
+        for key, zoom in (("second", 3), ("last", 1), ("first", 2)):
+            self.rpc({"method": "select", "id": key})
+            entry = self.loaded(key)
+            state = self.state()
+            self.assertEqual(state["active"], 1)
+            self.assertTrue(state["performance"]["reconcile"]["reused_image_surface"])
+            self.assertEqual(entry["metrics"]["image_view"]["zoom"], zoom)
+            self.assertEqual(entry["metrics"]["loads"], 1)
+            saved = json.loads(registry.read_text())
+            self.assertEqual(saved["selected"], key)
+            self.assertEqual(saved["entries"], original)
+
+        self.rpc({"method": "layout", "layout": "single"})
+        self.rpc({"method": "select", "id": "second"})
+        self.loaded("second")
+        state = self.state()
+        self.assertEqual(state["performance"]["save"]["reused_rows"], 2)
+        saved = json.loads(registry.read_text())["entries"]
+        self.assertEqual([e["id"] for e in saved if e.get("viewed")], ["first", "second"])
+        self.assertEqual([e["path"] for e in saved[:2]], [str(first), str(second)])
+
+        missing = self.root / "missing.png"
+        self.rpc({"method": "add", "entry": {"id": "missing", "path": str(missing), "project": "art"}})
+        self.rpc({"method": "select", "id": "missing"})
+        self.assertEqual(self.row("missing")["metrics"]["image_bytes"], 0)
+        png(missing, size=91)
+        self.assertEqual(self.loaded("missing")["metrics"]["width"], 91)
+        self.assertEqual(self.state()["active"], 1)
+        self.rpc({"method": "hide"})
+        self.assertEqual(self.state()["watched_files"], 0)
+
+    @unittest.skipUnless(harness.GPU, harness.GPU_REASON)
+    def test_native_arrow_burst_reverses_without_losing_focus(self):
+        for i in range(12):
+            path = self.root / f"frame-{i}.png"
+            png(path, (60 + i, 160, 100, 255), 320 + i)
+            self.rpc({"method": "add", "entry": {"id": f"f{i}", "path": str(path), "project": "art"}})
+        self.gallery()
+        keys = XInput(self.rpc)
+        self.addCleanup(keys.close)
+        for layout in ("gallery", "single"):
+            self.rpc({"method": "layout", "layout": layout})
+            self.rpc({"method": "select", "id": "f0"})
+            self.loaded("f0")
+            for key in ["Right"] * 10 + ["Left"] * 6 + ["Right"] * 3:
+                keys.press(key)
+            harness.eventually(lambda: self.state()["selected"] == "f7")
+            self.assertEqual(self.loaded("f7")["metrics"]["width"], 327)
+            keys.press("Left")
+            harness.eventually(lambda: self.state()["selected"] == "f6")
+            self.assertEqual(self.loaded("f6")["metrics"]["width"], 326)
+            self.assertEqual(self.state()["active"], 1)
+
     def test_failed_filter_save_preserves_selection_and_visible_card(self):
         self.image("first")
         self.image("other", project="elsewhere")

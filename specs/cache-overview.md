@@ -28,7 +28,11 @@ model paths change. Every switch still updates visible demand, readiness,
 protected thumbnails and cancellation. The watcher pass deduplicates paths,
 reuses the current Qt subscriptions and looks for the nearest existing parent
 of a missing source. Stop at any filesystem root, including unavailable drive
-roots. A dropped subscription must be recreated after replacement. Hidden
+roots. When every registered source and additional dependency has a file
+subscription, a selection change can reuse the installed set after comparing
+both current Qt subscription lists and the extra dependencies. Active file
+stamps update on every pass. Registration changes, missing files, installation
+failures and dropped subscriptions require a fresh reconciliation. Hidden
 windows release subscriptions and pending return-target work. Windows reads
 available physical memory at the existing pressure checkpoints, using the same
 threshold as Linux. No additional polling runs.

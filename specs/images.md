@@ -3,6 +3,24 @@
 Source ownership: `ImageView` in `src/viewer.{h,cpp}`, image routing/validation in
 `src/service.cpp`, `tests/integration.py`. Shared lifetime is in [Preview](preview.md).
 
+## Stepping between images
+
+Single and Gallery can reassign the mounted image card and its OpenGL widget
+to the next image after the selection save succeeds. This keeps just one live
+view. It cancels the departing decode, transfers eligible pixels to the normal
+cache, resets framing, counters and source state, and binds every action to the
+new ID. A resident thumbnail of the new source may be painted while decoding.
+It cannot count as a successful load or supply a full image export. Changing
+layout or preview kind follows the ordinary activation path.
+
+`performance.reconcile.reused_image_surface` reports the transfer. The gallery
+tests cover saved framing, rapid reversals, missing files, visibility and
+selection rollback. Run `tools/offscreen.sh python tools/profile_stepping.py
+build/asset-preview-server` to time keyboard input through the first matching
+color in the application window on a private Gamescope display.
+
+## Decoding
+
 `kind:image` uses Qt image readers. PNG, JPEG, WebP, BMP, TIFF, SVG, EXR and HDR
 extensions route automatically. Animated GIF routes to [video](video.md).
 The decoded image has a 4096-pixel edge target and a 64 MiB allocation limit;

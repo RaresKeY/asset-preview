@@ -46,6 +46,7 @@ class ImageView final : public QWidget, public PreviewView {
 public:
     explicit ImageView(QWidget* parent = nullptr);
     ~ImageView() override;
+    void resetSource(QImage placeholder);
     bool reload(const QJsonObject&, QString&) override;
     void fit() override;
     void settings(const QJsonObject&) override;
@@ -86,6 +87,7 @@ private:
     std::shared_ptr<std::atomic_bool> cancelled;
     QJsonObject loadTiming;
     QOpenGLWidget* display=nullptr;
+    void releaseSource();
     void repaintImage();
     void paintImage(QPainter&,bool accelerated=false);
     void publish(QImage,QSize,const QString&,const QString&,QImage prepared,bool vectorImage);

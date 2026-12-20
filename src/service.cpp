@@ -7,6 +7,7 @@
 #include "codex_panel.h"
 #include "agy_conversation.h"
 #include "reference_editor.h"
+#include <QBitArray>
 #include <QDockWidget>
 #include "service.h"
 #include "desktop_entry.h"
@@ -390,6 +391,14 @@ public:
         });
     }
     ~PreviewCard() override { disconnect(qApp,nullptr,this,nullptr); }
+    ImageView* retargetImage(const QString& title,const QString& path,QImage placeholder) {
+        auto* image=static_cast<ImageView*>(surface);
+        image->resetSource(std::move(placeholder));
+        fullTitle=title; fullPath=path; imageInfo.clear();
+        name->setToolTip(title+"\n"+path);
+        selectBox->setAccessibleName("Select preview: "+title);
+        return image;
+    }
     void setSurface(QWidget* widget,QWindow* native=nullptr) { surface=widget; nativeSurface=native; content->addWidget(widget); updateOverlays(); place(); }
     void activity(bool userInput=false) {
         if (!video || idleTransition || (awaitingFullscreenInput && !userInput)) return;
@@ -800,7 +809,12 @@ void Service::publishSources(QList<preview::LibrarySource> next) {
     if (sources==next) return;
     sources=std::move(next);
     membersByProject.clear();
-    for (const auto& file:std::as_const(sources)) membersByProject[file.project].append(file.id);
+    registeredPaths.clear();
+    completeWatches=false;
+    for (const auto& file:std::as_const(sources)) {
+        membersByProject[file.project].append(file.id);
+        registeredPaths.insert(file.path);
+    }
 }
 
 bool Service::start(QString& error) {
@@ -1008,6 +1022,8 @@ void Service::save() {
 
     QList<QJsonObject> rows;
     rows.reserve(order.size());
+    QBitArray reusable(order.size());
+    int reused=0;
     QList<preview::LibrarySource> nextSources;
     nextSources.reserve(order.size());
     QString ungroupedLast;
@@ -1019,9 +1035,11 @@ void Service::save() {
         if (entryIt==entries.cend()) continue;
         const auto& config=(*entryIt)->config;
         const auto at=rows.size();
-        if (at<savedEntries.size() && at<sources.size() && savedEntries.at(at)==config && sources.at(at).id==id)
+        if (at<savedEntries.size() && at<sources.size() && savedEntries.at(at)==config && sources.at(at).id==id) {
             nextSources.append(sources.at(at));
-        else
+            reusable.setBit(at);
+            ++reused;
+        } else
             nextSources.append(librarySource(id,config));
         rows.append(config);
         const auto& project=nextSources.constLast().project;
@@ -1094,12 +1112,27 @@ void Service::save() {
         {QStringLiteral("overview_unviewed_only"),overviewUnviewedOnly},{QStringLiteral("overview_incoming_only"),overviewIncomingOnly}});
     // Layout changes still commit a complete registry. Only reuse bytes for
     // exactly equal entries in exactly the same order, including viewed flags.
-    const bool unchanged=!encodedEntries.isEmpty() && savedEntries==rows;
-    QByteArray payload=encodedEntries;
-    if (!unchanged) {
-        QJsonArray entriesArray;
-        for (const auto& row:std::as_const(rows)) entriesArray.append(row);
-        payload=QJsonDocument(entriesArray).toJson(QJsonDocument::Compact);
+    const bool unchanged=!encodedEntries.isEmpty() && reused==rows.size() && savedEntries.size()==rows.size();
+    QByteArray payload;
+    QList<int> ends;
+    if (unchanged) payload=encodedEntries;
+    else {
+        // The first visit often changes one viewed flag in a library of
+        // thousands. Copy complete matching rows without parsing JSON text.
+        payload.reserve(encodedEntries.size());
+        ends.reserve(rows.size());
+        payload.append('[');
+        for (int i=0;i<rows.size();++i) {
+            if (i) payload.append(',');
+            if (reusable.testBit(i)) {
+                const int start=i?encodedEnds.at(i-1)+1:1;
+                payload.append(encodedEntries.constData()+start,encodedEnds.at(i)-start);
+            } else {
+                payload.append(QJsonDocument(rows.at(i)).toJson(QJsonDocument::Compact));
+            }
+            ends.append(int(payload.size()));
+        }
+        payload.append(']');
     }
     auto header=document.toJson(QJsonDocument::Compact);
     header.chop(1);
@@ -1113,13 +1146,15 @@ void Service::save() {
         if (payload.size()<=2*1024*1024) {
             savedEntries=std::move(rows);
             encodedEntries=std::move(payload);
+            encodedEnds=std::move(ends);
         } else {
             savedEntries={};
             encodedEntries={};
+            encodedEnds={};
         }
     }
     runtimeTiming["save"]=QJsonObject{{"encode_ms",encodeMs},{"total_ms",clock.nsecsElapsed()/1e6},
-                                      {"reused_entries",unchanged}};
+                                      {"reused_entries",unchanged},{"reused_rows",reused}};
     // Publish UI indexes and fallback pointers only after the atomic write succeeds.
     publishSources(std::move(nextSources));
     projects=std::move(nextProjects); projectOrder=std::move(nextProjectOrder); projectFilterId=std::move(nextFilter);
@@ -1632,12 +1667,25 @@ QJsonObject Service::select(const QString& id,bool updateViews,bool single,bool 
     // A visible card only needs its selection state updated.
     // Retain its existing layout and native input focus.
     if(updateViews) {
-        if (!promote && oldInspectionId.isEmpty() && previousLayout==layout && e->active && comparison==oldComparison && window) {
+        if (window && layout=="overview" && previousLayout==layout && !promote && !window->isolatesPreview() &&
+            oldInspectionId.isEmpty() && oldComparison.isEmpty() && window->overviewVisible() &&
+            window->overview->selectedId()==id) {
+            // The grid has already moved the highlight and revealed the tile.
+            window->navigation(true);
+        } else if (!promote && oldInspectionId.isEmpty() && previousLayout==layout && e->active && comparison==oldComparison && window) {
             const auto oldTargets=preloader.targetPaths();
             window->navigation(); preloadReturnTarget();
             if (preloader.targetPaths()!=oldTargets) watchers();
         }
-        else reconcile();
+        else {
+            const auto old=entries.value(previous);
+            const bool step=window && window->isVisible() && !window->isMinimized() &&
+                !promote && !backgroundPublication && !previousIncomingOnly && !overviewIncomingOnly && !window->isolatesPreview() &&
+                previousLayout==layout && (layout=="single" || layout=="gallery") &&
+                oldComparison.isEmpty() && oldInspectionId.isEmpty() && previousFilter==projectFilterId &&
+                old && old->active && !e->active && overviewIncludes(*this,id);
+            reconcileViews(step?previous:QString());
+        }
     }
     return success();
 }
@@ -2386,7 +2434,7 @@ QJsonObject Service::request(const QJsonObject& r,bool agent) {
         if (method=="reload") {
             if (e->active) {
                 if (e->view) e->view->reuseCachedPayload=false;
-                if (!e->config["command"].toArray().isEmpty()) { e->forceGeneratorReload=true; build(id); }
+                if (!e->config.value("command").toArray().isEmpty()) { e->forceGeneratorReload=true; build(id); }
                 else reload(id);
                 if (e->view) e->view->reuseCachedPayload=true;
             }
@@ -2482,7 +2530,7 @@ PublicationSnapshot Service::outputStamps(const Entry& entry) const {
     if(entry.config.contains("before")) paths.append(entry.config["before"].toString());
     if(entry.config["kind"]=="graph")paths.append(MaterialGraph::dependencies(entry.config["path"].toString()));
     // Explicit watches can include imported dependencies that discovery misses.
-    for (const auto& path:entry.config["watch"].toArray()) paths.append(path.toString());
+    for (const auto& path:entry.config.value("watch").toArray()) paths.append(path.toString());
     for (const auto& path:entry.config["maps"].toObject()) paths.append(path.toString());
     paths.append(entry.dependencyMetadata.paths(entry.config["path"].toString()));
     PublicationSnapshot result;
@@ -2539,7 +2587,7 @@ void Service::recordPublication(Entry& entry) {
         // handles the same save. Acknowledge the exact imported output stamps,
         // while leaving generator inputs for changed() to process normally.
         QSet<QString> sources;
-        for (const auto& path:entry.config["watch"].toArray()) sources.insert(path.toString());
+        for (const auto& path:entry.config.value("watch").toArray()) sources.insert(path.toString());
         for (auto i=current.stamps.begin();i!=current.stamps.end();++i)
             if (entry.stamps.contains(i.key()) && !sources.contains(i.key())) entry.stamps[i.key()]=i.value();
     }
@@ -2559,43 +2607,63 @@ void Service::markViewedIfReady(Entry& entry) {
     }
 }
 void Service::watchers() {
-    const auto currentFiles=watcher.files(), currentDirs=watcher.directories();
-    const QSet<QString> currentFileSet(currentFiles.begin(),currentFiles.end());
-    const QSet<QString> currentDirSet(currentDirs.begin(),currentDirs.end());
-    preview::WatchPaths desired(currentFileSet,currentDirSet);
-    const auto& files=desired.files;
-    const auto& dirs=desired.directories;
+    const bool visible=window && window->isVisible() && !window->isMinimized();
+    QSet<QString> extra;
+    auto include=[&](const QString& path) {
+        if (!path.isEmpty() && (!visible || !registeredPaths.contains(path))) extra.insert(path);
+    };
     for (const auto& e:entries) if (e->active) {
         const auto paths=dependencies(*e);
         QMap<QString,QString> retained;
         for (const auto& p:paths) {
             retained[p]=e->stamps.contains(p)?e->stamps[p]:stamp(p);
-            desired.add(p);
+            include(p);
         }
         e->stamps=retained;
     }
-    if (window && window->isVisible() && !window->isMinimized()) {
+    if (visible) {
         // Warming watches registered source files/parents, never recursively scans.
         // Dependency watches belong only to visible or currently running jobs.
-        for (const auto& source:std::as_const(sources)) desired.add(source.path);
         for (const auto& id:window->thumbnailWatchIds()) {
             const auto e=window->thumbnailEntry(id); if (!e) continue;
-            QStringList paths=e->thumbnailDependencies;
-            paths.prepend(e->config["path"].toString());
-            for (const auto& p:paths) desired.add(p);
+            include(e->config.value("path").toString());
+            for (const auto& p:std::as_const(e->thumbnailDependencies)) include(p);
         }
     }
-    for(const auto& path:preloader.targetPaths()) desired.add(path);
+    for(const auto& path:preloader.targetPaths()) include(path);
+    const auto currentFiles=watcher.files(), currentDirs=watcher.directories();
+    // A different active file usually needs exactly the same subscriptions.
+    // Missing sources, failed installs and dropped watches must retry normally.
+    if (visible && completeWatches && extra==extraWatches &&
+        currentFiles==subscribedFiles && currentDirs==subscribedDirectories) return;
+    completeWatches=false;
+    subscribedFiles.clear(); subscribedDirectories.clear(); extraWatches.clear();
+    const QSet<QString> currentFileSet(currentFiles.begin(),currentFiles.end());
+    const QSet<QString> currentDirSet(currentDirs.begin(),currentDirs.end());
+    preview::WatchPaths desired(currentFileSet,currentDirSet);
+    const auto& files=desired.files;
+    const auto& dirs=desired.directories;
+    if (visible) for (const auto& path:std::as_const(registeredPaths)) desired.add(path);
+    for (const auto& path:std::as_const(extra)) desired.add(path);
     QStringList remove;
     for (const auto& p:currentFiles) if (!files.contains(p)) remove.append(p);
     for (const auto& p:currentDirs) if (!dirs.contains(p)) remove.append(p);
-    if (!remove.isEmpty()) watcher.removePaths(remove);
+    const bool removed=remove.isEmpty() || watcher.removePaths(remove).isEmpty();
     QStringList add;
     for (const auto& p:files) if (!currentFileSet.contains(p)) add.append(p);
     for (const auto& p:dirs) if (!currentDirSet.contains(p)) add.append(p);
     if (!add.isEmpty()) {
         const auto rejected=watcher.addPaths(add);
-        if (!rejected.isEmpty()) qWarning("Some watches could not be installed: %s",qPrintable(rejected.join(", ")));
+        if (!rejected.isEmpty()) {
+            qWarning("Some watches could not be installed: %s",qPrintable(rejected.join(", ")));
+            return;
+        }
+    }
+    if (removed && visible && files.size()==registeredPaths.size()+extra.size()) {
+        subscribedFiles=watcher.files();
+        subscribedDirectories=watcher.directories();
+        extraWatches=std::move(extra);
+        completeWatches=true;
     }
 }
 void Service::changed() {
@@ -2605,7 +2673,7 @@ void Service::changed() {
         bool dirty=false, source=false, output=false, reviewDirty=false;
         const auto review=e->config.value("inspection").toObject()["review"].toString();
         QSet<QString> sourcePaths;
-        for (const auto& p:e->config["watch"].toArray()) sourcePaths.insert(p.toString());
+        for (const auto& p:e->config.value("watch").toArray()) sourcePaths.insert(p.toString());
         for (auto i=e->stamps.begin();i!=e->stamps.end();++i) {
             const auto next=stamp(i.key());
             if (next!=i.value()) {
@@ -2616,8 +2684,8 @@ void Service::changed() {
         if (reviewDirty) { e->reviewStamp.clear(); inspectionEvent(id); }
         if (dirty) {
             ++e->token; e->retries=0;
-            if (source && !e->config["command"].toArray().isEmpty()) build(id);
-            if (output || !source || e->config["command"].toArray().isEmpty()) {
+            if (source && !e->config.value("command").toArray().isEmpty()) build(id);
+            if (output || !source || e->config.value("command").toArray().isEmpty()) {
                 // A retry can begin importing this save before the debounced
                 // watcher sees it. Keep that exact in-flight output; a newer
                 // output or changed generator input must still supersede it.
@@ -2684,7 +2752,7 @@ void Service::stopBuilder(Entry& e) {
 void Service::build(const QString& id) {
     auto e=entries.value(id); if (!e || !e->active || !e->view) return;
     if (e->process && e->process->state()!=QProcess::NotRunning) { e->rerun=true; return; }
-    const auto args=e->config["command"].toArray(); if (args.isEmpty()) { reload(id); return; }
+    const auto args=e->config.value("command").toArray(); if (args.isEmpty()) { reload(id); return; }
     stopBuilder(*e);
     e->process=std::make_unique<QProcess>(); e->deadline=std::make_unique<QTimer>();
     e->deadline->setSingleShot(true); e->log.clear(); ++e->builds;
@@ -2744,7 +2812,7 @@ void Service::build(const QString& id) {
             if (reuse) status(*e,"Live · generator complete");
             else reload(id);
             QSet<QString> sources;
-            for (const auto& p:e->config["watch"].toArray()) sources.insert(p.toString());
+            for (const auto& p:e->config.value("watch").toArray()) sources.insert(p.toString());
             for (const auto& p:dependencies(*e)) if (!sources.contains(p)) e->stamps[p]=stamp(p);
             watchers();
         }
@@ -2817,14 +2885,14 @@ void Service::inspectionChanged(const QString& id,const QJsonObject& state,bool 
         catch (const std::exception& error) { if (window) window->reportError(QString::fromUtf8(error.what())); }
     }
 }
-void Service::activate(const QString& id) {
+void Service::activate(const QString& id,QFrame* retained) {
     auto e=entries[id]; if (e->active) return;
     e->active=true; e->stamps.clear(); ++e->token;
-    window->createCard(*e);
+    window->createCard(*e,retained);
     reload(id);
-    if (!e->config["command"].toArray().isEmpty()) build(id);
+    if (!e->config.value("command").toArray().isEmpty()) build(id);
 }
-void Service::deactivate(const QString& id) {
+void Service::deactivate(const QString& id,bool retainCard) {
     auto e=entries.value(id); if (!e || !e->active) return;
     releasedViews=true;
     if (window && window->isVisible() && !window->isMinimized()) rememberThumbnail(*e);
@@ -2839,7 +2907,7 @@ void Service::deactivate(const QString& id) {
     e->publicationValid=false; e->pendingOutputs={}; e->publishedOutputs={}; e->forceGeneratorReload=false;
     e->dependencyMetadata.clear(); e->imageCoverage.clear();
     stopBuilder(*e);
-    if (window) window->removeCard(*e);
+    if (window && !retainCard) window->removeCard(*e);
     e->view=nullptr; e->surface=nullptr; e->statusLabel=nullptr; e->optionsButton=nullptr; e->card=nullptr; e->stamps.clear();
     status(*e,"Suspended");
     e->reviewDocument={}; e->reviewDigest.clear(); e->reviewStamp.clear(); e->markerDigest.clear(); e->markerRevision.clear();
@@ -2847,7 +2915,7 @@ void Service::deactivate(const QString& id) {
 QString Service::thumbnailKey(Entry& entry) {
     const auto path=entry.config["path"].toString();
     const auto kind=entry.config["kind"].toString();
-    const auto source=preview::sourceCacheKey(entry.config["selection_thumbnail"].toBool()?"selection-model-v1":
+    const auto source=preview::sourceCacheKey(entry.config.value("selection_thumbnail").toBool()?"selection-model-v1":
         kind=="file" || kind=="video"?"overview-content-v1":"overview-v2",path);
     if (source.isEmpty()) return {};
     // OBJ texture membership can change without touching the OBJ itself.
@@ -3256,7 +3324,8 @@ QStringList Service::overviewOrder() const {
     }
     return result;
 }
-void Service::reconcile() {
+void Service::reconcile() { reconcileViews({}); }
+void Service::reconcileViews(const QString& stepFrom) {
     QScopedValueRollback<bool> reconcileGuard(reconciling,true);
     pruneIncoming();
     QElapsedTimer clock; clock.start(); qint64 previous=0; QJsonObject phases;
@@ -3270,12 +3339,22 @@ void Service::reconcile() {
         else if (!inspectionId.isEmpty() && entries.contains(inspectionId)) visible={inspectionId};
         else if (!comparison.isEmpty()) visible=comparison;
         else if (projectMode) {}
+        else if (!stepFrom.isEmpty()) visible={selected};
         else if (layout=="gallery") { if(overviewOrder().contains(selected))visible={selected}; }
         else if (!selected.isEmpty()) { int i=std::max(0,int(order.indexOf(selected)));
             const int count=pageSize(); visible=order.mid((i/count)*count,count); }
     }
     phase("prepare_ms");
-    for (const auto& id:order) if (!visible.contains(id)) deactivate(id);
+    QFrame* retained=nullptr;
+    if (!stepFrom.isEmpty()) {
+        const auto old=entries.value(stepFrom);
+        const auto next=entries.value(selected);
+        if (dynamic_cast<ImageView*>(old->view) && next->config.value("kind")=="image")
+            retained=old->card;
+        deactivate(stepFrom,retained!=nullptr);
+    } else {
+        for (const auto& id:order) if (!visible.contains(id)) deactivate(id);
+    }
     phase("unload_ms");
     QElapsedTimer admission; admission.start(); int created=0; bool deferred=false;
     for (const auto& id:visible) {
@@ -3285,7 +3364,7 @@ void Service::reconcile() {
             const bool inspecting=inspectionId==id && entry->config.value("inspection").toObject()["enabled"].toBool();
             if ((entry->view->metrics()["backend"]=="vtk-gltf")!=inspecting) replaceInspectionView(id);
         }
-        const bool fresh=!entry->active; activate(id); created+=fresh;
+        const bool fresh=!entry->active; activate(id,retained); created+=fresh;
     }
     if(deferred && !activationScheduled) {
         activationScheduled=true;
@@ -3293,11 +3372,13 @@ void Service::reconcile() {
     }
     if (created && !comparison.isEmpty() && entries.value(selected) && comparisonGroup(entries[selected]->config)=="image") syncCamera(selected);
     phase("activate_ms");
+    phases["reused_image_surface"]=retained!=nullptr;
     QStringList published; for(const auto& id:visible)if(entries[id]->active)published.append(id);
     if (window) {
-        window->arrange(published); phase("arrange_ms");
+        if (!retained) window->arrange(published,!stepFrom.isEmpty());
+        phase("arrange_ms");
         if (const auto entry=entries.value(selected)) markViewedIfReady(*entry);
-        window->navigation(); phase("navigation_ms"); window->refreshInspection();
+        window->navigation(!stepFrom.isEmpty()); phase("navigation_ms"); window->refreshInspection();
     }
     if (!window || !window->isVisible() || window->isMinimized()) {
         // Clear also cancels captures that finish after a later Show.
@@ -4344,6 +4425,7 @@ void PreviewWindow::refreshExplorer() {
         QMap<QString,bool> expanded;
         for(QTreeWidgetItemIterator it(explorer);*it;++it)if((*it)->data(0,Qt::UserRole+1).toBool())
             expanded[(*it)->data(0,Qt::UserRole).toString()]=(*it)->isExpanded();
+        explorerItems.clear();
         explorer->clear();
         QHash<QString,QList<const preview::LibrarySource*>> members;
         for(const auto& file:files)members[file.project].append(&file);
@@ -4358,6 +4440,7 @@ void PreviewWindow::refreshExplorer() {
             folder->setToolTip(0,group.label+"\nDouble-click or press Enter to open Gallery");
             for(const auto* entry:members.value(group.id)) {
                 auto* file=new QTreeWidgetItem(folder,{entry->label});
+                explorerItems.insert(entry->id,file);
                 file->setData(0,Qt::UserRole,entry->id);
                 file->setIcon(0,Chrome::icon(Chrome::Symbol::File));
                 file->setToolTip(0,entry->label+"\n"+entry->path);
@@ -4368,9 +4451,7 @@ void PreviewWindow::refreshExplorer() {
         explorerFiles=files;
     }
     if(rebuilt || explorerSelection!=service->selected) {
-        for(QTreeWidgetItemIterator it(explorer);*it;++it) {
-            auto* file=*it;
-            if(file->data(0,Qt::UserRole+1).toBool() || file->data(0,Qt::UserRole).toString()!=service->selected)continue;
+        if (auto* file=explorerItems.value(service->selected)) {
             const bool reveal=!explorerSelection.isEmpty() && explorerSelection!=service->selected;
             auto* target=file;
             for(auto* folder=file->parent();folder;folder=folder->parent()) {
@@ -4379,7 +4460,6 @@ void PreviewWindow::refreshExplorer() {
             }
             explorer->setCurrentItem(target);
             if(reveal)explorer->scrollToItem(file);
-            break;
         }
         explorerSelection=service->selected;
     }
@@ -4630,7 +4710,17 @@ void PreviewWindow::present(bool activate) {
         QT_WARNING_POP
     }
 }
-void PreviewWindow::navigation() {
+void PreviewWindow::refreshViewActions() {
+    const auto selected=service->entries.value(service->selected);
+    const bool ready=selected && selected->active && selected->view && selected->view->metrics()["loads"].toInt()>0;
+    saveAction->setEnabled(ready);
+    copyAction->setEnabled(saveAction->isEnabled());
+    const bool model=ready && (selected->config["kind"]=="model" || selected->config["kind"]=="material");
+    fitAction->setEnabled(ready && previewPresentation(selected->config["kind"].toString()).fit);
+    for (auto* item:modelActions) item->setEnabled(model);
+    for (auto* item:modelShortcuts) item->setEnabled(model);
+}
+void PreviewWindow::navigation(bool step) {
     refreshComparisonPicker();
     refreshExplorer();
     if (hoverTarget!=service->selected) {
@@ -4638,7 +4728,10 @@ void PreviewWindow::navigation() {
         hoverPosition=QCursor::pos();
     }
     const bool projectLayout=service->layout=="projects", overviewLayout=service->layout=="overview", galleryLayoutActive=service->layout=="gallery";
-    const auto navigationOrder=(service->layout=="single" || galleryLayoutActive)?service->overviewOrder():service->order;
+    // A step keeps the existing filter and membership. The visible picker
+    // already holds their order, including the current project hierarchy.
+    const auto navigationOrder=step && pickerFiles==service->sources && pickerIds.contains(service->selected)
+        ?pickerIds:(service->layout=="single" || galleryLayoutActive)?service->overviewOrder():service->order;
     const int raw=int(navigationOrder.indexOf(service->selected)), n=navigationOrder.size();
     const bool showPicker=!(overviewLayout || projectLayout) || !service->inspectionId.isEmpty() ||
         !service->comparison.isEmpty() || isolatesPreview();
@@ -4648,14 +4741,11 @@ void PreviewWindow::navigation() {
         auto pickerOrder=navigationOrder;
         if(service->entries.contains(service->selected) && raw<0)pickerOrder.append(service->selected);
         QSignalBlocker block(selection);
-        bool choicesChanged=selection->count()!=pickerOrder.size();
-        if(!choicesChanged)for(int at=0;at<pickerOrder.size();++at) {
-            const auto id=pickerOrder[at];
-            if(selection->itemData(at)!=id || selection->itemText(at)!=service->entries[id]->config["label"].toString()) { choicesChanged=true; break; }
-        }
-        if(choicesChanged) {
+        if (pickerIds!=pickerOrder || pickerFiles!=service->sources) {
             selection->clear();
-            for (const auto& id:pickerOrder) selection->addItem(service->entries[id]->config["label"].toString(),id);
+            for (const auto& id:pickerOrder) selection->addItem(service->entries.value(id)->config.value("label").toString(),id);
+            pickerFiles=service->sources;
+            pickerIds=pickerOrder;
         }
         selection->setCurrentIndex(raw<0 && pickerOrder.size()>n?n:raw);
         selection->setEnabled(!pickerOrder.isEmpty());
@@ -4672,13 +4762,7 @@ void PreviewWindow::navigation() {
     reopenAction->setEnabled(!service->closeHistory.isEmpty() &&
         (service->inspectionId.isEmpty() || service->closeHistory.last().entries.isEmpty()));
     const auto selected=service->entries.value(service->selected);
-    const bool ready=selected && selected->active && selected->view && selected->view->metrics()["loads"].toInt()>0;
-    saveAction->setEnabled(ready);
-    copyAction->setEnabled(saveAction->isEnabled());
-    const bool model=ready && (selected->config["kind"]=="model" || selected->config["kind"]=="material");
-    fitAction->setEnabled(ready && previewPresentation(selected->config["kind"].toString()).fit);
-    for (auto* item:modelActions) item->setEnabled(model);
-    for (auto* item:modelShortcuts) item->setEnabled(model);
+    refreshViewActions();
     const auto alternate=selected ? service->entries.value(selected->config.value("toggle_with").toString()) : nullptr;
     toggleImageShortcut->setEnabled(service->layout=="single" && service->comparison.isEmpty() &&
         alternate && alternate->config.value("toggle_with").toString()==service->selected);
@@ -4686,7 +4770,7 @@ void PreviewWindow::navigation() {
     { QSignalBlocker b(unviewedOnly); unviewedOnly->setChecked(service->overviewUnviewedOnly); }
     { QSignalBlocker b(incomingOnly); incomingOnly->setChecked(service->overviewIncomingOnly); }
     { QSignalBlocker b(projectDensity); projectDensity->setCurrentIndex(service->projectGridSize==0?0:service->projectGridSize-1); }
-    { QSignalBlocker b(projectFilter);
+    if (!step) { QSignalBlocker b(projectFilter);
       const auto ids=service->orderedProjects();
       auto label=[this](const QString& id) {
           const auto metadata=service->projects.value(id).toObject();
@@ -4732,7 +4816,7 @@ void PreviewWindow::navigation() {
         syncButton->setVisible(!service->comparison.isEmpty()); syncButton->setChecked(service->cameraSync);
     }
     layoutChrome();
-    if(overviewLayout && !library->isHidden())refreshLibrary();
+    if(overviewLayout && !step && !library->isHidden())refreshLibrary();
     if (projectLayout && service->inspectionId.isEmpty() && service->comparison.isEmpty() && !isolatesPreview()) {
         previous->setEnabled(false); next->setEnabled(false); return;
     }
@@ -4779,7 +4863,7 @@ QStringList PreviewWindow::prepareProjects() {
     projectGrid->show(); projectGrid->setProjects(rows,service->projectGridSize);
     return projectGrid->visibleIds();
 }
-void PreviewWindow::arrange(const QStringList& ids) {
+void PreviewWindow::arrange(const QStringList& ids,bool step) {
     const int inset=0;
     previewBody->layout()->setContentsMargins(inset,inset,inset,inset);
     grid->setSpacing(3);
@@ -4834,20 +4918,22 @@ void PreviewWindow::arrange(const QStringList& ids) {
     overview->setVisible(showOverview || showGallery);
     if (showOverview || showGallery) {
         if(!mounted)layoutChrome();
-        QList<OverviewGrid::Item> items;
-        for (const auto& id:service->overviewOrder()) {
-            const auto& c=service->entries[id]->config; const auto project=c.value("project").toString();
-            items.append({id,c["label"].toString(),c["path"].toString(),c["kind"].toString(),project,
-                project.isEmpty()?"Ungrouped":service->projects.value(project).toObject()["label"].toString(),
-                service->projects.value(project).toObject()["parent"].toString(),
-                service->projects.value(service->projects.value(project).toObject()["parent"].toString()).toObject()["label"].toString(),
-                c.value("viewed").toBool()});
+        if (!step || !showGallery || !mounted) {
+            QList<OverviewGrid::Item> items;
+            for (const auto& id:service->overviewOrder()) {
+                const auto& c=service->entries[id]->config; const auto project=c.value("project").toString();
+                items.append({id,c["label"].toString(),c["path"].toString(),c["kind"].toString(),project,
+                    project.isEmpty()?"Ungrouped":service->projects.value(project).toObject()["label"].toString(),
+                    service->projects.value(project).toObject()["parent"].toString(),
+                    service->projects.value(service->projects.value(project).toObject()["parent"].toString()).toObject()["label"].toString(),
+                    c.value("viewed").toBool()});
+            }
+            const bool editingQuery=overviewSearch->hasFocus() && overview->searching();
+            const auto target=returningSearch?returningSearch->resultId:editingQuery?QString():service->selected;
+            overview->setItems(std::move(items),target,service->groupByProject,
+                               showOverview && service->overviewUnviewedOnly,
+                               service->overviewIncomingOnly,showOverview && service->projectFilterId.isEmpty());
         }
-        const bool editingQuery=overviewSearch->hasFocus() && overview->searching();
-        const auto target=returningSearch?returningSearch->resultId:editingQuery?QString():service->selected;
-        overview->setItems(std::move(items),target,service->groupByProject,
-                           showOverview && service->overviewUnviewedOnly,
-                           service->overviewIncomingOnly,showOverview && service->projectFilterId.isEmpty());
         if(!mounted) { grid->addWidget(page,0,0); grid->setRowStretch(0,1); grid->setColumnStretch(0,1); }
         if(showGallery) {
             if(!mounted && !service->backgroundPublication && !terminalFocus())overview->setFocus(Qt::OtherFocusReason);
@@ -4893,7 +4979,7 @@ void PreviewWindow::arrange(const QStringList& ids) {
     if (!feedback->currentMessage().isEmpty()) feedback->sync();
     if (fullscreenNotice->isVisible()) fullscreenNotice->raise();
 }
-void PreviewWindow::createCard(Entry& e) {
+void PreviewWindow::createCard(Entry& e,QFrame* retained) {
     const QString id=e.config["id"].toString();
     e.publicationValid=false; e.publishedOutputs={};
     e.pendingOutputs=service->outputStamps(e);
@@ -4908,12 +4994,15 @@ void PreviewWindow::createCard(Entry& e) {
             // panes keep their normal backing store and input routing.
             if(native) pane->setAttribute(Qt::WA_NativeWindow);
         }
-    auto* card=new PreviewCard(parent,e.config["label"].toString(),e.config["path"].toString(),kind,native);
+    auto* card=retained?static_cast<PreviewCard*>(retained):
+        new PreviewCard(parent,e.config["label"].toString(),e.config["path"].toString(),kind,native);
     e.card=card; e.statusLabel=card->footer; e.optionsButton=card->options;
     service->status(e,e.status);
     QWidget* widget=nullptr;
     if (e.config["kind"].toString()=="image") {
-        auto* image=new ImageView(e.card); e.view=image; widget=image;
+        auto* image=retained?card->retargetImage(e.config["label"].toString(),e.config["path"].toString(),
+            service->cache.peekThumbnail(service->thumbnailKey(e))):new ImageView(e.card);
+        e.view=image; widget=image;
         image->loaded=[this,id](bool ok,QString error) {
             const auto entry=service->entries.value(id); if (!entry || !entry->active) return;
             if (ok) {
@@ -4929,7 +5018,7 @@ void PreviewWindow::createCard(Entry& e) {
             }
             const bool building=entry->process && entry->process->state()!=QProcess::NotRunning;
             if(!entry->status.startsWith("Generator failed") && !entry->status.startsWith("Generator timed out")) service->status(*entry,ok?(building?"Building · preview updated":"Live · image ready"):(building?"Building · waiting · ":"Waiting · ")+error);
-            if(id==service->selected)navigation();
+            if(id==service->selected)refreshViewActions();
             if (service->inspectionId==id) service->inspectionEvent(id);
         };
     }
@@ -5086,7 +5175,7 @@ void PreviewWindow::createCard(Entry& e) {
     }
     card->setMouseTracking(true);
     card->setProperty("previewId",id); card->installEventFilter(this);
-    card->setSurface(widget,qobject_cast<QWindow*>(dynamic_cast<QObject*>(e.view)));
+    if (!retained) card->setSurface(widget,qobject_cast<QWindow*>(dynamic_cast<QObject*>(e.view)));
     widget->setToolTip(e.config["kind"]=="video"?"Space to pause · double click for full screen · F11 full screen · Esc exit · Shift+Left / Right seek · Home restart · M mute":
         e.config["kind"]=="audio"?"Space / double click to pause · Shift+Left / Right seek · Home restart · M mute":
         e.config["kind"].toString()=="image"?"Scroll to zoom · drag to pan · double click to fit":
@@ -5095,17 +5184,20 @@ void PreviewWindow::createCard(Entry& e) {
         e.config["kind"]=="file"?"Ctrl+F find · F3 next match · Shift+F3 previous match · Ctrl+Shift+Space full context":"Drag to orbit · right / middle drag to pan · scroll to zoom · double click to fit · 5 perspective / orthographic · E edges / lines · M triangle count");
     if (e.config.contains("toggle_with"))
         widget->setToolTip(widget->toolTip()+" · T to toggle paired image in Single view");
-    connect(card->fit,&QToolButton::clicked,this,[this,id] {
+    card->selectBox->setChecked(marked.contains(id));
+    if (retained) return;
+    connect(card->fit,&QToolButton::clicked,this,[this,card] {
+        const auto id=card->property("previewId").toString();
         const auto e=service->entries.value(id); if (!e || !e->view) return;
         e->view->fit();
     });
-    connect(card->options,&QToolButton::clicked,this,[this,id] { options(id); });
-    connect(card->reset,&QToolButton::clicked,this,[this,id] {
+    connect(card->options,&QToolButton::clicked,this,[this,card] { options(card->property("previewId").toString()); });
+    connect(card->reset,&QToolButton::clicked,this,[this,card] {
+        const auto id=card->property("previewId").toString();
         const auto entry=service->entries.value(id); if (entry && entry->view) entry->view->resetView();
     });
-    connect(card->remove,&QToolButton::clicked,this,[this,id] { service->request({{"method","remove"},{"id",id}}); });
-    card->selectBox->setChecked(marked.contains(id));
-    connect(card->selectBox,&QCheckBox::clicked,this,[this,id] { markCard(id,QGuiApplication::keyboardModifiers()); });
+    connect(card->remove,&QToolButton::clicked,this,[this,card] { service->request({{"method","remove"},{"id",card->property("previewId").toString()}}); });
+    connect(card->selectBox,&QCheckBox::clicked,this,[this,card] { markCard(card->property("previewId").toString(),QGuiApplication::keyboardModifiers()); });
 }
 void PreviewWindow::removeCard(Entry& e) {
     auto* card=std::exchange(e.card,nullptr);
