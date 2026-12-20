@@ -83,30 +83,47 @@ def png_rgb(path: Path) -> tuple[int, int, list[bytes]]:
         raise AssertionError("Capture is larger than the acceptance fixture needs")
     channels = 4 if color == 6 else 3
     stride = width * channels
-    pixels = zlib.decompress(b"".join(parts))
-    if len(pixels) != height * (stride + 1):
+    expected = height * (stride + 1)
+    stream = zlib.decompressobj()
+    pixels = stream.decompress(b"".join(parts), expected + 1)
+    if not stream.eof or len(pixels) != expected:
         raise AssertionError("Unexpected PNG pixel length")
     previous, result = bytearray(stride), []
-
-    def paeth(left, up, corner):
-        estimate = left + up - corner
-        distances = (abs(estimate - left), abs(estimate - up), abs(estimate - corner))
-        return (left, up, corner)[distances.index(min(distances))]
 
     for line in range(height):
         start = line * (stride + 1)
         filter_type = pixels[start]
         row = bytearray(pixels[start + 1:start + 1 + stride])
-        if filter_type not in range(5):
+        if filter_type == 1:
+            for i in range(channels, stride):
+                row[i] = (row[i] + row[i - channels]) & 255
+        elif filter_type == 2:
+            # Identical rows are common in chrome and flat backgrounds.
+            if result and row.count(0) == stride:
+                result.append(result[-1])
+                continue
+            for i, up in enumerate(previous):
+                row[i] = (row[i] + up) & 255
+        elif filter_type == 3:
+            for i, up in enumerate(previous):
+                left = row[i - channels] if i >= channels else 0
+                row[i] = (row[i] + (left + up) // 2) & 255
+        elif filter_type == 4:
+            for i, up in enumerate(previous):
+                left = row[i - channels] if i >= channels else 0
+                corner = previous[i - channels] if i >= channels else 0
+                # Paeth ties must prefer left, then above, then upper left.
+                estimate = left + up - corner
+                a, b, c = abs(estimate - left), abs(estimate - up), abs(estimate - corner)
+                predictor = left if a <= b and a <= c else up if b <= c else corner
+                row[i] = (row[i] + predictor) & 255
+        elif filter_type != 0:
             raise AssertionError("Unknown PNG filter")
-        for index in range(stride):
-            left = row[index - channels] if index >= channels else 0
-            up = previous[index]
-            corner = previous[index - channels] if index >= channels else 0
-            predictor = (0, left, up, (left + up) // 2, paeth(left, up, corner))[filter_type]
-            row[index] = (row[index] + predictor) & 255
-        result.append(bytes(value for index, value in enumerate(row) if index % channels < 3))
         previous = row
+        if channels == 4:
+            row = row.copy()
+            del row[3::4]
+        result.append(bytes(row))
     return width, height, result
 
 
@@ -122,6 +139,36 @@ def capture_pixels(path: Path, viewport: dict) -> list[tuple[int, int, int]]:
 
 
 class FixtureContract(unittest.TestCase):
+    def test_capture_filters(self):
+        def chunk(kind, content):
+            return (struct.pack(">I", len(content)) + kind + content
+                    + struct.pack(">I", zlib.crc32(kind + content)))
+
+        def capture(color, height, raw):
+            header = struct.pack(">IIBBBBB", 3, height, 8, color, 0, 0, 0)
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+            return png_rgb(path)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "filters.png"
+            for channels, color in ((3, 2), (4, 6)):
+                def pixels(values):
+                    return b"".join(bytes([v]) * channels for v in values)
+
+                # Each tuple represents three greyscale samples before reconstruction.
+                raw = b"".join(bytes([method]) + pixels(samples) for method, samples in (
+                    (0, (20, 40, 80)), (1, (10, 50, 240)), (2, (255, 10, 1)),
+                    (2, (0, 0, 0)), (3, (6, 0, 2)), (4, (2, 20, 3))))
+                expected = [bytes([a]) * 3 + bytes([b]) * 3 + bytes([c]) * 3 for a, b, c in (
+                    (20, 40, 80), (10, 60, 44), (9, 70, 45), (9, 70, 45),
+                    (10, 40, 44), (12, 60, 63))]
+                self.assertEqual(capture(color, 6, raw), (3, 6, expected))
+                with self.assertRaisesRegex(AssertionError, "filter"):
+                    capture(color, 1, bytes([5]) + pixels([0, 0, 0]))
+                with self.assertRaisesRegex(AssertionError, "pixel length"):
+                    capture(color, 1, raw)
+
     def test_true_bounded_glb_and_identity_cases(self):
         data = fixture_bytes()
         self.assertLess(len(data), 32 * 1024)

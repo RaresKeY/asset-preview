@@ -18,6 +18,13 @@ must release every subscription. The readback itself is outside the timing.
 The distinct-file registry shrank from 1,164,442 to 579,066 bytes. Every
 measured switch reused unchanged entry bytes. A separate, busier run measured
 91.15 → 42.76 ms and 87.67 → 31.24 ms median request time respectively.
+Repeating the same alternating runs on the installed 53521ea build gave
+68.76 → 49.84 ms for distinct files and 48.85 → 17.75 ms for the shared
+file. Their p95 times were 105.24 → 64.15 ms and 64.11 → 22.43 ms. Registry
+sizes matched the earlier measurements. The five rebuild and activation cases
+passed. The updated service resumed hidden with identical registrations,
+project order, layout, selection, theme and notifications. It had zero active
+previews and no file or directory watches.
 The numbers apply to this local fixture. They exclude first launch, an
 uncached asset decode and time from dispatch to physical screen presentation.
 
@@ -30,10 +37,18 @@ public hygiene passed. The renderer compatibility (4), crash logging (12),
 project (18), gallery (9), notification (11), file (10), Overview (38),
 optimization (29) and content thumbnail (3) suites passed. Project grid,
 compact layout, thumbnail queue, Overview dispatch, cache and waveform checks
-also passed. The combined Wayland suite hit its 180-second compositor
+also passed. The first combined Wayland run hit its 180-second compositor
 deadline. All seven cases passed in three isolated groups of three, two and
 two, including native overlay composition, file copy, inspection, media and
-returning to Overview. The original deadline remains unchanged.
+returning to Overview. A fresh combined run with the installed application
+passed in 147.83 seconds. After optimizing the test PNG decoder, all seven
+passed together in 79.20 seconds under the same 180-second limit.
+
+The new decoder returned byte-identical RGB on 60 generated RGB/RGBA images
+and all 41 actual Wayland captures. Total decode time for the 41 captures
+fell from 113.69 to 27.52 seconds. This measures the test harness only.
+Six focused checks passed, covering PNG reconstruction and invalid inputs,
+fixture identity, visibility, idle rendering, color and overlapping cuts.
 
 The first full GPU run found a 22-pixel viewport shift during save errors,
 a single-column 420-pixel comparison picker, a stale backdrop color assertion

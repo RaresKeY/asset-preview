@@ -286,6 +286,11 @@ native click versus orbit, captures, idle paints, camera-preserving backend
 switches, last-good reload, stale notes, generators and hidden unloading.
 The [integration checks](../tests/inspection_integration.py) record the actual
 renderer and enforce these limits. Raw captures and runtime logs remain local.
+The shared inspection and Wayland PNG checker bounds decoded bytes by the
+declared image dimensions. It reconstructs each RGB or RGBA scanline with its
+own filter and retains the full previous row through prediction. Only the
+RGB channels enter the existing comparisons, with unchanged sampling and
+tolerances.
 The [inspection profile](../tools/profile_inspection.py) measures warmed request
 latency, server CPU and cap builds. Matched workstation results and reproduction
 commands are in the [performance record](../docs/performance.md#part-and-cut-interaction).
