@@ -21,8 +21,12 @@ Overview and Projects skip populating the hidden selection picker. Returning
 to a view with that picker synchronizes its entries and selection.
 The action area includes notifications, Reference, Agent, selection actions
 and Open. The application menu and F10 expose the native menus. Ctrl+M pins
-the menu bar and saves that preference in `window.ini`. The status bar
-appears for messages. Preview controls retain a dark backing over content.
+the menu bar and saves that preference in `window.ini`.
+The transient status bar floats above the bottom controls. Errors and copy or save
+feedback never consume layout space, change the fit transform or move the
+toolbar. Long messages elide within the surface. The comparison picker keeps
+two columns whenever both small tiles fit with their gutters. Preview controls
+retain a dark backing over content.
 
 Application, context and nested menus and combo lists share a translucent
 rounded surface with an inset shadow. Qt still handles menu actions,

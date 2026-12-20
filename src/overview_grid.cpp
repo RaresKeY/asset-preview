@@ -381,6 +381,8 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
     do {
         extent=viewport()->size();
         int cols=std::max(1,(extent.width()-Gap)/(tileWidth+Gap));
+        // Keep two candidates side by side while both fit the small tile size.
+        if (selectionOnly && extent.width()>=2*144+3*Gap) cols=std::max(2,cols);
         if(projectCards && items.size()<cols && extent.width()<=items.size()*500)
             cols=int(items.size());
         const int available=std::max(cols,extent.width()-Gap*(cols+1));

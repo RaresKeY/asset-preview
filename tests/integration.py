@@ -340,8 +340,12 @@ class PreviewIntegration(unittest.TestCase):
         registry = self.root / "state/previews.json"
         client.rpc({"method": "quit"})
         eventually(lambda: not client.running())
-        registry.write_text(json.dumps({"version": 1, "layout": "single", "entries": entries[:limit - 1]}))
+        # Legacy indented registries can exceed 40 MiB before compaction.
+        registry.write_text(json.dumps({"version": 1, "layout": "single", "entries": entries[:limit - 1]}, indent=4))
+        legacy_size = registry.stat().st_size
+        self.assertGreater(legacy_size, 40 * 1024 * 1024)
         client.start()
+        self.addCleanup(lambda: client.running() and client.rpc({"method": "close_all"}))
 
         full = rf"Preview limit reached \({limit}\)"
         with self.assertRaisesRegex(RuntimeError, full):
@@ -350,7 +354,7 @@ class PreviewIntegration(unittest.TestCase):
         client.rpc({"method": "add", "entry": entries[limit - 1]})
         with self.assertRaisesRegex(RuntimeError, full):
             client.rpc({"method": "add", "entry": entries[limit]})
-        self.assertGreater(registry.stat().st_size, 40 * 1024 * 1024)
+        self.assertLess(registry.stat().st_size, legacy_size)
         client.restart()
         self.pid = type(self).pid = client.rpc({"method": "ping"})["pid"]
         self.assertEqual([e["id"] for e in client.rpc({"method": "list"})["entries"]], ids[:limit])
@@ -895,7 +899,7 @@ class PreviewIntegration(unittest.TestCase):
         capture=self.root/"image-zoom.png"
         client.rpc({"method":"capture","path":str(capture)})
         before=png_pixel(capture,x,y)
-        self.assertEqual(before,(23,28,34))
+        self.assertEqual(before,(25,25,28))
         input=XInput(client.rpc)
         try:
             renders=row("zoom-image")["metrics"]["renders"]
@@ -1938,8 +1942,10 @@ class PreviewIntegration(unittest.TestCase):
                 try:
                     input.press("Right"); time.sleep(.2)
                     self.assertEqual(client.rpc({"method":"list"})["selected"],"before-failure")
-                    # Save errors remain visible in the status bar.
+                    self.assertTrue(client.rpc({"method":"list"})["presentation"]["status_visible"])
                     self.assertEqual(row("before-failure")["viewport"]["height"],height)
+                    if evidence:=os.environ.get("ASSET_PREVIEW_EVIDENCE_DIR"):
+                        client.rpc({"method":"capture","path":str(Path(evidence)/"save-error.png")})
                 finally: input.close()
         finally:
             registry.rmdir(); backup.replace(registry)

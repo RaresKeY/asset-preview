@@ -43,8 +43,10 @@ int main(int argc,char** argv) {
     auto* picture=static_cast<touch::Picture*>(window.findChild<QWidget*>("image"));
     auto* text=window.findChild<QPlainTextEdit*>("document");
     auto* message=window.findChild<QLabel*>("status");
+    auto* title=window.findChild<QLabel*>("title");
+    auto* count=window.findChild<QLabel*>("count");
     auto button=[&](const char* name) { return window.findChild<QAbstractButton*>(name); };
-    CHECK(list && text && picture && message);
+    CHECK(list && text && picture && message && title && count);
     CHECK(!touch::supportedLocation(QUrl("https://example.com/a.txt")));
     CHECK(!touch::supportedLocation(QUrl("file://nas/path/file.png")));
     CHECK(!touch::supportedLocation(QUrl("file:////nas/a.png")));
@@ -120,17 +122,24 @@ int main(int argc,char** argv) {
         CHECK(window.rect().contains(QRect(b->mapTo(&window,QPoint()),b->size())));
     }
     const auto next=button("next")->geometry();
+    const auto currentTitle=title->accessibleName();
+    const auto currentCount=count->text();
     for (int i=0;i<12;++i) {
         button("previous")->click();
+        CHECK(!message->isVisible() && picture->isVisible() && picture->hasImage());
+        CHECK(title->accessibleName()==currentTitle && count->text()==currentCount);
         button("next")->click();
     }
     button("previous")->click();
     CHECK(waitFor([&] {return text->isVisible();}));
     CHECK(!picture->hasImage() && button("next")->geometry()==next);
+    CHECK(title->accessibleName()==notes.fileName() && count->text()=="1 / 2");
     window.open({image,notes,image});
     CHECK(list->count()==2);
     window.hide();
     QApplication::processEvents();
+    CHECK(!picture->hasImage() && text->toPlainText().isEmpty());
+    QTest::qWait(160);
     CHECK(!picture->hasImage() && text->toPlainText().isEmpty());
     window.show();
     CHECK(waitFor([&] {return picture->hasImage();}));

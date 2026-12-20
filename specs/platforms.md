@@ -58,8 +58,11 @@ events or desktop test arguments. Android accepts content-provider grants.
 Ordinary remote URLs are rejected. The file list is session-only, holds up to
 64 unique URLs and clears independently of source files.
 
-One worker reads at a time. Superseded pending reads are discarded. Results
-require the current request number. Hiding or suspending drops decoded images,
+One worker handles both reading and thumbnail scaling. Superseded pending
+reads are discarded. Results require the current request number. While a new
+file loads, the previous preview and its labels stay together for up to 120 ms.
+Longer reads show the new filename and a loading message. Repeated navigation
+does not extend that delay. Hiding or suspending drops decoded images,
 text and thumbnails and invalidates pending output. Resuming reloads the
 selection. The list retains at most 2 MiB of decoded thumbnails. Raster input
 is bounded to 64 MiB, 100 million source pixels, 65,536 pixels per dimension,

@@ -35,12 +35,24 @@ deadline. All seven cases passed in three isolated groups of three, two and
 two, including native overlay composition, file copy, inspection, media and
 returning to Overview. The original deadline remains unchanged.
 
+The first full GPU run found a 22-pixel viewport shift during save errors,
+a single-column 420-pixel comparison picker, a stale backdrop color assertion
+and an outdated size expectation after compact saves. The last failure left
+the private fixture removing entries one at a time. Stopping that fixture
+interrupted two following cases. The test now cleans up in bulk, restores a
+legacy registry over 40 MiB and verifies the smaller rewrite plus all 5,120
+registrations after restart. The six focused cases and then all 63 GPU tests
+passed. A capture confirmed the error stays above the zoom controls.
+
 The host touch target passed at 100%, 125%, 150% and 200% display scale.
 The test exercises a pinch, a pan, navigation at fit, rapid replacements,
 hide and resume, invalid and oversized inputs, retention limits and palette
 changes. Inspected light and dark captures in portrait and landscape. A
 200% test originally injected a gesture below the virtual display. The test
 now uses visible coordinates and runs at both 100% and 200% in CTest.
+Switching rapidly keeps the previous preview, filename and position together
+until replacement. Hiding during the handoff also passed beyond the 120 ms
+loading delay. Updated captures matched the previous settled views.
 
 Windows, macOS and device SDKs were unavailable on this host. The native CI
 jobs and phone checks in [the platform guide](../docs/platforms.md) remain

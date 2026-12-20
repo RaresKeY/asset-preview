@@ -11,7 +11,6 @@
 #include <QStackedWidget>
 #include <QStyleHints>
 #include <QSvgRenderer>
-#include <QTimer>
 
 namespace touch {
 namespace {
@@ -60,6 +59,9 @@ Window::Window() {
     resize(390,780);
     QImageReader::setAllocationLimit(64);
     pool.setMaxThreadCount(1);
+    opening.setSingleShot(true);
+    opening.setInterval(120);
+    connect(&opening,&QTimer::timeout,this,&Window::showOpening);
     setStyleSheet(Theme::actions()+Theme::scrollBar()+QStringLiteral(R"(
         QToolButton { border: 1px solid transparent; background: transparent; border-radius: 13px; }
         QToolButton:focus { border-color: palette(highlight); }
@@ -251,8 +253,13 @@ void Window::open(const QList<QUrl>& urls) {
 void Window::cancel() {
     ++serial;
     pool.clear();
-    picture->setImage({});
-    text->clear();
+    opening.stop();
+    clearPreview();
+}
+
+void Window::clearPreview() {
+    if (picture->hasImage()) picture->setImage({});
+    if (!text->document()->isEmpty()) text->clear();
 }
 
 void Window::release() {
@@ -279,9 +286,14 @@ void Window::select(int row) {
     refresh();
 }
 
+void Window::updateLabels() {
+    title->setAccessibleName(selected<0?QString("Files"):list->item(selected)->text());
+    position->setText(selected>=0?QString("%1 / %2").arg(selected+1).arg(list->count()):
+                      list->count()==1?"1 file":QString("%1 files").arg(list->count()));
+    updateTitle();
+}
 void Window::updateTitle() {
-    const auto name=selected<0?QString("Files"):list->item(selected)->text();
-    title->setAccessibleName(name);
+    const auto name=title->accessibleName();
     title->setText(title->fontMetrics().elidedText(name,Qt::ElideMiddle,qMax(0,title->width()-2*title->margin())));
 }
 void Window::resizeEvent(QResizeEvent* event) {
@@ -305,14 +317,18 @@ void Window::refresh() {
     prev->setEnabled(selected>0);
     next->setEnabled(selected+1<list->count());
     position->setFixedWidth(viewing?66:90);
-    position->setText(viewing?QString("%1 / %2").arg(selected+1).arg(list->count()):
-                      list->count()==1?"1 file":QString("%1 files").arg(list->count()));
     layout()->activate();
-    updateTitle();
-    if (!viewing || asleep || !isVisible()) return;
-    cancel();
-    pages->setCurrentWidget(message);
-    message->setText("Opening…");
+    if (!viewing || asleep || !isVisible()) {
+        updateLabels();
+        return;
+    }
+    ++serial;
+    pool.clear();
+    // Keep the displayed file, title and count together through quick switches.
+    // Repeated input must not postpone feedback for a slow read indefinitely.
+    if (pages->currentWidget()==picture || pages->currentWidget()==text) {
+        if (!opening.isActive()) opening.start();
+    } else showOpening();
     const auto url=list->item(selected)->data(location).toUrl();
     // One active read and at most one pending request. A late result may never
     // replace a newer selection or repopulate a hidden window.
@@ -320,28 +336,44 @@ void Window::refresh() {
         if (ticket!=serial) return;
         auto result=read(url);
         if (ticket!=serial) return;
-        QMetaObject::invokeMethod(this,[this,ticket,doc=std::move(result)]() mutable {
-            if (ticket==serial) finish(std::move(doc));
+        QImage thumbnail;
+        if (!result.image.isNull())
+            thumbnail=result.image.scaled(144,108,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+        if (ticket!=serial) return;
+        QMetaObject::invokeMethod(this,[this,ticket,doc=std::move(result),small=std::move(thumbnail)]() mutable {
+            if (ticket==serial) finish(std::move(doc),std::move(small));
         },Qt::QueuedConnection);
     });
 }
 
-void Window::finish(Document doc) {
+void Window::showOpening() {
+    updateLabels();
+    message->setText("Opening…");
+    pages->setCurrentWidget(message);
+    clearPreview();
+}
+
+void Window::finish(Document doc,QImage small) {
+    opening.stop();
+    updateLabels();
     auto* entry=list->item(selected);
     const auto key=entry->data(Library::PreviewRow::ThumbnailId).toString();
     thumbs.remove(key);
     if (!doc.error.isEmpty()) {
+        clearPreview();
         message->setText(doc.error);
+        pages->setCurrentWidget(message);
         entry->setData(Qt::AccessibleDescriptionRole,doc.error);
         return;
     }
     entry->setData(Qt::AccessibleDescriptionRole,doc.detail);
     if (doc.image.isNull()) {
+        if (picture->hasImage()) picture->setImage({});
         text->setPlainText(doc.text);
         pages->setCurrentWidget(text);
         return;
     }
-    auto small=doc.image.scaled(144,108,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+    if (!text->document()->isEmpty()) text->clear();
     if (!small.isNull()) thumbs.insert(key,new QImage(small),int(small.sizeInBytes()));
     picture->setImage(std::move(doc.image));
     pages->setCurrentWidget(picture);

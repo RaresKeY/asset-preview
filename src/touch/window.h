@@ -2,6 +2,7 @@
 #include <QCache>
 #include <QImage>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 #include <QWidget>
 #include <atomic>
@@ -32,9 +33,12 @@ private:
     void select(int row);
     void release();
     void refresh();
-    void finish(Document doc);
+    void showOpening();
+    void finish(Document doc,QImage thumbnail);
+    void updateLabels();
     void updateTitle();
     void updateZoom();
+    void clearPreview();
     void cancel();
 
     QStackedWidget* pages;
@@ -45,6 +49,7 @@ private:
     QLabel *title,*position,*message;
     QAbstractButton *back,*add,*clear,*prev,*next,*out,*fit,*in;
     QThreadPool pool;
+    QTimer opening;
     QCache<QString,QImage> thumbs{2*1024*1024};
     std::atomic<quint64> serial{0};
     int selected=-1;

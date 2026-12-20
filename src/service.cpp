@@ -96,7 +96,7 @@
 #include "window_placement.h"
 #include <QShortcut>
 #include <QSignalBlocker>
-#include <QStatusBar>
+#include "preview_status.h"
 #include <QStandardItemModel>
 #include <QTime>
 #include <QUrl>
@@ -3882,10 +3882,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     connect(explorer,&QTreeWidget::currentItemChanged,this,[openExplorerItem](QTreeWidgetItem* item,QTreeWidgetItem*) { openExplorerItem(item,false); });
     connect(explorer,&QTreeWidget::itemClicked,this,[openExplorerItem](QTreeWidgetItem* item,int) { openExplorerItem(item,false); });
     connect(explorer,&QTreeWidget::itemActivated,this,[openExplorerItem](QTreeWidgetItem* item,int) { openExplorerItem(item,true); });
-    statusBar()->hide(); statusBar()->setSizeGripEnabled(false);
-    connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
-        statusBar()->setVisible(!message.isEmpty() && !isFullScreen());
-    });
+    feedback=new PreviewStatus(previewBody);
     connect(addButton,&QToolButton::clicked,this,[this] {
         QJsonArray paths;
         const QString filters=QString(preview::richBackends?
@@ -4263,8 +4260,6 @@ void PreviewWindow::styleChrome() {
         QMenuBar::item:selected { background:palette(midlight); }
         QMenuBar::item:pressed { background:palette(mid); }
     )");
-    statusBar()->setStyleSheet("QStatusBar {color:palette(placeholder-text);background:palette(alternate-base);"
-                              "border-top:1px solid palette(mid);padding:1px 5px;}");
     projectTools->setStyleSheet(controls);
 
     explorer->viewport()->setCursor(Qt::PointingHandCursor);
@@ -4497,7 +4492,7 @@ void PreviewWindow::fullscreenChanged() {
     menuBar()->setVisible(!full);
     findChild<QToolBar*>("previewToolbar")->setVisible(!full);
     explorer->setVisible(!full && explorerToggle->isChecked());
-    statusBar()->setVisible(!full && !statusBar()->currentMessage().isEmpty());
+    feedback->sync();
     for (const auto& entry:service->entries) if (entry->card) {
         auto* card=static_cast<PreviewCard*>(entry->card);
         card->setFullscreen(full);
@@ -4566,6 +4561,7 @@ QJsonObject PreviewWindow::presentation() const {
         {"agent",sidebar},{"codex",sidebar},
         {"codex_fraction",codexFraction},
         {"reference_controls",referenceControls()},
+        {"status_visible",feedback->isVisible()},
         {"notice",fullscreenNotice->describe(const_cast<PreviewWindow*>(this))}};
 }
 QJsonObject PreviewWindow::referenceControls() const {
@@ -4596,7 +4592,10 @@ QJsonObject PreviewWindow::referenceControls() const {
     }
     return controls;
 }
-void PreviewWindow::composeNotice(QPainter& painter) { fullscreenNotice->compose(painter,this); }
+void PreviewWindow::composeNotice(QPainter& painter) {
+    feedback->compose(painter,this);
+    fullscreenNotice->compose(painter,this);
+}
 void PreviewWindow::present(bool activate) {
     // Repeated GUI requests must not undo maximized/fullscreen or desktop placement.
     const bool wasVisible=isVisible();
@@ -4784,7 +4783,6 @@ void PreviewWindow::arrange(const QStringList& ids) {
     const int inset=0;
     previewBody->layout()->setContentsMargins(inset,inset,inset,inset);
     grid->setSpacing(3);
-    statusBar()->setVisible(!isFullScreen() && !statusBar()->currentMessage().isEmpty());
     for(const auto& id:ids) {
         const auto e=service->entries.value(id);
         if(e && e->view && e->card && e->config["kind"]=="image")
@@ -4892,6 +4890,7 @@ void PreviewWindow::arrange(const QStringList& ids) {
         if (entry && entry->surface && playbackKind(entry->config["kind"].toString()))
             entry->surface->setFocus(Qt::OtherFocusReason);
     }
+    if (!feedback->currentMessage().isEmpty()) feedback->sync();
     if (fullscreenNotice->isVisible()) fullscreenNotice->raise();
 }
 void PreviewWindow::createCard(Entry& e) {
@@ -5417,8 +5416,7 @@ bool PreviewWindow::eventFilter(QObject* object,QEvent* event) {
     return QMainWindow::eventFilter(object,event);
 }
 void PreviewWindow::reportError(const QString& error) {
-    statusBar()->setVisible(true);
-    statusBar()->showMessage(error,5000);
+    feedback->showMessage(error,5000);
 }
 bool PreviewWindow::terminalFocus() const { return codexPanel && codexPanel->ownsFocus(); }
 void PreviewWindow::openCodex() {
@@ -5503,9 +5501,9 @@ void PreviewWindow::saveScreenshot(const QString& id,bool clipboard,bool wholeWi
     QImage capture=wholeWindow?captureWindow():entry->view->snapshot();
     if (!wholeWindow) if (auto* image=dynamic_cast<ImageView*>(entry->view)) capture=image->pixels();
     if (capture.isNull()) { reportError("This preview is not ready for a screenshot."); return; }
-    if (clipboard) { QGuiApplication::clipboard()->setImage(capture); statusBar()->showMessage("Image copied to clipboard",4000); return; }
+    if (clipboard) { QGuiApplication::clipboard()->setImage(capture); feedback->showMessage("Image copied to clipboard",4000); return; }
     QString error; const auto path=saveReferencePng(capture,wholeWindow?"window":id,error);
-    if (path.isEmpty()) reportError(error); else statusBar()->showMessage("Screenshot saved: "+path,7000);
+    if (path.isEmpty()) reportError(error); else feedback->showMessage("Screenshot saved: "+path,7000);
 }
 
 void PreviewWindow::cameraViews(QMenu* menu,const QString& id) {
@@ -5556,7 +5554,7 @@ void PreviewWindow::addOriginalFileActions(QMenu* menu,const QString& id) {
         mime->setData("application/x-kde-cutselection","0");
         mime->setData("x-special/gnome-copied-files","copy\n"+encoded);
         QGuiApplication::clipboard()->setMimeData(mime);
-        statusBar()->showMessage("Copied original file: "+url.fileName(),4000);
+        feedback->showMessage("Copied original file: "+url.fileName(),4000);
     });
     connect(reveal,&QAction::triggered,this,[this,reveal,sourceUrl] {
         const auto url=sourceUrl(reveal);

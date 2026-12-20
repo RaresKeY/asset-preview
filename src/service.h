@@ -33,6 +33,7 @@ class QToolButton;
 class QDockWidget;
 class InspectionPanel;
 class FullscreenNotice;
+class PreviewStatus;
 class CodexPanel;
 class Service;
 class OverviewGrid;
@@ -238,6 +239,7 @@ private:
     InspectionPanel* inspectionPanel = nullptr;
     QAction* inspectAction = nullptr;
     QAction* fullscreenAction = nullptr;
+    PreviewStatus* feedback=nullptr;
     FullscreenNotice* fullscreenNotice = nullptr;
     bool fullscreenFocus = false, fullscreenMode = false;
     bool thumbnailWatchScheduled=false,thumbnailPrepareScheduled=false;
