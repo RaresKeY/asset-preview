@@ -44,7 +44,11 @@ registration on each press. Closing either image disables the shortcut. Each
 image retains its own zoom and pan.
 Checking shortcut availability leaves both registrations untouched, including unpaired previews of any kind.
 Wheel zoom anchors at the pointer, drag pans, and double click/Fit restores the
-fit. Zoom and viewport-normalized pan persist per registration, separate from
+fit. An image card at least 125 px tall reserves a 38 or 46 px bottom
+strip outside fullscreen. At 600 px wide it also offers minus and plus
+controls in 1.25× steps. The center readout reports zoom relative to fit.
+Click it to restore fit and center. Zoom and viewport-normalized pan persist
+per registration, separate from
 remembered defaults. Anti-aliasing and checker/dark/light backgrounds are
 display choices. The checker fills the image bounds, with a solid dark matte
 outside the image. Panning and zooming keep the checker anchored to the viewport.

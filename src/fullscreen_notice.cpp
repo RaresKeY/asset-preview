@@ -15,7 +15,7 @@ FullscreenNotice::FullscreenNotice(QWidget* parent) : QFrame(parent), slide(this
     setObjectName("fullscreenNotice"); setNativeOverlay(this);
     setAccessibleName("Full screen. Press Esc or F11 to exit.");
     setStyleSheet(Theme::overlay()+
-        "QFrame#fullscreenNotice {background:#191f2b;border:1px solid #536484;border-radius:10px;}"
+        "QFrame#fullscreenNotice {background:#1e1e21;border:1px solid #536484;border-radius:10px;}"
         "QToolButton {padding:8px 12px;border-color:#536484;}");
     auto* row=new QHBoxLayout(this); row->setContentsMargins(18,12,18,12); row->setSpacing(16);
     auto* label=new QLabel("Full screen",this);

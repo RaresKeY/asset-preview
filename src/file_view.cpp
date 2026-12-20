@@ -385,9 +385,9 @@ public:
         frame.setBottomMargin(0);
         document()->rootFrame()->setFrameFormat(frame);
         const bool d=dark(this);
-        const QColor pageColor(d?"#181e29":"#ffffff"),textColor(d?"#dce4f4":"#27344c");
-        const QColor codeColor(d?"#10151d":"#f2f5fa");
-        const QColor inlineColor(d?"#2c394f":"#e5ecf9");
+        const QColor pageColor=palette().base().color(),textColor=palette().text().color();
+        const QColor codeColor(d?"#0c0c0e":"#f6f6f7");
+        const QColor inlineColor(d?"#323236":"#ececef");
         auto surface=viewport()->palette(); surface.setColor(QPalette::Base,pageColor); surface.setColor(QPalette::Window,pageColor);
         viewport()->setPalette(surface);
         frame.setBackground(pageColor); document()->rootFrame()->setFrameFormat(frame);

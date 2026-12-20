@@ -247,6 +247,9 @@ QString ProjectGrid::adjacentHovered(int delta) const {
 }
 void ProjectGrid::attach(const QString& id,QWidget* card) {
     for (auto& slot:panesById) if (slot.current==id) {
+        // Promoting a mounted pane to a native window can hide it on Wayland.
+        // Restore the pane before exposing its embedded GL surface.
+        if (isVisible() && slot.pane->isHidden()) slot.pane->show();
         bool layoutChanged=false;
         if (slot.card!=card || card->parentWidget()!=slot.pane) {
             detach(slot);

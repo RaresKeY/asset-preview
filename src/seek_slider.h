@@ -27,10 +27,10 @@ protected:
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); painter.setPen(Qt::NoPen);
         const double span=std::max(1,width()-10), middle=height()/2.0;
         const int offset=QStyle::sliderPositionFromValue(minimum(),maximum(),sliderPosition(),int(span),option.upsideDown);
-        painter.setBrush(QColor("#44516b")); painter.drawRoundedRect(QRectF(5,middle-1.5,span,3),1.5,1.5);
-        painter.setBrush(isEnabled()?Theme::overlayAccent:QColor("#748196"));
+        painter.setBrush(QColor("#505055")); painter.drawRoundedRect(QRectF(5,middle-1.5,span,3),1.5,1.5);
+        painter.setBrush(isEnabled()?Theme::overlayAccent:QColor("#7c7c82"));
         painter.drawRoundedRect(option.upsideDown?QRectF(5+offset,middle-1.5,span-offset,3):QRectF(5,middle-1.5,offset,3),1.5,1.5);
-        if ((underMouse() || hasFocus() || isSliderDown()) && isEnabled()) painter.setBrush(QColor("#edf2ff"));
+        if ((underMouse() || hasFocus() || isSliderDown()) && isEnabled()) painter.setBrush(QColor("#f7f6f5"));
         painter.drawEllipse(QPointF(5+offset,middle),4.5,4.5);
         if (hasFocus()) {
             painter.setBrush(Qt::NoBrush); painter.setPen(QPen(Theme::overlayAccent,1,Qt::DotLine));
@@ -54,7 +54,7 @@ private:
         QStyleOptionSlider option; initStyleOption(&option);
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const QRectF area=QRectF(rect()).adjusted(5,4,-5,-4);
-        painter.setPen(Qt::NoPen); painter.setBrush(QColor("#101722"));
+        painter.setPen(Qt::NoPen); painter.setBrush(QColor("#101012"));
         painter.drawRoundedRect(QRectF(rect()).adjusted(0,1,0,-1),4,4);
         const double fraction=maximum()>minimum()?double(sliderPosition()-minimum())/(maximum()-minimum()):0;
         const double playhead=area.left()+(option.upsideDown?1-fraction:fraction)*area.width();
@@ -63,7 +63,7 @@ private:
         painter.setRenderHint(QPainter::Antialiasing,false);
         for (int ch=0;ch<2;++ch) {
             const double middle=area.top()+area.height()*(ch==0?.25:.75);
-            painter.setPen(QPen(QColor("#303e48"),1)); painter.drawLine(QPointF(area.left(),middle),QPointF(area.right(),middle));
+            painter.setPen(QPen(QColor("#3c3c40"),1)); painter.drawLine(QPointF(area.left(),middle),QPointF(area.right(),middle));
             for (int column=0;column<columns;++column) {
                 const int from=column*AudioWaveform::binCount/columns;
                 const int to=std::min(AudioWaveform::binCount,std::max(from+1,(column+1)*AudioWaveform::binCount/columns));

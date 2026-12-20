@@ -13,6 +13,10 @@ play/pause, restart, elapsed/duration, seek, mute and loop. Keyboard playback
 shortcuts match video; audio retains its persistent framed controls
 and condensed layout. A simple row of rounded green bars sits centered near the
 bottom of the preview, above the transport, with the filename and status above it.
+Large cards also show sample rate and channel count when known. Opening a
+track from Overview gives the player keyboard focus so Space controls playback.
+On departure the thumbnail uses the completed waveform when available, merging
+channel peaks into a single envelope. It never starts a decoder for a cover.
 Bars rise from one shared bottom baseline and show recent mean stereo energy from
 left (oldest) to right (newest). They have no glow, ribbons, central badge or
 frequency labels. Measurements come from metadata-only FFmpeg `astats` (channel

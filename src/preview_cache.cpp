@@ -193,7 +193,7 @@ struct PreviewCache::Impl {
         index.remove(i->key);
         items.erase(i);
     }
-    void insert(QString key,CachedPayload payload,bool thumb) {
+    void insert(QString key,CachedPayload payload,bool thumb,bool optional=false) {
         const auto size=payload.bytes();
         if (key.isEmpty() || size<=0 || size>(thumb?ThumbnailLimit:ItemLimit)) {
             ++rejected; diagnostics.record("ram","reject",key,size,"item_limit"); return;
@@ -204,7 +204,7 @@ struct PreviewCache::Impl {
         while (!items.empty() && (bytes+size>RamLimit || items.size()>=EntryLimit || (thumb && thumbnailBytes+size>ThumbnailRamLimit))) {
             auto victim=items.end();
             const bool thumbQuota=thumb && thumbnailBytes+size>ThumbnailRamLimit;
-            if (thumbQuota) {
+            if (thumbQuota || optional) {
                 victim=std::find_if(items.begin(),items.end(),[this](const Item& i) { return i.thumbnail && !isProtected(i.key); });
                 if (victim==items.end() && incomingProtected)
                     victim=std::find_if(items.begin(),items.end(),[](const Item& i) { return i.thumbnail; });
@@ -313,6 +313,15 @@ QImage PreviewCache::thumbnail(const QString& key,QSize bound) {
 QImage PreviewCache::peekThumbnail(const QString& key) const {
     const auto i=d->find(key);
     return i!=d->items.end() && i->thumbnail?i->payload.image:QImage{};
+}
+QImage PreviewCache::peekDetail(const QString& key) const {
+    return peekThumbnail(QStringLiteral("detail/")+key);
+}
+void PreviewCache::putDetail(const QString& key,QImage image) {
+    if (key.isEmpty() || image.isNull() || lowMemory() || image.width()>DetailSize.width() ||
+        image.height()>DetailSize.height() || peekThumbnail(key).isNull()) return;
+    // Detail is unprotected, RAM-only and may only displace other expendable thumbnails.
+    d->insert(QStringLiteral("detail/")+key,{std::move(image),{},{}},true,true);
 }
 void PreviewCache::putThumbnail(const QString& key,QImage image,QSize bound,bool retainInRam) {
     if (key.isEmpty() || image.isNull()) return;

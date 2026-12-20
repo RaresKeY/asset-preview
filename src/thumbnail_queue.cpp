@@ -102,6 +102,7 @@ void ThumbnailQueue::setItemKey(int index,const QString& nextKey) {
                 // Prune superseded identities immediately once the last owner leaves.
                 const QString stale=st.key;
                 indicesByKey.erase(it);
+                detailAttempts.remove(stale);
                 failed.remove(stale);
                 warmed.remove(stale);
             }
@@ -144,7 +145,7 @@ void ThumbnailQueue::reconcileInFlight() {
         if (job.cancelled->load(std::memory_order_relaxed)) continue;
         bool fg=false;
         const auto owner=findJobOwner(job.key,job.id,false,job.foreground,fg);
-        if (owner.isEmpty()) job.cancelled->store(true,std::memory_order_release);
+        if (owner.isEmpty() || (job.detailOnly && (!fg || !wantDetail))) job.cancelled->store(true,std::memory_order_release);
         else { job.id=owner; job.foreground=fg; }
     }
     if (process && !cancelled) {
@@ -262,12 +263,18 @@ void ThumbnailQueue::setItems(const QList<Item>& next) {
     syncProtectedThumbnails();
     schedule();
 }
-void ThumbnailQueue::demand(QStringList front,QStringList next,QSet<QString> omit,bool active,bool background) {
-    const bool navigation=visible!=front || nearby!=next || excluded!=omit || enabled!=active;
+void ThumbnailQueue::demand(QStringList front,QStringList next,QSet<QString> omit,bool active,bool background,bool detail) {
+    // Up to 48 detail and base pairs fit the existing 16 MiB thumbnail budget.
+    detail=detail && active && front.size()<=48;
+    const bool navigation=detail!=wantDetail || visible!=front || nearby!=next || excluded!=omit || enabled!=active;
     const bool changedDemand=navigation || warm!=background;
     if (!changedDemand) return;
     ++stateGeneration;
-    if (navigation) backgroundSuppressed=false;
+    if (navigation) {
+        backgroundSuppressed=false;
+        detailAttempts.clear();
+    }
+    wantDetail=detail;
     const auto oldVisibleSet=std::move(visibleSet);
     const auto oldNearbySet=std::move(nearbySet);
     const auto oldExcluded=std::move(excluded);
@@ -306,6 +313,7 @@ void ThumbnailQueue::refresh(bool reset) {
     for (auto& st:states) { st.dirty=true; st.hydrated=false; }
     if (reset) {
         backgroundSuppressed=true;
+        detailAttempts.clear();
         failed.clear(); warmed.clear();
         for (auto& job:decodes) job.cancelled->store(true,std::memory_order_release);
         cancelRender(false);
@@ -514,9 +522,22 @@ void ThumbnailQueue::work() {
     if (!backgroundAllowed()) return;
     const qint64 quietMs=quiet.elapsed();
     if (quietMs<BackgroundDelay) {
-        if (backBucketsDirty?hasAnyBackgroundCandidate():hasPendingBackground())
+        if (wantDetail || (backBucketsDirty?hasAnyBackgroundCandidate():hasPendingBackground()))
             schedule(std::max(1,BackgroundDelay-int(quietMs)),false);
         return;
+    }
+    // A warm disk hit paints immediately. Refine it once after scrolling stops,
+    // using the same two worker slots and the same source identity checks.
+    if (wantDetail) for (int idx:frontOrder) {
+        if (int(decodes.size())>=ImageWorkers) break;
+        const auto& item=items[idx];
+        const auto& key=states[size_t(idx)].key;
+        if (item.kind!="image" || key.isEmpty() || detailAttempts.contains(key) ||
+            inFlight(key) || !cache->peekDetail(key).isNull()) continue;
+        const auto base=cache->peekThumbnail(key);
+        if (base.width()<preview::PreviewCache::ThumbnailWidth && base.height()<preview::PreviewCache::ThumbnailHeight) continue;
+        decode(item,key,true,true);
+        if (!enabled || stateGeneration!=gen) return;
     }
     if (backBucketsDirty) rebuildBackBuckets();
 
@@ -621,16 +642,18 @@ void ThumbnailQueue::publish(const QString& key,QSize bound,const QImage& image)
         }
     }
 }
-void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
+void ThumbnailQueue::decode(const Item& item,const QString& key,bool front,bool detailOnly) {
     const auto token=std::make_shared<std::atomic_bool>(false);
     const uint64_t serial=nextDecodeSerial++;
-    decodes.push_back({serial,item.id,key,front,token});
+    const bool refine=front && wantDetail;
+    if (refine) detailAttempts.insert(key);
+    decodes.push_back({serial,item.id,key,front,detailOnly,token});
     peakImages=std::max(peakImages,int(decodes.size()));
     const auto source=preview::sourceFingerprint(item.path);
     const auto life=alive;
     const QSize bound=item.bound();
     const QString path=item.path;
-    pool.start(QRunnable::create([this,life,serial,key,path,bound,source,token] {
+    pool.start(QRunnable::create([this,life,serial,key,path,bound,source,token,refine,detailOnly] {
 #ifdef _WIN32
         ::SetThreadPriority(::GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
         const int nice=10;
@@ -642,10 +665,14 @@ void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
         const int nice=::getpriority(PRIO_PROCESS,0);
 #endif
         QElapsedTimer timer; timer.start();
-        QImage image;
+        QImage image,detail;
         bool raced=false;
         if (!token->load(std::memory_order_acquire) && source.exists) {
-            image=smallImage(path,bound);
+            image=smallImage(path,refine?preview::PreviewCache::DetailSize:bound);
+            if (refine && (image.width()>bound.width() || image.height()>bound.height())) {
+                detail=image;
+                if (!detailOnly) image=image.scaled(bound,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+            }
             const auto after=preview::sourceFingerprint(path);
             if (token->load(std::memory_order_acquire)) {
                 image={};
@@ -656,15 +683,15 @@ void ThumbnailQueue::decode(const Item& item,const QString& key,bool front) {
         }
         const auto elapsed=timer.nsecsElapsed()/1000;
         if (!life->load(std::memory_order_acquire)) return;
-        QMetaObject::invokeMethod(this,[this,life,serial,key,token,raced,elapsed,nice,image=std::move(image)]() mutable {
+        QMetaObject::invokeMethod(this,[this,life,serial,key,token,raced,elapsed,nice,image=std::move(image),detailOnly,detail=std::move(detail)]() mutable {
             if (!life->load(std::memory_order_relaxed)) return;
-            finishDecode(serial,key,token,raced,elapsed,nice,std::move(image));
+            finishDecode(serial,key,token,raced,elapsed,nice,std::move(image),detailOnly,std::move(detail));
         },Qt::QueuedConnection);
     }));
     notify();
 }
 void ThumbnailQueue::finishDecode(uint64_t serial,const QString& key,const std::shared_ptr<std::atomic_bool>& token,
-    bool raced,qint64 elapsed,int nice,QImage image) {
+    bool raced,qint64 elapsed,int nice,QImage image,bool detailOnly,QImage detail) {
     QString ownerId;
     bool wasFront=false;
     for (auto it=decodes.begin();it!=decodes.end();++it) {
@@ -682,17 +709,30 @@ void ThumbnailQueue::finishDecode(uint64_t serial,const QString& key,const std::
     if (!wasCancelled && !raced)
         validOwner=resolveCompletionOwner(key,ownerId,false,bound,actualFront);
     const bool valid=!wasCancelled && !raced && !image.isNull() && !validOwner.isEmpty();
-    if (valid) {
+    if (valid && !detailOnly) {
         failed.remove(key);
         ++decoded;
-    } else if (!wasCancelled && !raced && image.isNull() && !validOwner.isEmpty()) {
+    } else if (!detailOnly && !wasCancelled && !raced && image.isNull() && !validOwner.isEmpty()) {
         failed.insert(key);
     }
     if (cache) {
-        cache->observe("thumbnail",valid?"generated":image.isNull()?"skipped":"discarded",key,image.sizeInBytes(),
+        cache->observe("thumbnail",valid?(detailOnly?"refined":"generated"):image.isNull()?"skipped":"discarded",key,image.sizeInBytes(),
             valid?(actualFront?"visible":"background_image"):wasCancelled?"cancelled":"bounded_or_replaced",elapsed,{{"nice",nice}});
     }
-    if (valid) publish(key,bound,image);
+    if (valid && !detailOnly) publish(key,bound,image);
+    if (valid && !detail.isNull() && actualFront && wantDetail && protectedKeys.contains(key)) {
+        cache->putDetail(key,std::move(detail));
+        if (!cache->peekDetail(key).isNull()) {
+            ++refined;
+            const auto aliases=indicesByKey.value(key);
+            const auto gen=stateGeneration;
+            for (const int idx:aliases) {
+                if (!changed || gen!=stateGeneration) break;
+                const auto id=items[idx].id;
+                if (visibleSet.contains(id)) changed(id,key);
+            }
+        }
+    }
     notify();
     schedule(valid?1:25,false);
 }
@@ -799,7 +839,7 @@ QSet<QString> ThumbnailQueue::loadingIds() const {
         }
     };
     for (const auto& job:decodes)
-        if (!job.cancelled->load(std::memory_order_relaxed)) addAliases(job.id,job.key);
+        if (!job.detailOnly && !job.cancelled->load(std::memory_order_relaxed)) addAliases(job.id,job.key);
     if (process && !cancelled) addAliases(renderId,renderKey);
     return ids;
 }
@@ -831,6 +871,6 @@ QJsonObject ThumbnailQueue::metrics() const {
         {"visible_ready",ready},{"foreground_active",enabled && !ready},
         {"image_worker_limit",ImageWorkers},{"image_workers",images},{"image_peak",peakImages},{"render_worker_limit",1},
         {"worker_id",renderId},{"worker_pid",process?double(process->processId()):0},{"worker_nice",19},
-        {"rendered",rendered},{"decoded",decoded},{"renderer",lastRenderer},{"render_error",lastError},
+        {"rendered",rendered},{"decoded",decoded},{"refined",refined},{"renderer",lastRenderer},{"render_error",lastError},
         {"warming",warm && !backgroundSuppressed},{"enabled",enabled},{"targets",items.size()},{"thumbnail_width",256},{"thumbnail_height",160}};
 }

@@ -34,7 +34,7 @@ QIcon icon(QWidget* widget,QStyle::StandardPixmap glyph) {
     for (const auto mode:{QIcon::Normal,QIcon::Disabled}) {
         auto image=widget->style()->standardIcon(glyph).pixmap(QSize(16,16),widget->devicePixelRatioF());
         QPainter painter(&image); painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(image.rect(),mode==QIcon::Disabled?QColor("#748196"):QColor("#edf2ff")); painter.end();
+        painter.fillRect(image.rect(),mode==QIcon::Disabled?QColor("#7c7c82"):QColor("#f7f6f5")); painter.end();
         result.addPixmap(image,mode);
     }
     return result;
@@ -112,12 +112,12 @@ AnimationControls::AnimationControls(QWidget* parent) : QFrame(parent) {
     // Match the existing dark preview overlays even under a light desktop theme.
     setStyleSheet(Theme::overlay()+R"(
         QComboBox, QAbstractSpinBox {
-            color:#edf2ff; background:#242d3e; border:1px solid #46546c; border-radius:6px; padding:2px;
+            color:#f7f6f5; background:#29292d; border:1px solid #49494f; border-radius:6px; padding:2px;
         }
-        QComboBox:hover, QAbstractSpinBox:hover { border-color:#7386a9; }
-        QComboBox:focus, QAbstractSpinBox:focus { border-color:#9bbaff; }
-        QComboBox:disabled, QAbstractSpinBox:disabled { color:#78869c; }
-        QComboBox QAbstractItemView {color:#edf2ff; background:#191f2b; selection-background-color:#354f80; selection-color:white;}
+        QComboBox:hover, QAbstractSpinBox:hover { border-color:#838388; }
+        QComboBox:focus, QAbstractSpinBox:focus { border-color:#ffa16e; }
+        QComboBox:disabled, QAbstractSpinBox:disabled { color:#7c7c83; }
+        QComboBox QAbstractItemView {color:#f7f6f5; background:#1e1e21; selection-background-color:#754026; selection-color:white;}
         QToolButton { padding:3px; }
     )");
     stepped->setCursor(Qt::PointingHandCursor); clips->setCursor(Qt::PointingHandCursor);

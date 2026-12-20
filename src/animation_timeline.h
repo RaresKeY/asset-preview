@@ -72,7 +72,7 @@ protected:
         auto xAt=[&](double frame) { return 5+span*(frames>0?frame/frames:0); };
         const double shown=shownPosition();
         const double head=5+span*(duration>0?shown/duration:0);
-        const QColor accent=isEnabled()?Theme::overlayAccent:QColor("#748196");
+        const QColor accent=isEnabled()?Theme::overlayAccent:QColor("#7c7c82");
         if (height()>20) {
             const int ruler=fontMetrics().height()+10;
             const double labelWidth=std::max(48,fontMetrics().horizontalAdvance(QString::number(std::ceil(frames),'f',0))+18);
@@ -92,7 +92,7 @@ protected:
             p.setPen(QColor("#394357")); p.drawLine(0,ruler,width(),ruler);
             // Individual sample ticks are shown only when distinguishable.
             if (frames>0 && span/frames>=5) {
-                p.setPen(QColor("#748196"));
+                p.setPen(QColor("#7c7c82"));
                 for (int frame=0;frame<=frames;++frame)
                     p.drawLine(QPointF(xAt(frame),height()-8),QPointF(xAt(frame),height()-3));
             }

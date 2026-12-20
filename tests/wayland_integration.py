@@ -121,9 +121,11 @@ class WaylandIntegration(unittest.TestCase):
         xt.XTestFakeKeyEvent.argtypes=[pointer,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
         display=x.XOpenDisplay(self.outer_display.encode());self.assertTrue(display)
         self.addCleanup(x.XCloseDisplay,display)
-        def key(name,pressed):xt.XTestFakeKeyEvent(display,x.XKeysymToKeycode(display,x.XStringToKeysym(name.encode())),pressed,0)
+        def key(name,pressed):
+            xt.XTestFakeKeyEvent(display,x.XKeysymToKeycode(display,x.XStringToKeysym(name.encode())),pressed,0)
+            x.XFlush(display)
         def press(name):
-            key(name,1);key(name,0);x.XFlush(display);time.sleep(.05)
+            key(name,1);key(name,0);time.sleep(.05)
         return key,press
 
     def test_copy_original_file(self):
@@ -152,7 +154,7 @@ class WaylandIntegration(unittest.TestCase):
         key,press=self.compositor_keys()
         def picker():return client.rpc({'method':'list'})['presentation']['comparison_picker']
         def open_picker():
-            key('Alt_L',1);press('v');key('Alt_L',0);x.XFlush(display);time.sleep(.15);press('c')
+            key('Alt_L',1);press('v');key('Alt_L',0);time.sleep(.15);press('c')
             return eventually(lambda:picker() if picker()['visible'] else None)
         colors={}
         for i in range(4):

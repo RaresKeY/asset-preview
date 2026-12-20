@@ -120,8 +120,9 @@ the latest close or notification-dismiss action, restoring affected previews
 with their positions, display options and inspection state as well as any
 incoming notifications dismissed or pruned by that action in their original
 order. The history retains configuration and notice targets only.
-Live cards have a top-right checkbox. Overview and Gallery put the same
-control beside each file caption. The checks form a session-only close selection. Checkbox clicks and Ctrl+clicks on content toggle
+Live cards put a selection control in the action row. Image cards move it to
+the bottom strip when space permits. Overview and Gallery show the same
+control beside file captions on hover, keyboard focus or selection. The checks form a session-only close selection. Checkbox clicks and Ctrl+clicks on content toggle
 one preview; Shift+click selects the inclusive registration-order range from
 the last toggled preview, including off-page entries. Ctrl+Shift adds that range
 to the checked set. Ordinary content clicks also set the range anchor; without
@@ -130,7 +131,7 @@ ordinary content interactions, opening a tile and layout changes preserve the
 checked set and continue to target the ordinary active preview independently.
 In overview, Ctrl+Space toggles the keyboard target; live checkboxes use native
 Tab/Space focus. The toolbar shows Close selected with its count when anything
-is checked, and Close All otherwise. File > Close Selected Previews is always
+is checked. File > Close Selected Previews is always
 available and disabled for an empty selection; File > Close All remains separate.
 Narrow windows keep the selected-close action visible with a compact count.
 Batch close validates all IDs, saves once before unloading, and reconciles once;
@@ -165,13 +166,15 @@ Projection and up-axis/horizon conventions follow the source camera. Sync can be
 disabled for independent views. Comparison and sync preference survive restart;
 closing a compared preview or choosing a normal layout ends comparison.
 
-Spatial and media cards allocate the full surface to content, with separate native overlays:
-text-width title at top left, fit/reset/options/remove/selection checkbox at top right for 3D views, text-width status
-below the title, and a triangle count at bottom left for loaded 3D views. The
-single global toolbar owns navigation, grid size and Close all / Close selected. Live status, waiting/errors/building and enabled
-triangle counts stay visible. Cards use 6-pixel insets and a 34-pixel title/control row. The main toolbar uses
-32-pixel controls. Narrow cards move fit/reset/remove into the menu. Fit preserves angle and fits the bounds;
-Reset restores the initial three-quarter angle, framing and zoom. Long title/status text elides within the card.
+Spatial and media controls sit on dark native surfaces. A 34 px row
+combines title, status where it fits and actions. Longer statuses can use
+a separate badge. Loaded 3D views can show triangle counts at bottom left.
+Images reserve a bottom strip for actions, metadata and zoom when space
+permits. Fullscreen releases the strip. The main toolbar owns navigation,
+layout and Close selected. Narrow cards move Fit, Reset and Remove into the
+menu. Fit preserves the angle and fits the bounds. Reset restores the
+initial three-quarter angle, framing and zoom. Long title and status text
+elides within the card.
 File cards use an attached compact toolbar with no Fit action, duplicate title
 or healthy status badge. [Presentation by type](presentation.md) lists each
 kind's information, controls and conditional details.
@@ -407,6 +410,7 @@ comparison inputs are watched; unsuccessful saves keep
 the last-good document. File > Compare Files opens a selected pair. See
 [Files and diffs](files.md) for formats, controls and content bounds.
 
+The application menu opens with F10. Ctrl+M toggles a persistent menu bar.
 Native File, View, Go, Settings and Help menus use the desktop Qt style, theme
 icons, standard shortcut labels and disabled actions where applicable. A native
 toolbar retains navigation, selection, grid size controls; secondary

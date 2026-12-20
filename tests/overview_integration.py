@@ -189,7 +189,7 @@ class OverviewIntegration(unittest.TestCase):
         self.assertFalse(all_tiles["deck"]["viewed"])
         dark = capture("viewed-wide")
         def marker_pixel(tile):
-            return png_pixel(dark,tile["x"]+13,tile["y"]+tile["height"]-14)
+            return png_pixel(dark,tile["x"]+7,tile["y"]+tile["height"]-11)
         self.assertNotEqual(marker_pixel(all_tiles["opened"]),marker_pixel(all_tiles["deck"]))
         for tile in all_tiles.values():
             self.assertGreaterEqual(tile["checkbox"]["y"], tile["y"]+tile["height"]-42)
@@ -896,6 +896,144 @@ class OverviewIntegration(unittest.TestCase):
         self.assertFalse(scratch.exists(),'the next locked service startup reclaims its orphaned job and intermediates')
 
     @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_library_switcher_modes_menu_and_image_strip(self):
+        self.image('first',project='alpha',label='Harbour')
+        self.image('second',project='beta',label='Sunrise')
+        self.rpc({'method':'layout','layout':'overview','group_projects':False})
+        self.overview()
+        controls=XInput(self.rpc)
+        self.addCleanup(controls.close)
+        def state():
+            return self.rpc({'method':'list'})
+        def library():
+            return state()['presentation']['library']
+        def click(region):
+            self.assertTrue(region.get('visible',True))
+            controls.click(region['x']+region['width']//2,region['y']+region['height']//2)
+        def find(text,scope=0):
+            controls.chord('Control_L','k')
+            harness.eventually(lambda:library()['switcher'])
+            for _ in range(scope): controls.press('Tab')
+            for char in text: controls.press(char)
+        self.assertTrue(library()['visible'])
+        controls.chord('Control_L','m')
+        harness.eventually(lambda:state()['presentation']['menu_visible'])
+        controls.chord('Control_L','m')
+        harness.eventually(lambda:not state()['presentation']['menu_visible'])
+        controls.chord('Control_L','f')
+        for char in 'missing': controls.press(char)
+        clear=harness.eventually(lambda:state()['presentation']['overview'].get('empty_action'))
+        self.assertEqual(clear['text'],'Clear search')
+        click(clear)
+        harness.eventually(lambda:state()['presentation']['overview']['items']==2)
+        selected=state()['selected']
+        find('nomatch')
+        controls.press('Escape')
+        harness.eventually(lambda:not library()['switcher'])
+        self.assertEqual(state()['selected'],selected)
+        find('alpha',1)
+        controls.press('Return')
+        harness.eventually(lambda:state()['project_filter']=='alpha')
+        self.assertEqual(state()['layout'],'overview')
+        click(library()['all'])
+        harness.eventually(lambda:state()['project_filter']=='')
+        click(library()['modes'][1])
+        harness.eventually(lambda:state()['layout']=='gallery')
+        find('harbour',2)
+        controls.press('Return')
+        harness.eventually(lambda:state()['layout']=='single' and state()['selected']=='first')
+        self.loaded('first')
+        for action,expected in [('zoom_in',1.25),('zoom_in',1.5625),('zoom_out',1.25),('zoom_reset',1)]:
+            row=self.row('first')
+            strip=row['overlays'][action]
+            self.assertGreaterEqual(strip['y'],row['viewport']['y']+row['viewport']['height'])
+            click(strip)
+            harness.eventually(lambda:self.row('first')['metrics']['image_view']['zoom']==expected)
+        click(library()['home'])
+        harness.eventually(lambda:state()['layout']=='overview' and library()['visible'])
+
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_library_expands_only_selected_branch_in_large_tree(self):
+        path=self.root/'still.png'
+        png(path,(80,140,200,255),64)
+        for i in range(20):
+            entry={'id':f'asset{i}','path':str(path),'project':f'set{i}'}
+            self.rpc({'method':'add','entry':entry,'project_label':f'Study {i}',
+                      'parent_project':f'root{i//5}','parent_project_label':f'Album {i//5}'})
+        self.overview()
+        controls=XInput(self.rpc)
+        self.addCleanup(controls.close)
+        def library():
+            return self.rpc({'method':'list'})['presentation']['library']
+        self.assertEqual(library()['project_rows'],4)
+        rect=library()['projects']
+        controls.click(rect['x']+40,rect['y']+18)
+        harness.eventually(lambda:library()['project_rows']==9)
+        controls.chord('Control_L','k')
+        harness.eventually(lambda:library()['switcher'])
+        for char in 'set17': controls.press(char)
+        controls.press('Return')
+        harness.eventually(lambda:self.rpc({'method':'list'})['project_filter']=='set17')
+        self.assertEqual(library()['project_rows'],9)
+        home=library()['home']
+        controls.click(home['x']+14,home['y']+14)
+        harness.eventually(lambda:library()['project_rows']==4)
+
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_audio_from_library_focus_and_waveform_cover(self):
+        source=self.root/'mix.wav'
+        audio(source,duration=6)
+        self.rpc({'method':'add','entry':{'id':'mix','path':str(source),'settings':{'muted':True,'paused':True}}})
+        self.overview()
+        keys=XInput(self.rpc)
+        self.addCleanup(keys.close)
+        self.rpc({'method':'layout','layout':'single'})
+        harness.eventually(lambda:self.row('mix').get('metrics',{}).get('waveform',{}).get('ready'))
+        keys.press('space')
+        harness.eventually(lambda:self.row('mix').get('metrics',{}).get('paused') is False)
+        self.assertEqual(self.rpc({'method':'list'})['layout'],'single')
+        keys.press('space')
+        harness.eventually(lambda:self.row('mix')['metrics']['paused'])
+        self.overview()
+        def cover():
+            tiles=self.rpc({'method':'list'})['presentation']['overview']['tiles']
+            return tiles[0] if tiles and tiles[0]['thumbnail_ready'] else None
+        tile=harness.eventually(cover)
+        self.assertEqual(tile['id'],'mix')
+        self.assertFalse(self.row('mix')['active'])
+        capture=self.root/'mix-cover.png'
+        self.rpc({'method':'capture','path':str(capture)})
+        y=tile['y']+3+(tile['height']-52)//2
+        x=tile['x']+tile['width']//2
+        self.assertTrue(any(png_pixel(capture,x+dx,y)[0]>150 for dx in range(-3,4)))
+
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
+    def test_library_visible_image_detail_cold_and_warm(self):
+        self.image('large',size=640)
+        self.image('tiny',size=32)
+        self.rpc({'method':'layout','layout':'overview','group_projects':False})
+        self.overview()
+        def refined():
+            data=self.rpc({'method':'list'})
+            view=data['presentation']['overview']
+            if not view['visible_ready'] or view['worker_active']: return None
+            tiles={item['id']:item for item in view['tiles']}
+            if tiles.get('large',{}).get('detailed'): return data
+        cold=harness.eventually(refined)
+        self.assertEqual(cold['presentation']['overview']['decoded'],2)
+        self.assertEqual(cold['cache']['disk_entries'],2)
+        self.rpc({'method':'hide'})
+        harness.eventually(lambda:self.rpc({'method':'list'})['cache']['thumbnail_bytes']==0)
+        self.rpc({'method':'show'})
+        warm=harness.eventually(refined)
+        view=warm['presentation']['overview']
+        self.assertEqual(view['decoded'],2)
+        self.assertEqual(view['refined'],2)
+        self.assertEqual([t['id'] for t in view['tiles'] if t['detailed']],['large'])
+        self.assertLessEqual(warm['cache']['thumbnail_bytes'],warm['cache']['thumbnail_ram_limit'])
+        self.assertEqual(warm['cache']['disk_entries'],2)
+
+    @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
     def test_compact_overview_reflows_without_losing_members(self):
         for index in range(21):
             self.image(f'fleet-{index}', size=32)
@@ -903,6 +1041,17 @@ class OverviewIntegration(unittest.TestCase):
         display=XInput()
         self.addCleanup(display.close)
         display.x.XResizeWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_uint,ctypes.c_uint]
+        display.x.XResizeWindow(display.display,display.window,1000,720)
+        display.x.XFlush(display.display)
+        start=harness.eventually(lambda:p if (p:=self.rpc({'method':'list'})['presentation'])['width']==1000 else None)
+        size=start['library']['size']
+        self.assertTrue(size['visible'])
+        display.click(size['x']+3,size['y']+size['height']//2)
+        harness.eventually(lambda:self.rpc({'method':'list'})['presentation']['library']['step']==0)
+        display.press('Right')
+        harness.eventually(lambda:self.rpc({'method':'list'})['presentation']['library']['step']==1)
+        display.press('Left')
+        harness.eventually(lambda:self.rpc({'method':'list'})['presentation']['library']['step']==0)
         for width in (1916,565,1916):
             display.x.XResizeWindow(display.display,display.window,width,720)
             display.x.XFlush(display.display)
@@ -916,14 +1065,16 @@ class OverviewIntegration(unittest.TestCase):
                 self.assertEqual(len({tile['y'] for tile in grid['tiles']}),2)
                 self.assertEqual(len(grid['tiles']),21)
             else:
-                self.assertLessEqual(grid['columns'],3)
+                self.assertEqual(grid['columns'],4)
+                self.assertGreaterEqual(min(t['width'] for t in grid['tiles']),120)
 
     @unittest.skipUnless(harness.GPU,harness.GPU_REASON)
     def test_thumbnail_resize_cancels_an_offscreen_tile_and_retries_on_return(self):
-        for index in range(10): self.image(f'image-{index}')
+        for index in range(8): self.image(f'image-{index}')
         self.rpc({'method':'add','entry':{'id':'last-model','kind':'model','path':str(self.fixture.model)}})
         self.overview()
         state=harness.eventually(lambda:s if (s:=self.rpc({'method':'list'}))['presentation']['overview']['worker_id']=='last-model' and s['presentation']['overview']['worker_pid'] else None)
+        self.assertIn('last-model',[t['id'] for t in state['presentation']['overview']['tiles']])
         child=int(state['presentation']['overview']['worker_pid'])
         harness.eventually(lambda:os.getpriority(os.PRIO_PROCESS,child)==19)
         os.kill(child,signal.SIGSTOP)

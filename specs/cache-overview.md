@@ -194,16 +194,21 @@ path tooltips follow the application.
 
 Reflow builds ordered row bounds and a registration index. Painting, hover,
 scroll and demand use the intersecting rows. Only visible headings borrow
-Gallery and close buttons from a reusable pool. Ordinary cards use a 162 px minimum width,
-138 px height and 8 px gutters. At 1916 px, 21 individual cards occupy two rows.
-Gallery uses a 110 px minimum, 111 px height and 6 px gutters. When home consists
-entirely of multiple standalone project bundles, each heading shares its column
-with its cover (252 px minimum, 172 px tall). The headings in a row share a
-vertical range, so context menus resolve the target on both axes.
+Gallery and close buttons from a reusable pool. The Overview size control offers nine
+minimum widths from 120 to 480 logical pixels. Its initial step is 190 px.
+Clicks on the track, dragging, the two end buttons and keyboard navigation
+adjust the step. The preference lives in `window.ini`. The two smallest sizes
+use 12 px gutters and the others use 18 px. At the smallest step 21 individual
+previews fit in two rows at 1916 px and reflow into four columns at 565 px.
+Gallery independently uses a 170 px minimum width and 10 px gutters.
 
-Overview and Gallery paint raised cards using the alternate base on the same solid canvas as the window.
-The content well clips thumbnail corners and the selection ring stays outside
-the image. Bundle covers carry a stack mark, member count and chevron.
+Thumbnail wells clip the corners, preserve the whole frame of individual
+files and draw selection outside the image. Captions sit on the canvas.
+Checks appear on hover, focus or selection. A stack of sheets with a
+center-cropped cover, member count and chevron represents a group. Standalone
+projects share a row when they fit. Each heading sits above its own cover,
+which shows the count without repeating the project name. Heading hit tests
+resolve both axes.
 A Gallery reparent clears viewport keys. Visible active members recover their
 existing thumbnail keys during demand updates because they bypass the queue.
 The dispatch check switches palettes on the same grid and checks retention.
@@ -221,8 +226,8 @@ to the same project filter, grouping and scroll position, and restores focus to
 the search field or results, depending on how the preview opened. Results
 reflect any registration or viewed-state changes made during the visit. In
 Overview, Esc or the clear button clears the query. Switching to Gallery,
-Projects or a grid ends the search. An unmatched query shows “No matching
-previews.” Edits update the local grid without changing the saved selection or
+Projects or a grid ends the search. An unmatched query offers Clear search, which preserves the active project.
+Other empty states offer Clear filters or Open files when space permits. Edits update the local grid without changing the saved selection or
 registry.
 
 **New only** beside the project filter shows previews that have yet to
@@ -307,6 +312,21 @@ results every time the window reopens. Moving out of range cancels jobs without
 an eligible owner. Shrinking the collection restores all-open warming.
 `tools/test.sh overview-dispatch` checks both policies, scrolling, reuse
 and the transition after removing registrations.
+
+Visible raster images can have a second, sharper copy in RAM when wells
+exceed 160 device pixels across and the foreground has at most 48 entries.
+The ordinary 160×100 disk derivative remains the fallback. Cold foreground
+decodes can supply both sizes in one pass. For warm disk hits the queue
+waits for 250 ms of quiet before refining large images. Both routes use the
+same two bounded workers and source validation. Refinement skips tiny images
+and attempts each key at most once per demand. Loss of a detail copy alone
+never triggers recovery work.
+
+The optional copy fits 320×200 and uses an unprotected entry in the existing
+16 MiB thumbnail and 256-entry quotas. It can only evict unprotected
+thumbnails. It never writes a second disk file. Hiding clears both sizes.
+`refined` counts successful detail publications, `decoded` counts base
+decodes and `detailed` records each visible tile's resident detail.
 
 All 256 tiny thumbnails fit the existing 16 MiB subquota. Once RAM reaches its
 thumbnail/entry budget, distant background warming beyond visible and nearby

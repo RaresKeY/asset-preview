@@ -203,11 +203,36 @@ QJsonObject AudioView::metrics() const {
     }
     return result;
 }
+QImage AudioView::thumbnailSnapshot(QSize bound) {
+    const auto wave=audioWaveform();
+    if (!wave || bound.width()<16 || bound.height()<16) return PreviewView::thumbnailSnapshot(bound);
+    // Clip peaks survive even when several hundred time bins share a few pixels.
+    QImage cover(bound,QImage::Format_RGBA8888);
+    cover.fill(QColor("#202023"));
+    QPainter p(&cover);
+    p.setRenderHint(QPainter::Antialiasing);
+    const int count=std::min(preview::AudioWaveform::binCount,(bound.width()-12)/3);
+    const auto center=bound.height()*.5;
+    const auto scale=(center-5)/std::max(.05f,wave->peak);
+    p.setPen(QPen(QColor("#ffa16e"),1.9,Qt::SolidLine,Qt::RoundCap));
+    for(int i=0;i<count;++i) {
+        const int first=i*preview::AudioWaveform::binCount/count;
+        const int end=(i+1)*preview::AudioWaveform::binCount/count;
+        float low=0,high=0;
+        for(int j=first;j<end;++j) {
+            const auto& bin=wave->bins[j];
+            low=std::min({low,bin[0],bin[2]}); high=std::max({high,bin[1],bin[3]});
+        }
+        const auto x=6+(i+.5)*(bound.width()-12)/count;
+        p.drawLine(QPointF(x,center-std::max(.5,high*scale)),QPointF(x,center-std::min(-.5,low*scale)));
+    }
+    return cover;
+}
 void AudioView::paintEvent(QPaintEvent*) {
     ++renders;
     QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
     const bool light=config["settings"].toObject()["background"].toString()=="light";
-    p.fillRect(rect(),light?QColor("#e0e0e0"):QColor("#171c22"));
+    p.fillRect(rect(),light?QColor("#f5f5f6"):QColor("#141416"));
     const auto area=rect().adjusted(20,70,-20,-130);
     if (area.height()<32 || area.width()<48) return;
     const bool playing=current && !config["settings"].toObject()["paused"].toBool(true) && !current->properties["eof-reached"].toBool();
@@ -219,16 +244,30 @@ void AudioView::paintEvent(QPaintEvent*) {
     if (current) current->visualizer.paint(p,visualArea,light,playing,motion);
     else AudioVisualizer{}.paint(p,visualArea,light,false,motion);
     if (!labels) return;
-    auto font=p.font();
-    font.setPixelSize(14); p.setFont(font); p.setPen(light?QColor("#242b32"):QColor("#e8edf3"));
-    const auto name=current?QFileInfo(current->path).fileName():QFileInfo(config["path"].toString()).fileName();
-    const int textY=groupTop;
-    p.drawText(QRect(area.x(),textY,area.width(),24),Qt::AlignCenter,p.fontMetrics().elidedText(name,Qt::ElideMiddle,area.width()));
+    const bool spacious=area.height()>=235 && area.width()>=440;
+    auto title=font();
+    title.setPixelSize(spacious?std::clamp(area.width()/36,20,30):15);
+    title.setWeight(QFont::DemiBold);
+    p.setFont(title); p.setPen(light?QColor("#242325"):QColor("#f6f5f4"));
+    const auto file=QFileInfo(current?current->path:config["path"].toString());
+    const int textY=spacious?area.top()+(area.height()-180)/2:groupTop;
+    const int textHeight=spacious?42:24;
+    p.drawText(QRect(area.x(),textY,area.width(),textHeight),Qt::AlignCenter,
+               p.fontMetrics().elidedText(file.fileName(),Qt::ElideMiddle,area.width()));
     if (area.height()>105) {
-        font.setPixelSize(12); p.setFont(font); p.setPen(light?QColor("#55616d"):QColor("#9aa7b5"));
-        const auto state=!current?QString("Waiting for audio"):config["settings"].toObject()["paused"].toBool(true)?QString("Paused"):QString("Playing");
-        const auto mute=config["settings"].toObject()["muted"].toBool()?QString(" · muted"):QString();
-        p.drawText(QRect(area.x(),textY+26,area.width(),20),Qt::AlignCenter,state+mute);
+        auto info=font(); info.setPixelSize(spacious?14:12);
+        p.setFont(info); p.setPen(light?QColor("#59595e"):QColor("#b2b2b8"));
+        QStringList parts;
+        if (spacious && current) {
+            const int rate=current->properties["audio-params/samplerate"].toInt();
+            const int channels=current->properties["audio-params/channel-count"].toInt();
+            if (rate>0) parts<<QString::number(rate/1000.,'g',5)+" kHz";
+            if (channels>0) parts<<(channels==1?"Mono":channels==2?"Stereo":QString::number(channels)+" channels");
+        }
+        parts<<(!current?"Waiting for audio":playing?"Playing":"Paused");
+        if (config["settings"].toObject()["muted"].toBool()) parts<<"Muted";
+        p.drawText(QRect(area.x(),textY+textHeight+4,area.width(),22),Qt::AlignCenter,
+                   p.fontMetrics().elidedText(parts.join("   ·   "),Qt::ElideRight,area.width()));
     }
 }
 void AudioView::mousePressEvent(QMouseEvent* e) { if (activated) activated(); setFocus(Qt::MouseFocusReason); e->accept(); }

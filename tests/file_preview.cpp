@@ -309,7 +309,7 @@ int main(int argc,char** argv) {
         check(headingCursor.charFormat().fontWeight()==QFont::Bold,"Markdown title uses the browser-equivalent bold face");
         auto code=browser->document()->find("def preview");
         check(code.currentFrame()!=browser->document()->rootFrame() && code.currentFrame()->frameFormat().padding()==16,"fenced code owns a padded native panel");
-        check(code.currentFrame()->frameFormat().background().color()==QColor("#10151d"),"code panel follows the current theme");
+        check(code.currentFrame()->frameFormat().background().color()==QColor("#0c0c0e"),"code panel follows the current theme");
         auto tableCursor=browser->document()->find("Review edits");
         auto* markdownTable=tableCursor.currentTable();
         check(markdownTable && markdownTable->format().border()==0,"Markdown tables omit heavy outer borders");
@@ -584,9 +584,9 @@ int main(int argc,char** argv) {
         for(const auto& theme:{"dark","light"}) {
             Theme::apply(theme); QTest::qWait(30);
             check(browser->toPlainText()==styledText && browser->textCursor().selectedText()=="inline code","Markdown restyling preserves cached text and selection");
-            check(browser->document()->find("inline code").charFormat().background().color()==QColor(QString(theme)=="dark"?"#2c394f":"#e5ecf9"),"inline code recolors with the theme");
+            check(browser->document()->find("inline code").charFormat().background().color()==QColor(QString(theme)=="dark"?"#323236":"#ececef"),"inline code recolors with the theme");
             auto panel=browser->document()->find("def preview").currentFrame();
-            check(panel->frameFormat().background().color()==QColor(QString(theme)=="dark"?"#10151d":"#f2f5fa"),"cached code panel recolors with the theme");
+            check(panel->frameFormat().background().color()==QColor(QString(theme)=="dark"?"#0c0c0e":"#f6f6f7"),"cached code panel recolors with the theme");
             auto indented=browser->document()->find("indented code");
             check(indented.currentFrame()!=browser->document()->rootFrame(),"indented code also has a native panel");
             auto quote=browser->document()->find("A quoted paragraph");

@@ -1,4 +1,5 @@
 #include "chrome.h"
+#include "quick_switcher.h"
 #include "animation_time.h"
 #include "inspection/part_previews.h"
 #include "crash_log.h"
@@ -270,7 +271,7 @@ protected:
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const QRectF box((width()-16)/2.0,(height()-16)/2.0,16,16);
         Chrome::check(painter,box,isChecked(),underMouse() || hasFocus(),Theme::overlayAccent,
-                      Theme::overlayInk,QColor("#a3b1cc"),QColor("#101722"));
+                      Theme::overlayInk,QColor("#c1c1c5"),QColor("#242428"));
     }
 };
 
@@ -278,7 +279,7 @@ class PreviewCard final : public QFrame {
 public:
     PreviewCard(QWidget* parent, const QString& title, const QString& path, const QString& kind,bool native)
         : QFrame(parent), fullTitle(title), fullPath(path), presentation(previewPresentation(kind)), video(kind=="video") {
-        setFrameShape(QFrame::StyledPanel); setMinimumSize(100,100);
+        setFrameShape(QFrame::NoFrame); setMinimumSize(100,100);
         content=new QVBoxLayout(this); content->setContentsMargins(0,0,0,0); content->setSpacing(0);
         header=new QFrame(this); header->setObjectName("viewOverlay");
         // Small native overlays share the container's stacking context with the
@@ -289,7 +290,7 @@ public:
         auto* row=new QHBoxLayout(header); row->setContentsMargins(7,1,7,1); row->setSpacing(0);
         name=new QLabel(title,header); name->setTextFormat(Qt::PlainText); name->setToolTip(title+"\n"+path);
         name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        auto font=name->font(); font.setBold(true); name->setFont(font); row->addWidget(name,1);
+        name->setFont(Library::type(name->font(),13,QFont::DemiBold)); row->addWidget(name,1);
         controls=new QFrame(this); controls->setObjectName("viewOverlay"); setNativeOverlay(controls,native);
         controls->setStyleSheet(style);
         auto* buttons=new QHBoxLayout(controls); buttons->setContentsMargins(3,1,3,1); buttons->setSpacing(1);
@@ -309,13 +310,52 @@ public:
         buttons->addWidget(selectBox);
         footer=new LoadingLabel(this); footer->setTextFormat(Qt::PlainText); setNativeOverlay(footer,native);
         footer->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        footer->setStyleSheet("color:#c8d4eb;background:#191f2b;border:1px solid #3b4559;border-radius:6px;padding:2px 5px;");
+        footer->setStyleSheet("color:#d1d1d5;background:#1e1e21;border:none;border-radius:5px;padding:2px 6px;");
+        footer->setFont(Library::type(font(),12,QFont::Medium));
         triangles=new QLabel(this); triangles->setTextFormat(Qt::PlainText); setNativeOverlay(triangles,native);
         triangles->setStyleSheet(footer->styleSheet()); triangles->setAccessibleName("Triangle count"); triangles->hide();
         if(kind=="model" || kind=="material") for(const auto& text:{"Perspective","Front","Right","Top"}) {
             auto* label=new QLabel(text,this); setNativeOverlay(label,native);
             label->setStyleSheet("QLabel {color:#edf2ff;background:#191f2b;border:1px solid #3b4559;border-radius:5px;padding:2px 6px;}");
             label->setAttribute(Qt::WA_TransparentForMouseEvents); label->hide(); fourLabels.append(label);
+        }
+        if(kind=="image") {
+            shelf=new QFrame(this); shelf->setObjectName("imageShelf");
+            shelf->setStyleSheet(Theme::overlay()+R"(
+                QFrame#imageShelf { background:#1e1e21; border:none; }
+                QToolButton { background:transparent; color:#f5f5f5; font-weight:600; }
+                QToolButton:hover { background:#37373b; }
+                QToolButton:pressed { background:#47474b; }
+                QFrame#imageMagnification { background:#29292d; border-radius:9px; }
+            )");
+            auto* zoom=new QFrame(shelf);
+            zoom->setObjectName("imageMagnification");
+            auto* bar=new QHBoxLayout(zoom);
+            bar->setContentsMargins(2,1,2,1); bar->setSpacing(1);
+            auto makeButton=[&](const QString& text,const QString& tip,int width) {
+                auto* button=new QToolButton(zoom); button->setText(text);
+                button->setToolTip(tip); button->setAccessibleName(tip);
+                button->setFixedSize(width,28);
+                button->setCursor(Qt::PointingHandCursor); button->setFocusPolicy(Qt::StrongFocus);
+                button->setFont(Library::type(this->font(),width<40?17:12));
+                bar->addWidget(button); return button;
+            };
+            zoomOut=makeButton("−","Zoom out",30);
+            zoomReadout=makeButton("Fit","Zoom relative to fit · Click to reset",57);
+            zoomIn=makeButton("+","Zoom in",30);
+            zoom->setFixedSize(123,30);
+            connect(zoomReadout,&QToolButton::clicked,fit,&QToolButton::click);
+            for(auto* button:{zoomOut,zoomIn})connect(button,&QToolButton::clicked,this,[this,button] {
+                if(auto* image=dynamic_cast<ImageView*>(surface))
+                    image->zoomBy(button==zoomIn?1.25:.8,QPointF(image->width()/2.,image->height()/2.));
+            });
+            header->setStyleSheet("QFrame#viewOverlay {background:#1e1e21;border:none;border-radius:8px;} QLabel {color:#efeff1;}");
+            controls->setStyleSheet(Theme::overlay()+R"(
+                QFrame#viewOverlay { background:#1e1e21; border:none; }
+                QToolButton { background:transparent; }
+                QToolButton:hover { background:#3c3c40; }
+                QToolButton:pressed { background:#4b4b50; }
+            )");
         }
         if (playbackKind(kind)) {
             playback=new VideoControls(this,kind=="audio");
@@ -390,6 +430,26 @@ public:
         videoReady=ready; paused=nextPaused;
         if (changed) activity();
     }
+    void setImageInfo(bool solo,const QJsonObject& metrics) {
+        if(!shelf)return;
+        imageInfo.clear();
+        if(solo && metrics["width"].toInt()) {
+            const auto suffix=QFileInfo(fullPath).suffix().toUpper();
+            imageInfo=(suffix.size()<=8 && !suffix.isEmpty()?suffix+"    ":QString())+
+                QString("%1 × %2").arg(metrics["width"].toInt()).arg(metrics["height"].toInt());
+        }
+        refreshZoom(metrics["image_view"].toObject());
+        place(false);
+    }
+    void refreshZoom(const QJsonObject& state) {
+        if(!shelf)return;
+        const double scale=state["zoom"].toDouble(1);
+        const auto offset=state["pan"].toArray();
+        const bool fit=qFuzzyCompare(scale,1.) && qFuzzyIsNull(offset[0].toDouble()) && qFuzzyIsNull(offset[1].toDouble());
+        const auto next=fit?QString("Fit"):QString::number(scale,'f',2)+"×";
+        if(zoomReadout->text()!=next)zoomReadout->setText(next);
+        zoomOut->setEnabled(scale>.05); zoomIn->setEnabled(scale<32.);
+    }
     void setSelected(bool selected) {
         const auto title=(selected?"Active preview: ":"Preview: ")+fullTitle;
         if (accessibleName()!=title) setAccessibleName(title);
@@ -410,10 +470,11 @@ public:
         partPreviews->setContent(key,summary,pages,std::move(fetch)); place();
     }
     void setFullscreen(bool value) {
-        setFrameShape(value?QFrame::NoFrame:QFrame::StyledPanel);
+
         if (playback) playback->setFullscreen(value);
         if (inFullscreen==value) return;
         inFullscreen=value;
+        if (shelf)place();
         if (!video) return;
         awaitingFullscreenInput=value;
         if (value) { pointerPosition=QCursor::pos(); conceal(); }
@@ -460,6 +521,13 @@ public:
                 {"native_project_pane",nativeProjectPane},
                 {"visible",item.second->isVisible()},{"loading",item.second->property("loading").toBool()}};
         }
+        if(shelf) {
+            for(const auto& item:{std::pair{"zoom_in",zoomIn},{"zoom_out",zoomOut},{"zoom_reset",zoomReadout}}) {
+                const auto point=item.second->mapTo(window,QPoint());
+                result[item.first]=QJsonObject{{"x",point.x()},{"y",point.y()},{"width",item.second->width()},
+                    {"height",item.second->height()},{"visible",item.second->isVisible()},{"text",item.second->text()}};
+            }
+        }
         if(partPreviews) result["part_maps"]=partPreviews->describe(window);
         QJsonArray panes;
         for(auto* label:fourLabels)panes.append(QJsonObject{{"label",label->text()},{"visible",label->isVisible()}});
@@ -470,7 +538,7 @@ public:
     void compose(QPainter& painter, QWidget* window) {
         for(auto* label:fourLabels)if(label->isVisible())painter.drawPixmap(label->mapTo(window,QPoint()),label->grab());
         if(presentation.integratedHeader) return;
-        for (auto* widget: {static_cast<QWidget*>(header),static_cast<QWidget*>(controls),static_cast<QWidget*>(footer),
+        for (auto* widget: {static_cast<QWidget*>(shelf),static_cast<QWidget*>(header),static_cast<QWidget*>(controls),static_cast<QWidget*>(footer),
                            static_cast<QWidget*>(triangles),static_cast<QWidget*>(playback),static_cast<QWidget*>(animation),
                            static_cast<QWidget*>(partPreviews)})
             if (widget && widget->isVisible()) {
@@ -528,19 +596,43 @@ private:
         fit->setVisible(!dense && presentation.fit); remove->setVisible(!dense);
         reset->setVisible(presentation.resetCamera && !dense);
         const int headerHeight=34;
+        const bool dock=shelf && !inFullscreen && height()>=125;
+        const int barHeight=dock?height()>=235?46:38:0;
+        const bool centerZoom=dock && width()>=600;
+        if(shelf) {
+            shelf->setVisible(dock);
+            if(dock) {
+                shelf->setGeometry(0,height()-barHeight,width(),barHeight);
+                auto* zoom=zoomReadout->parentWidget();
+                zoom->setVisible(centerZoom);
+                zoom->move((width()-zoom->width())/2,(barHeight-zoom->height())/2);
+            }
+        }
+        const int rowTop=dock?height()-(barHeight+headerHeight)/2:inset;
         const int controlWidth=controls->sizeHint().width();
-        controls->setGeometry(width()-inset-controlWidth,inset,controlWidth,headerHeight);
+        controls->setGeometry(width()-inset-controlWidth,rowTop,controlWidth,headerHeight);
         controls->layout()->activate();
-        const int available=std::max(1,width()-2*inset-controlWidth-4);
-        const int nameWidth=std::min(available,name->fontMetrics().horizontalAdvance(fullTitle)+16);
-        header->setGeometry(inset,inset,nameWidth,headerHeight);
+        const int available=std::max(1,centerZoom?width()/2-82:width()-2*inset-controlWidth-4);
+        const bool live=statusText.startsWith("Live");
+        const QString label=dock && !imageInfo.isEmpty()?imageInfo:fullTitle;
+        const bool inlineStatus=(dock || live) && available>145;
+        const int reserved=inlineStatus?(live?57:available/2):0;
+        const int nameWidth=std::max(1,std::min(available-reserved,name->fontMetrics().horizontalAdvance(label)+18));
+        header->setGeometry(inset,rowTop,nameWidth,headerHeight);
         header->layout()->activate();
-        const int textWidth=std::max(0,nameWidth-16);
-        name->setText(name->fontMetrics().horizontalAdvance(fullTitle)<=textWidth ? fullTitle :
-            name->fontMetrics().elidedText(fullTitle,Qt::ElideRight,textWidth));
+        name->setText(name->fontMetrics().elidedText(label,Qt::ElideRight,std::max(0,nameWidth-16)));
         const int badgeWidth=std::max(1,width()-2*inset);
-        footer->setText(footer->fontMetrics().elidedText(statusText,Qt::ElideRight,std::max(0,badgeWidth-12)));
-        footer->setGeometry(inset,inset+headerHeight+4,std::min(badgeWidth,footer->sizeHint().width()),24);
+        const QString badge=live?QStringLiteral("Live"):statusText;
+        const int badgeRoom=inlineStatus?available-nameWidth-3:badgeWidth;
+        footer->setText(footer->fontMetrics().elidedText(badge,Qt::ElideRight,std::max(0,badgeRoom-13)));
+        if(footer->property("steady").toBool()!=live) {
+            footer->setProperty("steady",live);
+            footer->setStyleSheet(live?"color:#89dfb2;background:#1e1e21;border:none;border-radius:6px;padding:2px 6px;":
+                                         "color:#f8d6b4;background:#1e1e21;border:none;border-radius:6px;padding:2px 6px;");
+        }
+        if(inlineStatus)footer->setGeometry(inset+nameWidth+3,rowTop+5,std::min(badgeRoom,footer->sizeHint().width()),24);
+        else if(dock && live)footer->setGeometry(inset,rowTop,0,0);
+        else footer->setGeometry(inset,dock?rowTop-27:inset+headerHeight+4,std::min(badgeWidth,footer->sizeHint().width()),24);
         triangles->setText(triangles->fontMetrics().elidedText(triangleText,Qt::ElideRight,std::max(0,badgeWidth-12)));
         int triangleTop=std::max(inset,height()-inset-24);
         for(int i=0;i<fourLabels.size();++i) {
@@ -555,7 +647,7 @@ private:
             playback->setGeometry(inset,std::max(inset,height()-inset-barHeight),badgeWidth,barHeight);
             playback->layout()->activate();
         }
-        int transportHeight=0;
+        int transportHeight=barHeight;
         if (animation && animationAvailable) {
             animation->setCondensed(height()<145);
             const int barHeight=animation->sizeHint().height();
@@ -586,7 +678,9 @@ private:
     }
     QString fullTitle, fullPath, statusText, triangleText;
     PreviewPresentation presentation;
-    QFrame *header, *controls;
+    QFrame *header, *controls, *shelf=nullptr;
+    QToolButton *zoomOut=nullptr,*zoomIn=nullptr,*zoomReadout=nullptr;
+    QString imageInfo;
     preview::PartPreviews* partPreviews=nullptr;
     QLabel *name, *triangles;
     QList<QLabel*> fourLabels;
@@ -2289,6 +2383,8 @@ void Service::status(Entry& e, const QString& text) {
     if(window)window->scheduleThumbnailPreparation();
     if (e.card) {
         auto* card=static_cast<PreviewCard*>(e.card);
+        if(e.view && e.config["kind"]=="image")
+            card->setImageInfo(comparison.isEmpty() && (layout=="single" || layout=="gallery"),e.view->metrics());
         card->setStatus(text,text + (e.log.isEmpty()?"":"\n\n"+e.log));
         card->updateTriangles(e.config,e.view?e.view->metrics():QJsonObject{});
         if (card->playback) card->setPlayback(e.config["settings"].toObject(),e.view?e.view->metrics():QJsonObject{},e.view?e.view->audioWaveform():nullptr);
@@ -2611,6 +2707,7 @@ void Service::syncCamera(const QString& id) {
         const auto state=source->view->inspectionState();
         target->config["image_view"]=state;
         image->setImageView(state);
+        if(target->card)static_cast<PreviewCard*>(target->card)->refreshZoom(state);
         return;
     }
     auto camera=source->view->cameraState(); const auto home=source->view->cameraHome(), targetHome=target->view->cameraHome();
@@ -2637,6 +2734,7 @@ void Service::inspectionChanged(const QString& id,const QJsonObject& state,bool 
     const auto entry=entries.value(id); if (!entry || !entry->active || state.isEmpty()) return;
     const auto key=entry->config["kind"].toString()=="image"?"image_view":"camera";
     entry->config[key]=state;
+    if(entry->card && entry->config["kind"]=="image")static_cast<PreviewCard*>(entry->card)->refreshZoom(state);
     syncCamera(id);
     if (persist) {
         try { save(); }
@@ -3219,6 +3317,7 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
     file->addSeparator();
     action(file,"&Quit","application-exit",QKeySequence::Quit,[invoke] { invoke({{"method","quit"}}); });
 
+    action(file,"Jump to…","edit-find",QKeySequence("Ctrl+K"),[this] { quickSwitch(); });
     auto* view=menuBar()->addMenu("&View");
     auto* explorerAction=action(view,"Folder Explorer","sidebar-show",QKeySequence("Ctrl+B"),[this] { explorerToggle->click(); });
     explorerAction->setCheckable(true);
@@ -3348,7 +3447,7 @@ void PreviewWindow::setupMenus(QToolButton* openButton) {
     });
     auto* help=menuBar()->addMenu("&Help");
     action(help,"&Keyboard Shortcuts","help-contents",QKeySequence::HelpContents,[this] {
-        QMessageBox::information(this,"Keyboard Shortcuts","Point at a preview to target its shortcuts and menus.\nOutside previews, the last active preview stays the target.\n\nOpen assets: Ctrl+O\nSelect previews: checkbox / Ctrl+click\nSelect range: Shift+click · Add range: Ctrl+Shift+click\nClose checked previews: Close selected in toolbar / File menu\nOverview: Ctrl+F search · Enter opens first match · Esc clears search\nOverview: Ctrl+Space toggles selection\nClose preview: Ctrl+W\nUndo close (previews / notifications): Ctrl+Shift+T\nPrevious / next: Left / Right\nFull screen: F11 · Exit: Esc or F11\nVideo full screen: double click\nFit image / 3D / graph: F\nFiles: Alt+Z soft wrap · Ctrl+F find\nReset camera: Ctrl+Home\nEdges: E · Triangle count: M (3D)\nPerspective / orthographic: 5 or Numpad 5\n4 View: Ctrl+Alt+Q (3D Preview)\nCamera: 1 front · 3 right · 7 top · 9 isometric\nCtrl+1 / 3 / 7: opposite view · Numpad supported\nSave screenshot: Ctrl+Shift+S\nCopy screenshot: Ctrl+Shift+C\nReload / rebuild: Ctrl+R\nAudio/video: Space pause · M mute · Home restart\nAudio/video seek: Shift+Left / Right\n3D animation: Space pause · Home restart · Shift+Left / Right seek");
+        QMessageBox::information(this,"Keyboard Shortcuts","Point at a preview to target its shortcuts and menus.\nOutside previews, the last active preview stays the target.\n\nCtrl+O   Open files      Ctrl+B   Browse folders\nCtrl+K   Jump to a project or preview\nCtrl+0   Overview      Ctrl+8   Gallery\nF10   Application menu      Ctrl+M   Toggle menu bar\nSelect previews: checkbox / Ctrl+click\nSelect range: Shift+click · Add range: Ctrl+Shift+click\nClose checked previews: Close selected in toolbar / File menu\nOverview: Ctrl+F search · Enter opens first match · Esc clears search\nOverview: Ctrl+Space toggles selection\nClose preview: Ctrl+W\nUndo close (previews / notifications): Ctrl+Shift+T\nPrevious / next: Left / Right\nFull screen: F11 · Exit: Esc or F11\nVideo full screen: double click\nFit image / 3D / graph: F\nFiles: Alt+Z soft wrap · Ctrl+F find\nReset camera: Ctrl+Home\nEdges: E · Triangle count: M (3D)\nPerspective / orthographic: 5 or Numpad 5\n4 View: Ctrl+Alt+Q (3D Preview)\nCamera: 1 front · 3 right · 7 top · 9 isometric\nCtrl+1 / 3 / 7: opposite view · Numpad supported\nSave screenshot: Ctrl+Shift+S\nCopy screenshot: Ctrl+Shift+C\nReload / rebuild: Ctrl+R\nAudio/video: Space pause · M mute · Home restart\nAudio/video seek: Shift+Left / Right\n3D animation: Space pause · Home restart · Shift+Left / Right seek");
     });
     action(help,"&About Asset Preview","help-about",{},[this] { QMessageBox::about(this,"About Asset Preview","Asset Preview\nLive images, audio, models, videos and baked materials.\nMIT licensed. Dependencies retain their own licenses."); });
 }
@@ -3365,15 +3464,35 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     connect(&thumbnailInputQuiet,&QTimer::timeout,this,&PreviewWindow::scheduleThumbnailPreparation);
     hoverPosition=QCursor::pos();
     setWindowTitle("Asset Preview"); setWindowIcon(QIcon(QStringLiteral(":/icon.svg")));
-    setMinimumSize(540,380); resize(1000,720); setAcceptDrops(true);
-    auto* central=new QWidget; auto* vertical=new QVBoxLayout(central); vertical->setContentsMargins(6,5,6,4); vertical->setSpacing(6);
+    setMinimumSize(540,380); resize(1180,780); setAcceptDrops(true);
+    workspace=new QWidget;
+    auto* split=new QHBoxLayout(workspace); split->setContentsMargins(0,0,0,0); split->setSpacing(0);
+    library=new Library::Rail(workspace);
+    auto* central=new QWidget(workspace);
+    split->addWidget(library); split->addWidget(central,1);
+    auto* vertical=new QVBoxLayout(central); vertical->setContentsMargins(0,0,0,0); vertical->setSpacing(0);
     previewBody=central;
-    auto* addButton=new QToolButton; addButton->setObjectName("openFiles"); addButton->setText("Open…"); addButton->setMinimumHeight(28);
+    auto* addButton=new QToolButton; addButton->setObjectName("openFiles"); addButton->setText("Open"); addButton->setMinimumHeight(28);
     addButton->setIcon(Chrome::icon(Chrome::Symbol::Open));
     addButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); addButton->setAutoRaise(true);
     closeAllButton=new QToolButton; closeAllButton->setText("Close All"); closeAllButton->setMinimumHeight(25); closeAllButton->setAutoRaise(true);
     closeAllButton->setObjectName("closeAll"); closeAllButton->setToolTip("Close all previews and stop their generators; keep files and remembered settings");
-    auto* controls=new QHBoxLayout; controls->setSpacing(5);
+    auto* controls=new QHBoxLayout; controls->setSpacing(6);
+    brand=new QToolButton;
+    brand->setObjectName("libraryHome"); brand->setText(" Asset Preview");
+    brand->setAccessibleName("Asset Preview library");
+    brand->setToolTip("Back to library (Esc)");
+    brand->setCursor(Qt::PointingHandCursor);
+    brand->setIcon(windowIcon()); brand->setIconSize({32,32});
+    brand->setFont(Library::type(font(),17,QFont::Bold)); brand->setFocusPolicy(Qt::StrongFocus);
+    auto* separator=new QFrame; separator->setObjectName("hairline"); separator->setFixedSize(1,23);
+    controls->addWidget(brand); controls->addWidget(separator);
+    connect(brand,&QToolButton::clicked,this,[this] {
+        overviewSearchReturn.reset(); overviewSearch->clear();
+        const auto result=service->request({{"method","layout"},{"layout","overview"},{"project_filter",""},
+            {"group_projects",true},{"overview_unviewed_only",false},{"overview_incoming_only",false}});
+        if(!result["ok"].toBool())reportError(result["error"].toString());
+    });
     explorerToggle=new QToolButton; explorerToggle->setObjectName("explorerToggle");
     explorerToggle->setFixedSize(32,32); explorerToggle->setAutoRaise(true); explorerToggle->setCheckable(true);
     explorerToggle->setIcon(Chrome::icon(Chrome::Symbol::Sidebar));
@@ -3389,8 +3508,10 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     selection->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); selection->setMinimumContentsLength(30); selection->setMinimumWidth(62); selection->setMaximumWidth(320);
     density=new PreviewComboBox; density->setObjectName("layoutPicker"); density->addItems({"Single","2×2","3×3","4×4","Overview","Projects","Gallery"}); density->setMinimumHeight(25);
     density->setAccessibleName("Preview layout");
-    density->setMinimumWidth(density->fontMetrics().horizontalAdvance("Overview")+61);
-    density->setToolTip("Single / live grid / all open previews as lightweight thumbnails (Ctrl+0)");
+    density->setMinimumWidth(38);
+    density->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+    density->setToolTip("All layouts");
+
     inspectionMode=new PreviewComboBox; inspectionMode->setObjectName("inspectionMode");
     inspectionMode->addItem("Preview","preview"); inspectionMode->addItem("Part mode","parts"); inspectionMode->addItem("Cut mode","cuts");
     inspectionMode->setMinimumHeight(25); inspectionMode->setAccessibleName("3D preview mode");
@@ -3403,7 +3524,40 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     controls->addWidget(next);
     controls->addWidget(selection);
     controls->addWidget(position);
+    auto* jump=new QToolButton;
+    jump->setObjectName("jumpTo");
+    jump->setCursor(Qt::PointingHandCursor); jump->setFocusPolicy(Qt::StrongFocus);
+    jump->setIcon(Chrome::icon(Chrome::Symbol::Search)); jump->setIconSize({19,19});
+    jump->setToolTip("Jump to a project or preview (Ctrl+K)"); jump->setAccessibleName("Jump to project or preview");
+    controls->addWidget(jump);
+    connect(jump,&QToolButton::clicked,this,&PreviewWindow::quickSwitch);
+    connect(library->jump,&QToolButton::clicked,this,&PreviewWindow::quickSwitch);
+    overviewSearch=new QLineEdit;
+    controls->addWidget(overviewSearch,3);
     controls->addStretch(1);
+    modeSwitch=new QFrame;
+    modeSwitch->setObjectName("modeSwitch");
+    auto* modes=new QHBoxLayout(modeSwitch); modes->setContentsMargins(3,3,3,3); modes->setSpacing(1);
+    auto mode=[&](Chrome::Symbol symbol,const QString& label,int index) {
+        auto* button=new QToolButton(modeSwitch);
+        button->setIcon(Chrome::icon(symbol)); button->setIconSize({18,18}); button->setFixedSize(36,30);
+        button->setCheckable(true); button->setProperty("index",index);
+        button->setCursor(Qt::PointingHandCursor); button->setFocusPolicy(Qt::StrongFocus);
+        button->setAccessibleName(label); button->setToolTip(label);
+        connect(button,&QToolButton::clicked,this,[this,index] {
+            density->activated(index);
+            layoutChrome();
+        });
+        layouts.append(button); modes->addWidget(button);
+    };
+    mode(Chrome::Symbol::Grid,"Overview (Ctrl+0)",4);
+    mode(Chrome::Symbol::Gallery,"Gallery (Ctrl+8)",6);
+    mode(Chrome::Symbol::Single,"Single preview",0);
+    modes->addWidget(density);
+    controls->addWidget(modeSwitch);
+    controls->addWidget(inspectionMode); controls->addWidget(syncButton);
+    auto* rule=new QFrame; rule->setObjectName("hairline"); rule->setFixedSize(1,22);
+    controls->addSpacing(4); controls->addWidget(rule); controls->addSpacing(4);
     auto* codexButton=new QToolButton; codexButton->setText("Agent"); codexButton->setObjectName("codexToggle"); codexButton->setAutoRaise(true);
     codexButton->setCheckable(true);
     codexButton->setToolTip("Open / collapse the originating agent conversation (Ctrl+Shift+K)");
@@ -3421,21 +3575,34 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         button->setMinimumHeight(32);
         button->setIconSize({18,18});
     }
-    for(auto* button:{referenceButton,codexButton})button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    selection->setMinimumHeight(32); density->setMinimumHeight(32); inspectionMode->setMinimumHeight(32);
-    controls->addWidget(referenceButton); controls->addWidget(codexButton);
-    controls->addSpacing(4); controls->addWidget(density); controls->addWidget(inspectionMode); controls->addWidget(syncButton); controls->addWidget(addButton); controls->addWidget(closeAllButton);
+    selection->setMinimumHeight(34); inspectionMode->setMinimumHeight(34);
+    selection->setFont(Library::type(font(),14,QFont::DemiBold));
+    selection->setMinimumWidth(48);
+    setupIncomingButton();
+    controls->addWidget(incomingButton); controls->addWidget(referenceButton); controls->addWidget(codexButton);
+    controls->addWidget(closeAllButton); controls->addWidget(addButton);
+    menuButton=new QToolButton; menuButton->setCursor(Qt::PointingHandCursor);
+    menuButton->setObjectName("applicationMenu"); menuButton->setAccessibleName("Application menu");
+    menuButton->setFocusPolicy(Qt::StrongFocus); menuButton->setToolTip("Application menu (F10)");
+    menuButton->setIcon(Chrome::icon(Chrome::Symbol::Menu)); menuButton->setIconSize({20,20});
+    controls->addWidget(menuButton);
     auto* toolbar=new QToolBar("Preview Toolbar",this); toolbar->setObjectName("previewToolbar"); toolbar->setMovable(false);
-    auto* toolbarControls=new QWidget; toolbarControls->setLayout(controls); controls->setContentsMargins(7,5,7,5);
+    auto* toolbarControls=new QWidget; toolbarControls->setLayout(controls); controls->setContentsMargins(12,10,12,10);
     toolbarControls->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); toolbar->addWidget(toolbarControls); addToolBar(toolbar);
     canvas=new QWidget; canvas->setFocusPolicy(Qt::StrongFocus);
     grid=new QGridLayout(canvas); grid->setContentsMargins(0,0,0,0); grid->setSpacing(6);
     projectTools=new QWidget(central); auto* projectBar=new QHBoxLayout(projectTools);
-    projectBar->setContentsMargins(0,0,0,0); projectBar->setSpacing(4);
-    groupProjects=new Chrome::Filter("Group by project",projectTools); groupProjects->setObjectName("groupProjects");
-    unviewedOnly=new Chrome::Filter("New only",projectTools); unviewedOnly->setObjectName("unviewedOnly");
+    projectBar->setContentsMargins(21,14,19,4); projectBar->setSpacing(8);
+    libraryTitle=new QLabel; libraryTitle->setFont(Library::type(font(),25,QFont::Bold));
+    libraryTitle->setTextFormat(Qt::PlainText); libraryTitle->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+    libraryTitle->setMinimumWidth(0);
+    libraryCount=new QLabel; libraryCount->setObjectName("previewCount");
+    libraryCount->setFont(Library::type(font(),13,QFont::Medium));
+    groupProjects=new Chrome::Filter("Group",projectTools); groupProjects->setObjectName("groupProjects");
+    groupProjects->setAccessibleName("Group by project"); groupProjects->setToolTip("Group previews by project");
+    unviewedOnly=new Chrome::Filter("New",projectTools); unviewedOnly->setObjectName("unviewedOnly");
     unviewedOnly->setToolTip("Show only items you haven’t opened in Single (exclusive with Incoming only)");
-    incomingOnly=new Chrome::Filter("Incoming only",projectTools); incomingOnly->setObjectName("incomingOnly");
+    incomingOnly=new Chrome::Filter("Incoming",projectTools); incomingOnly->setObjectName("incomingOnly");
     incomingOnly->setToolTip("Show only incoming previews from agents in order (exclusive with New only)");
     dismissIncoming=new QToolButton(projectTools); dismissIncoming->setObjectName("dismissIncoming");
     dismissIncoming->setCursor(Qt::PointingHandCursor); dismissIncoming->setText("Dismiss all"); dismissIncoming->setAutoRaise(true);
@@ -3445,15 +3612,34 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     projectFilter->setMinimumWidth(85); projectFilter->setMaximumWidth(220);
     projectDensity=new PreviewComboBox(projectTools); projectDensity->setObjectName("projectDensity"); projectDensity->setAccessibleName("Project grid size");
     projectDensity->addItems({"Auto grid","2×2","3×3","4×4"});
-    projectBar->addWidget(groupProjects); projectBar->addWidget(projectFilter,1); projectBar->addWidget(unviewedOnly);
-    projectBar->addWidget(incomingOnly); projectBar->addWidget(dismissIncoming);
-    projectBar->addWidget(projectDensity);
-    projectBar->addStretch();
-    central->installEventFilter(this);
-    filterRow=new QBoxLayout(QBoxLayout::LeftToRight);
-    filterRow->setSpacing(4);
-    filterRow->addWidget(projectTools,2);
-    vertical->addLayout(filterRow);
+    projectBar->addWidget(libraryTitle);
+    projectBar->addWidget(projectFilter,2);
+    projectBar->addWidget(libraryCount);
+    projectBar->addStretch(1);
+    projectBar->addWidget(unviewedOnly); projectBar->addWidget(incomingOnly);
+    projectBar->addWidget(dismissIncoming); projectBar->addWidget(projectDensity);
+    projectBar->addWidget(groupProjects);
+    sizeControls=new QWidget;
+    auto* zoom=new QHBoxLayout(sizeControls); zoom->setSpacing(0); zoom->setContentsMargins(0,0,0,0);
+    thumbnailSize=new Library::SizeSlider;
+    thumbnailSize->setRange(0,8); thumbnailSize->setPageStep(1);
+    thumbnailSize->setAccessibleName("Thumbnail size"); thumbnailSize->setToolTip("Thumbnail size");
+    thumbnailSize->setFixedWidth(94); thumbnailSize->setCursor(Qt::PointingHandCursor);
+    auto zoomStep=[&](int direction) {
+        auto* button=new QToolButton(sizeControls);
+        button->setAccessibleName(direction<0?"Smaller thumbnails":"Larger thumbnails");
+        button->setToolTip(button->accessibleName()); button->setCursor(Qt::PointingHandCursor);
+        button->setIcon(Chrome::icon(direction<0?Chrome::Symbol::Small:Chrome::Symbol::Large));
+        button->setFixedSize(32,34); button->setFocusPolicy(Qt::StrongFocus);
+        connect(button,&QToolButton::clicked,this,[this,direction] {
+            thumbnailSize->setValue(thumbnailSize->value()+direction);
+        });
+        zoom->addWidget(button);
+    };
+    zoomStep(-1); zoom->addWidget(thumbnailSize); zoomStep(1);
+    projectBar->addWidget(sizeControls);
+    workspace->installEventFilter(this);
+    vertical->addWidget(projectTools);
     auto updateProjectLayout=[this](QJsonObject request) {
         request["method"]="layout"; const auto result=service->request(request);
         if (!result["ok"].toBool()) { reportError(result["error"].toString()); navigation(); }
@@ -3464,6 +3650,15 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     connect(dismissIncoming,&QToolButton::clicked,this,[this] { dismissAllIncoming(); });
     connect(projectFilter,&QComboBox::activated,this,[this,updateProjectLayout](int i) { updateProjectLayout({{"project_filter",projectFilter->itemData(i).toString()}}); });
     connect(projectDensity,&QComboBox::activated,this,[updateProjectLayout](int i) { updateProjectLayout({{"project_grid_size",i==0?0:i+1}}); });
+    auto chooseProject=[this,updateProjectLayout](const QString& id) {
+        overviewSearch->clear();
+        updateProjectLayout({{"project_filter",id},{"overview_unviewed_only",false},{"overview_incoming_only",false}});
+    };
+    library->choose=chooseProject; library->organize=[this](const QString& id,const QPoint& p){ organizeProject(id,p); };
+    connect(library->all,&QToolButton::clicked,this,[chooseProject]{ chooseProject({}); });
+    connect(library->folders,&QToolButton::clicked,explorerToggle,&QToolButton::click);
+    connect(library->unseen,&QToolButton::clicked,unviewedOnly,&QCheckBox::click);
+    connect(library->inbox,&QToolButton::clicked,incomingOnly,&QCheckBox::click);
     projectGrid=new ProjectGrid(canvas); projectGrid->hide();
     projectGrid->viewportChanged=[this] { service->reconcile(); };
     projectGrid->chosen=[this](const QString& project,const QString& current) {
@@ -3472,21 +3667,38 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         if (!result["ok"].toBool()) reportError(result["error"].toString());
     };
     gallerySplitter=new QSplitter(Qt::Horizontal,canvas); gallerySplitter->setObjectName("gallerySplitter");
-    gallerySplitter->setChildrenCollapsible(false); gallerySplitter->setHandleWidth(5); gallerySplitter->hide();
+    gallerySplitter->setChildrenCollapsible(false); gallerySplitter->setHandleWidth(1); gallerySplitter->hide();
+    galleryShelf=new QWidget(gallerySplitter);
+    auto* galleryColumn=new QVBoxLayout(galleryShelf);
+    galleryColumn->setContentsMargins(0,0,0,0); galleryColumn->setSpacing(0);
+    galleryShelf->setMinimumWidth(176);
     galleryBody=new QWidget(gallerySplitter); galleryBody->setMinimumWidth(240);
     galleryLayout=new QVBoxLayout(galleryBody); galleryLayout->setContentsMargins(0,0,0,0);
     overview=new OverviewGrid(&service->cache,service->thumbnailDirectory,canvas); overview->hide();
-    overviewSearch=new QLineEdit(central);
+    connect(overview->emptyAction,&QToolButton::clicked,this,[this,addButton,updateProjectLayout] {
+        if(overview->searching()) {
+            overviewSearch->clear();
+            overviewSearch->setFocus(Qt::OtherFocusReason);
+        } else if(service->overviewIncomingOnly || service->overviewUnviewedOnly) {
+            updateProjectLayout({{"overview_incoming_only",false},{"overview_unviewed_only",false}});
+        } else addButton->click();
+    });
+    connect(thumbnailSize,&QSlider::valueChanged,this,[this](int step) {
+        overview->setThumbnailStep(step);
+        QSettings prefs(service->statePath+"/window.ini",QSettings::IniFormat);
+        prefs.setValue("thumbnail_step",step);
+    });
     overviewSearch->setObjectName("overviewSearch");
     overviewSearch->setAccessibleName("Search previews");
-    overviewSearch->setPlaceholderText("Search previews   ·   Ctrl+F");
+    overviewSearch->setPlaceholderText("Search previews");
+    overviewSearch->setFont(Library::type(font(),14));
     overviewSearch->setToolTip("Search by name, ID, path, type, project or group (Ctrl+F)");
     overviewSearch->addAction(Chrome::icon(Chrome::Symbol::Search),QLineEdit::LeadingPosition)->setEnabled(false);
-    overviewSearch->setClearButtonEnabled(true);
+    Library::clearAction(overviewSearch);
     overviewSearch->setMinimumHeight(25);
-    overviewSearch->setMaximumWidth(330);
+    overviewSearch->setMaximumWidth(385); overviewSearch->setMinimumWidth(80);
     overviewSearch->installEventFilter(this);
-    filterRow->addWidget(overviewSearch,1);
+
     overviewSearch->hide();
     findOverview=new QShortcut(QKeySequence::Find,this);
     findOverview->setEnabled(false);
@@ -3527,7 +3739,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         markAnchor=id;
         if (overviewSearch->isVisible() && overview->searching())
             overviewSearchReturn=OverviewSearchReturn{id,service->projectFilterId,service->groupByProject,
-                service->overviewUnviewedOnly,service->overviewIncomingOnly,overviewSearch->hasFocus()};
+                service->overviewUnviewedOnly,service->overviewIncomingOnly,overviewSearch->hasFocus(),overview->verticalScrollBar()->value()};
         const auto result=service->request({{"method",service->layout=="gallery"?"select":"zoom"},{"id",id}});
         if (!result["ok"].toBool()) {
             overviewSearchReturn.reset();
@@ -3572,7 +3784,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         if(item->data(0,Qt::UserRole+1).toBool())organizeProject(id,global);
         else showOriginalFileMenu(id,global);
     });
-    explorerSplitter->addWidget(central); explorerSplitter->setStretchFactor(0,0); explorerSplitter->setStretchFactor(1,1);
+    explorerSplitter->addWidget(workspace); explorerSplitter->setStretchFactor(0,0); explorerSplitter->setStretchFactor(1,1);
     explorer->hide(); setCentralWidget(explorerSplitter);
     QWidget::setTabOrder(overviewSearch,overview);
     connect(explorerToggle,&QToolButton::toggled,this,&PreviewWindow::setExplorerVisible);
@@ -3588,9 +3800,9 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     connect(explorer,&QTreeWidget::currentItemChanged,this,[openExplorerItem](QTreeWidgetItem* item,QTreeWidgetItem*) { openExplorerItem(item,false); });
     connect(explorer,&QTreeWidget::itemClicked,this,[openExplorerItem](QTreeWidgetItem* item,int) { openExplorerItem(item,false); });
     connect(explorer,&QTreeWidget::itemActivated,this,[openExplorerItem](QTreeWidgetItem* item,int) { openExplorerItem(item,true); });
-    statusBar()->showMessage("Drop files to add   ·   ← →  Navigate   ·   Esc  Overview   ·   F11  Full screen");
+    statusBar()->hide(); statusBar()->setSizeGripEnabled(false);
     connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
-        if (message.isEmpty()) statusBar()->setVisible(!isFullScreen());
+        statusBar()->setVisible(!message.isEmpty() && !isFullScreen());
     });
     connect(addButton,&QToolButton::clicked,this,[this] {
         QJsonArray paths;
@@ -3687,7 +3899,7 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
         if (!result["ok"].toBool()) reportError(result["error"].toString());
     });
     setupMenus(addButton);
-    setupIncomingButton();
+    setupApplicationMenu();
     auto* back=new QShortcut(QKeySequence("Esc"),this); back->setAutoRepeat(false);
     connect(back,&QShortcut::activated,this,[this] {
         if (isFullScreen()) { leaveFullscreen(); return; }
@@ -3730,9 +3942,182 @@ PreviewWindow::PreviewWindow(Service* s) : service(s) {
     explorerToggle->setChecked(settings.value("explorer_visible",false).toBool());
     const auto fraction=settings.value("codex_fraction",7.0/16.0).toDouble();
     if (std::isfinite(fraction) && fraction>=.15 && fraction<=.85) codexFraction=fraction;
+    { QSignalBlocker block(thumbnailSize);
+      thumbnailSize->setValue(settings.value("thumbnail_step",3).toInt());
+      overview->setThumbnailStep(thumbnailSize->value()); }
+    // Keep Qt’s native Alt mnemonics when the menu row is folded into the application button.
+    menuBar()->setMaximumHeight(menuPinned?QWIDGETSIZE_MAX:0);
     styleChrome();
+    layoutChrome();
     restoreGeometry(settings.value("geometry").toByteArray());
 }
+void PreviewWindow::setupApplicationMenu() {
+    auto* menu=new QMenu(menuButton);
+    for(auto* action:menuBar()->actions()) {
+        auto* section=action->menu();
+        if(!section)continue;
+        menu->addMenu(section);
+    }
+    menu->addSeparator();
+    auto* pin=menu->addAction("Show menu bar");
+    pin->setCheckable(true); pin->setShortcut(QKeySequence("Ctrl+M")); addAction(pin);
+    connect(pin,&QAction::toggled,this,[this](bool checked) {
+        menuPinned=checked;
+        menuBar()->setMaximumHeight(checked?QWIDGETSIZE_MAX:0);
+        QSettings settings(service->statePath+"/window.ini",QSettings::IniFormat);
+        settings.setValue("menu_bar",checked);
+    });
+    QSettings settings(service->statePath+"/window.ini",QSettings::IniFormat);
+    pin->setChecked(settings.value("menu_bar",false).toBool());
+    menuButton->setMenu(menu); menuButton->setPopupMode(QToolButton::InstantPopup);
+    auto* open=new QShortcut(QKeySequence("F10"),this);
+    connect(open,&QShortcut::activated,this,[this] { if(menuButton->isVisible())menuButton->showMenu(); });
+}
+
+void PreviewWindow::quickSwitch() {
+    if(switcher) { switcher->raise(); return; }
+    auto* popup=new Library::Switcher(this);
+    switcher=popup;
+    popup->thumbnail=[this](const QString& id){return overview->cachedThumbnail(id);};
+    popup->chosen=[this](const QString& id,bool project) {
+        QJsonObject command{{"method","zoom"},{"id",id}};
+        if(project && !service->projects.contains(id)) {
+            reportError("This project has been removed."); return;
+        }
+        if(project) {
+            overviewSearchReturn.reset(); overviewSearch->clear();
+            command={{"method","layout"},{"layout","overview"},{"project_filter",id},
+                     {"overview_unviewed_only",false},{"overview_incoming_only",false}};
+        }
+        const auto result=service->request(command);
+        if(!result["ok"].toBool())reportError(result["error"].toString());
+    };
+    QList<Library::Switcher::Target> rows;
+    rows.reserve(service->entries.size()+service->projects.size());
+    const auto projectName=[this](const QString& id){return service->projects.value(id).toObject()["label"].toString();};
+    for(const auto& id:service->orderedProjects()) {
+        const auto parent=service->projects.value(id).toObject()["parent"].toString();
+        rows.append({id,projectName(id),parent.isEmpty()?QString("Project"):projectName(parent)+"  /  Project",{},true});
+    }
+    for(auto it=service->order.crbegin();it!=service->order.crend();++it) {
+        const auto& config=service->entries.value(*it)->config;
+        const auto project=projectName(config["project"].toString());
+        const auto path=config["path"].toString();
+        const auto detail=QStringList{config["kind"].toString().toUpper(),project.isEmpty()?"Ungrouped":project,
+                                      QFileInfo(path).fileName()}.join("   ·   ");
+        rows.append({*it,config["label"].toString(),detail,path,false});
+    }
+    popup->present(std::move(rows));
+}
+
+void PreviewWindow::refreshLibrary() {
+    QHash<QString,int> counts;
+    int fresh=0;
+    for(const auto& entry:std::as_const(service->entries)) {
+        const auto& config=entry->config;
+        const QString project=config.value("project").toString();
+        ++counts[project.isEmpty()?QStringLiteral("@ungrouped"):project];
+        const auto parent=service->projects.value(project).toObject()["parent"].toString();
+        if(!parent.isEmpty())++counts[parent];
+        if(!config.value("viewed").toBool() && service->matchesProject(project,service->projectFilterId))++fresh;
+    }
+    const auto& filter=service->projectFilterId;
+    library->all->showCount(service->entries.size());
+    library->unseen->showCount(fresh);
+    const auto inbox=service->incomingEntryIds();
+    int pending=0;
+    for(const auto& id:inbox)
+        if(service->matchesProject(service->entries.value(id)->config.value("project").toString(),filter))++pending;
+    library->inbox->showCount(pending);
+    library->all->setChecked(filter.isEmpty() && !service->overviewUnviewedOnly && !service->overviewIncomingOnly);
+    library->unseen->setChecked(service->overviewUnviewedOnly);
+    library->inbox->setChecked(service->overviewIncomingOnly);
+    library->updateProjects(service->orderedProjects(),service->projects,counts,filter);
+}
+
+void PreviewWindow::layoutChrome() {
+    if(!menuButton || !library || !overview || !explorer)return;
+    const bool plain=service->comparison.isEmpty() && service->inspectionId.isEmpty() && !isolatesPreview();
+    const bool home=plain && service->layout=="overview";
+    const bool gallery=plain && service->layout=="gallery";
+    const bool projects=plain && service->layout=="projects";
+    const bool wide=home && !isFullScreen() && workspace->width()>=840 && !explorerToggle->isChecked();
+    const bool showRail=wide && workspace->height()>=350;
+    if(library->isHidden() && showRail)refreshLibrary();
+    library->setVisible(showRail);
+    const int available=workspace->width()-(showRail?library->width():0);
+    const int widthForButtons=width()-(marked.isEmpty()?0:120)-(inspectionMode->isHidden()?0:90)-(syncButton->isHidden()?0:100);
+    const bool fullModes=widthForButtons>=(home?720:875);
+    overviewSearch->setPlaceholderText(widthForButtons<935?"Search":"Search previews");
+    brand->setToolButtonStyle(widthForButtons>=(home?810:995)?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonIconOnly);
+    previous->setVisible(!home && !projects && plain);
+    next->setVisible(!home && !projects && plain);
+    selection->setVisible(!home && !projects);
+    position->setVisible(!home && widthForButtons>=958);
+    findChild<QToolButton*>("jumpTo")->setVisible(!home && widthForButtons>=777);
+    for(auto* button:layouts) {
+        button->setVisible(fullModes);
+        button->setChecked(density->currentIndex()==button->property("index").toInt());
+        button->setEnabled(density->isEnabled() && plain);
+    }
+    modeSwitch->setVisible(plain);
+    const bool grid=density->currentIndex()>0 && density->currentIndex()<4;
+    density->setFixedWidth(fullModes?(grid || projects?41:28):widthForButtons>=680?120:49);
+    auto* open=findChild<QToolButton*>("openFiles");
+    open->setToolButtonStyle(widthForButtons<756?Qt::ToolButtonIconOnly:Qt::ToolButtonTextBesideIcon);
+    open->setVisible(widthForButtons>=545 || home);
+    explorerToggle->setVisible(widthForButtons>=595 || explorerToggle->isChecked());
+    for(const char* name:{"referenceView","codexToggle"}) {
+        auto* tool=findChild<QToolButton*>(name);
+        tool->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        tool->setVisible(widthForButtons>=500);
+    }
+    incomingButton->setVisible(widthForButtons>=482);
+    projectTools->setVisible(home || projects || gallery);
+    if(!(home || projects || gallery))return;
+    if(gallery) {
+        libraryTitle->hide(); libraryCount->hide(); sizeControls->hide();
+        projectTools->setBackgroundRole(QPalette::AlternateBase);
+        projectTools->layout()->setContentsMargins(7,6,7,5);
+        projectTools->layout()->setSpacing(2);
+        static_cast<QHBoxLayout*>(projectTools->layout())->setStretch(3,0);
+        projectFilter->setMinimumWidth(65); projectFilter->setMaximumWidth(260); projectFilter->show();
+        groupProjects->setVisible(!service->overviewIncomingOnly); groupProjects->setText({});
+        incomingOnly->setText({}); incomingOnly->show(); unviewedOnly->hide();
+        dismissIncoming->setText({}); dismissIncoming->setIcon(Chrome::icon(Chrome::Symbol::Close));
+        dismissIncoming->setAccessibleName("Dismiss all incoming previews");
+        return;
+    }
+    projectTools->setBackgroundRole(QPalette::Base);
+    static_cast<QHBoxLayout*>(projectTools->layout())->setStretch(3,1);
+    projectFilter->setMinimumWidth(85); projectTools->layout()->setSpacing(8);
+    dismissIncoming->setIcon({}); dismissIncoming->setText(available<640?"Dismiss":"Dismiss all");
+    projectTools->layout()->setContentsMargins(showRail?22:12,home && showRail?16:7,showRail?20:12,home && showRail?4:7);
+    groupProjects->setVisible(home || gallery);
+    groupProjects->setText(available<645?QString():QString("Group"));
+    projectFilter->setVisible(!showRail);
+    projectFilter->setMaximumWidth(gallery || projects?320:224);
+    projectDensity->setVisible(projects);
+    unviewedOnly->setVisible(home && !showRail);
+    incomingOnly->setVisible(gallery || (home && !showRail));
+    unviewedOnly->setText(available<615?QString():QString("New"));
+    incomingOnly->setText(available<615?QString():QString("Incoming"));
+    unviewedOnly->setAccessibleName("New only"); incomingOnly->setAccessibleName("Incoming only");
+    libraryTitle->setVisible(showRail);
+    if(showRail) {
+        const auto& project=service->projectFilterId;
+        const auto title=overview->searching()?QString("Search results"):service->overviewUnviewedOnly?QString("New"):
+            service->overviewIncomingOnly?QString("Incoming"):project.isEmpty()?
+                (service->groupByProject && !service->projects.isEmpty()?QString("Collections"):QString("All previews")):
+            project=="@ungrouped"?QString("Ungrouped"):service->projects.value(project).toObject()["label"].toString();
+        libraryTitle->setToolTip(title);
+        const int reserve=350+(dismissIncoming->isHidden()?0:105);
+        libraryTitle->setText(libraryTitle->fontMetrics().elidedText(title,Qt::ElideRight,std::max(90,available-reserve)));
+    }
+    libraryCount->setVisible(home && (showRail || available>760));
+    sizeControls->setVisible(home && (showRail || available>=755));
+}
+
 void PreviewWindow::styleChrome() {
     auto* toolbar=findChild<QToolBar*>("previewToolbar");
     const bool dark=Theme::effective()=="dark";
@@ -3745,28 +4130,26 @@ void PreviewWindow::styleChrome() {
             panel->setStyleSheet(panel->styleSheet());
     }
     const auto controls=Theme::controls(dark);
-    toolbar->setStyleSheet(controls+R"(
-        QToolBar { background:palette(alternate-base); border:none; border-bottom:1px solid palette(mid); padding:0; }
-    )");
+    toolbar->setStyleSheet(controls);
+    projectTools->setAutoFillBackground(true); projectTools->setBackgroundRole(QPalette::Base);
+    menuButton->menu()->setStyleSheet(Theme::menu());
+    incomingButton->menu()->setStyleSheet(Theme::menu());
+    library->restyle();
+    galleryShelf->setAutoFillBackground(true); galleryShelf->setBackgroundRole(QPalette::AlternateBase);
+    gallerySplitter->setStyleSheet("QSplitter::handle { background:palette(mid); }");
     menuBar()->setStyleSheet(Theme::menu()+R"(
         QMenuBar { background:palette(alternate-base); padding:1px 4px; }
         QMenuBar::item { background:transparent; border-radius:5px; padding:4px 8px; }
         QMenuBar::item:selected { background:palette(midlight); }
         QMenuBar::item:pressed { background:palette(mid); }
-        QToolButton#incomingPreviews { background:transparent; color:palette(button-text);
-                                      padding:0 6px; border:1px solid transparent; border-radius:6px; }
-        QToolButton#incomingPreviews[pending="true"] { color:palette(link); background:palette(midlight); }
-        QToolButton#incomingPreviews:hover, QToolButton#incomingPreviews:pressed { background:palette(midlight); }
-        QToolButton#incomingPreviews:focus { border-color:palette(highlight); }
-        QToolButton#incomingPreviews::menu-indicator { image:none; }
     )");
     statusBar()->setStyleSheet("QStatusBar {color:palette(placeholder-text);background:palette(alternate-base);"
                               "border-top:1px solid palette(mid);padding:1px 5px;}");
     projectTools->setStyleSheet(controls);
-    overviewSearch->setStyleSheet(Theme::fields());
+
     explorer->viewport()->setCursor(Qt::PointingHandCursor);
     explorer->setStyleSheet(Theme::scrollBar()+R"(
-        QTreeWidget {background:palette(alternate-base);border:1px solid palette(mid);border-radius:8px;padding:4px;}
+        QTreeWidget {background:palette(alternate-base);border:none;padding:8px;}
         QTreeWidget::item {padding:5px 2px;border-radius:5px;}
         QTreeWidget::item:hover:!selected {background:palette(midlight);}
         QTreeWidget::item:selected {background:palette(highlight);color:palette(highlighted-text);}
@@ -3987,10 +4370,11 @@ void PreviewWindow::fullscreenChanged() {
     fullscreenMode=full;
     if (!full) fullscreenFocus=false;
     fullscreenAction->setChecked(full);
+    layoutChrome();
     menuBar()->setVisible(!full);
     findChild<QToolBar*>("previewToolbar")->setVisible(!full);
     explorer->setVisible(!full && explorerToggle->isChecked());
-    statusBar()->setVisible(!full);
+    statusBar()->setVisible(!full && !statusBar()->currentMessage().isEmpty());
     for (const auto& entry:service->entries) if (entry->card) {
         auto* card=static_cast<PreviewCard*>(entry->card);
         card->setFullscreen(full);
@@ -4014,7 +4398,21 @@ QJsonObject PreviewWindow::presentation() const {
     for (const auto& id:service->order) if (marked.contains(id)) markedIds.append(id);
     const auto sidebar=codexPanel?codexPanel->describe(const_cast<PreviewWindow*>(this)):QJsonObject{};
     const auto closePosition=closeAllButton->mapTo(const_cast<PreviewWindow*>(this),QPoint());
+    auto box=[this](const QWidget* widget) {
+        const auto pos=widget->mapTo(this,QPoint());
+        return QJsonObject{{"x",pos.x()},{"y",pos.y()},{"width",widget->width()},{"height",widget->height()},{"visible",widget->isVisible()}};
+    };
+    auto filter=[&](QCheckBox* button,QToolButton* row) {
+        auto result=library->isVisible()?box(row):box(button);
+        result["checked"]=button->isChecked(); return result;
+    };
+    QJsonArray modes;
+    for(auto* button:layouts)modes.append(box(button));
     return {{"fullscreen",isFullScreen()},{"single_preview",isolatesPreview()},
+        {"library",QJsonObject{{"visible",library->isVisible()},{"all",box(library->all)},{"projects",box(library->projects)},{"project_rows",library->projects->count()},
+            {"group",box(groupProjects)},{"home",box(brand)},{"search",box(overviewSearch)},{"modes",modes},
+            {"size",box(thumbnailSize)},{"step",thumbnailSize->value()},{"menu",box(menuButton)},
+            {"switcher",switcher && switcher->isVisible()}}},
         {"explorer",explorerPresentation()},
         {"incoming_button",QJsonObject{{"x",incomingButton->mapTo(this,QPoint()).x()},{"y",incomingButton->mapTo(this,QPoint()).y()},{"width",incomingButton->width()},{"height",incomingButton->height()}}},
         {"selection_control",QJsonObject{{"id",selection->currentData().toString()},{"text",selection->currentText()},
@@ -4025,13 +4423,9 @@ QJsonObject PreviewWindow::presentation() const {
             {"height",closeAllButton->height()},{"visible",closeAllButton->isVisible() && !marked.isEmpty()},{"enabled",!marked.isEmpty()}}},
         {"x",x()},{"y",y()},{"width",width()},{"height",height()},
         {"active",isActiveWindow()},{"exposed",windowHandle() && windowHandle()->isExposed()},
-        {"menu_visible",menuBar()->isVisible()},{"overview",overview->describe(const_cast<PreviewWindow*>(this))},
-        {"unviewed_filter",QJsonObject{{"x",unviewedOnly->mapTo(this,QPoint()).x()},{"y",unviewedOnly->mapTo(this,QPoint()).y()},
-            {"width",unviewedOnly->width()},{"height",unviewedOnly->height()},{"visible",unviewedOnly->isVisible()},
-            {"checked",unviewedOnly->isChecked()}}},
-        {"incoming_filter",QJsonObject{{"x",incomingOnly->mapTo(this,QPoint()).x()},{"y",incomingOnly->mapTo(this,QPoint()).y()},
-            {"width",incomingOnly->width()},{"height",incomingOnly->height()},{"visible",incomingOnly->isVisible()},
-            {"checked",incomingOnly->isChecked()}}},
+        {"menu_visible",menuBar()->isVisible() && menuPinned},{"overview",overview->describe(const_cast<PreviewWindow*>(this))},
+        {"unviewed_filter",filter(unviewedOnly,library->unseen)},
+        {"incoming_filter",filter(incomingOnly,library->inbox)},
         {"dismiss_incoming",QJsonObject{{"x",dismissIncoming->mapTo(this,QPoint()).x()},{"y",dismissIncoming->mapTo(this,QPoint()).y()},
             {"width",dismissIncoming->width()},{"height",dismissIncoming->height()},{"visible",dismissIncoming->isVisible()},
             {"enabled",dismissIncoming->isEnabled()}}},
@@ -4214,6 +4608,8 @@ void PreviewWindow::navigation() {
         syncButton->setToolTip(image?"Link pan, zoom and Fit in both comparison images":"Link orbit, pan and zoom in both comparison views");
         syncButton->setVisible(!service->comparison.isEmpty()); syncButton->setChecked(service->cameraSync);
     }
+    layoutChrome();
+    if(overviewLayout && !library->isHidden())refreshLibrary();
     if (projectLayout && service->inspectionId.isEmpty() && service->comparison.isEmpty() && !isolatesPreview()) {
         previous->setEnabled(false); next->setEnabled(false); position->setText(QString("%1 projects").arg(projectGrid->count())); return;
     }
@@ -4230,7 +4626,11 @@ void PreviewWindow::navigation() {
 }
 void PreviewWindow::updateOverviewCount() {
     const QString label=overview->searching()?"%1 found":service->overviewUnviewedOnly?"%1 new":service->overviewIncomingOnly?"%1 incoming":"%1 open";
-    position->setText(label.arg(overview->itemCount()));
+    const auto count=overview->itemCount();
+    position->setText(label.arg(count));
+    libraryCount->setText(overview->searching()?QString("%1 found").arg(count):QString::number(count));
+    libraryCount->setToolTip("Number of visible results, including collections");
+    if(libraryTitle->isVisible())layoutChrome();
 }
 void PreviewWindow::switchInspectionMode(int index) {
     const auto entry=service->entries.value(service->selected);
@@ -4257,10 +4657,16 @@ QStringList PreviewWindow::prepareProjects() {
     return projectGrid->visibleIds();
 }
 void PreviewWindow::arrange(const QStringList& ids) {
-    const int inset=isFullScreen()?0:6;
+    const int inset=0;
     previewBody->layout()->setContentsMargins(inset,inset,inset,inset);
-    grid->setSpacing(6);
-    statusBar()->setVisible(!isFullScreen());
+    grid->setSpacing(3);
+    statusBar()->setVisible(!isFullScreen() && !statusBar()->currentMessage().isEmpty());
+    for(const auto& id:ids) {
+        const auto e=service->entries.value(id);
+        if(e && e->view && e->card && e->config["kind"]=="image")
+            static_cast<PreviewCard*>(e->card)->setImageInfo(service->comparison.isEmpty() &&
+                (service->layout=="single" || service->layout=="gallery"),e->view->metrics());
+    }
     const bool showProjects=service->layout=="projects" && service->inspectionId.isEmpty() && service->comparison.isEmpty() && !isolatesPreview();
     projectGrid->setVisible(showProjects);
     const bool showGallery=service->layout=="gallery" && service->inspectionId.isEmpty() && service->comparison.isEmpty() && !isolatesPreview();
@@ -4276,18 +4682,24 @@ void PreviewWindow::arrange(const QStringList& ids) {
         for(int i=0;i<4;++i) { grid->setRowStretch(i,0); grid->setColumnStretch(i,0); }
     }
     gallerySplitter->setVisible(showGallery);
+    if(showGallery && projectTools->parentWidget()!=galleryShelf) {
+        static_cast<QVBoxLayout*>(galleryShelf->layout())->insertWidget(0,projectTools);
+    } else if(!showGallery && projectTools->parentWidget()!=previewBody) {
+        static_cast<QVBoxLayout*>(previewBody->layout())->insertWidget(0,projectTools);
+    }
     while(auto* item=galleryLayout->takeAt(0)) { if(item->widget() && item->widget()->property("empty").toBool())delete item->widget(); delete item; }
-    if(showGallery && overview->parentWidget()!=gallerySplitter) {
-        overview->setParent(gallerySplitter); overview->setMinimumWidth(140);
-        gallerySplitter->insertWidget(0,overview);
+    if(showGallery && overview->parentWidget()!=galleryShelf) {
+        overview->setParent(galleryShelf); overview->setMinimumWidth(140);
+        static_cast<QVBoxLayout*>(galleryShelf->layout())->addWidget(overview,1);
         gallerySplitter->setStretchFactor(0,0); gallerySplitter->setStretchFactor(1,1);
-        const int sidebar=width()<760?std::max(140,width()/3):380;
+        const int sidebar=std::clamp(width()/5,192,270);
         gallerySplitter->setSizes({sidebar,std::max(240,width()-sidebar-20)});
     } else if(!showGallery && overview->parentWidget()!=canvas) {
         overview->setParent(canvas); overview->setMinimumWidth(0);
     }
     overview->setCompact(showGallery);
     const bool enteringOverview=showOverview && overviewSearch->isHidden();
+    const bool leavingOverview=!showOverview && !overviewSearch->isHidden();
     const auto returningSearch=enteringOverview?std::exchange(overviewSearchReturn,std::nullopt):std::nullopt;
     overviewSearch->setVisible(showOverview);
     findOverview->setEnabled(showOverview);
@@ -4299,6 +4711,7 @@ void PreviewWindow::arrange(const QStringList& ids) {
     }
     overview->setVisible(showOverview || showGallery);
     if (showOverview || showGallery) {
+        if(!mounted)layoutChrome();
         QList<OverviewGrid::Item> items;
         for (const auto& id:service->overviewOrder()) {
             const auto& c=service->entries[id]->config; const auto project=c.value("project").toString();
@@ -4315,13 +4728,19 @@ void PreviewWindow::arrange(const QStringList& ids) {
                            service->overviewIncomingOnly,showOverview && service->projectFilterId.isEmpty());
         if(!mounted) { grid->addWidget(page,0,0); grid->setRowStretch(0,1); grid->setColumnStretch(0,1); }
         if(showGallery) {
+            if(!mounted && !service->backgroundPublication && !terminalFocus())overview->setFocus(Qt::OtherFocusReason);
             for(const auto& id:ids) {
                 auto* card=service->entries[id]->card;
                 if(card->parentWidget()!=galleryBody)card->setParent(galleryBody);
+                static_cast<PreviewCard*>(card)->setFullscreen(isFullScreen());
                 galleryLayout->addWidget(card); card->show();
             }
             if(ids.isEmpty()) { auto* empty=new QLabel(service->overviewIncomingOnly && service->overviewOrder().isEmpty()?"No incoming previews":"Select a preview",galleryBody); empty->setProperty("empty",true); empty->setAlignment(Qt::AlignCenter); galleryLayout->addWidget(empty); }
         } else if (enteringOverview) {
+            if(returningSearch) {
+                workspace->layout()->activate(); previewBody->layout()->activate();
+                overview->verticalScrollBar()->setValue(returningSearch->scroll);
+            }
             QWidget* focus=returningSearch && !returningSearch->focusSearch?static_cast<QWidget*>(overview):overviewSearch;
             focus->setFocus(Qt::OtherFocusReason);
         }
@@ -4342,6 +4761,12 @@ void PreviewWindow::arrange(const QStringList& ids) {
             card->show();
             static_cast<PreviewCard*>(card)->setFullscreen(isFullScreen());
             grid->addWidget(service->entries[ids[i]]->card,i/cols,i%cols); grid->setRowStretch(i/cols,1); grid->setColumnStretch(i%cols,1); }
+    }
+    // Hiding search moves focus to the first layout button. Space should play the new track.
+    if (leavingOverview && service->layout=="single" && !service->backgroundPublication && !terminalFocus()) {
+        const auto entry=service->entries.value(service->selected);
+        if (entry && entry->surface && playbackKind(entry->config["kind"].toString()))
+            entry->surface->setFocus(Qt::OtherFocusReason);
     }
     if (fullscreenNotice->isVisible()) fullscreenNotice->raise();
 }
@@ -4696,7 +5121,9 @@ void PreviewWindow::refreshMarked() {
     closeAllButton->setAccessibleName(closeAllButton->text());
     closeAllButton->setToolTip(marked.isEmpty()?"Close all previews and stop their generators; keep files and remembered settings":
         "Close selected previews and stop their generators; keep files and remembered settings");
-    closeAllButton->setVisible(width()>=780 || !marked.isEmpty());
+    const bool changing=closeAllButton->isHidden()!=marked.isEmpty();
+    closeAllButton->setVisible(!marked.isEmpty());
+    if(changing)layoutChrome();
 }
 void PreviewWindow::closeMarked() {
     QJsonArray ids;
@@ -4728,17 +5155,7 @@ void PreviewWindow::hoverCard(const QString& id,const QPoint& position,bool expl
     if (service->selected==id) entry->surface->setFocus(Qt::MouseFocusReason);
 }
 bool PreviewWindow::eventFilter(QObject* object,QEvent* event) {
-    if(object==previewBody && filterRow && overviewSearch &&
-       (event->type()==QEvent::Resize || event->type()==QEvent::LayoutRequest)) {
-        const int available=previewBody->contentsRect().marginsRemoved(previewBody->layout()->contentsMargins()).width();
-        const int required=projectTools->minimumSizeHint().width()+filterRow->spacing()
-                           +std::max(180,overviewSearch->sizeHint().width());
-        const auto direction=available<required?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight;
-        if(filterRow->direction()!=direction) {
-            overviewSearch->setMaximumWidth(direction==QBoxLayout::TopToBottom?QWIDGETSIZE_MAX:330);
-            filterRow->setDirection(direction);
-        }
-    }
+    if(object==workspace && event->type()==QEvent::Resize && menuButton)layoutChrome();
     if (object==overviewSearch && event->type()==QEvent::KeyPress) {
         auto* key=static_cast<QKeyEvent*>(event);
         if (key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier && overview->searching() && overview->itemCount()) {
@@ -5241,15 +5658,10 @@ void PreviewWindow::resizeEvent(QResizeEvent* e) {
     QMainWindow::resizeEvent(e);
     if (!selection) return;
     refreshMarked();
-    position->setVisible(width()>=810);
-    for(const auto* name:{"referenceView","codexToggle","openFiles"}) {
-        if(auto* action=findChild<QToolButton*>(name))
-            action->setToolButtonStyle(width()<(action->objectName()=="openFiles"?660:920)
-                ?Qt::ToolButtonIconOnly:Qt::ToolButtonTextBesideIcon);
-    }
+    layoutChrome();
     const auto source=service->entries.value(service->selected);
     syncButton->setText(width()<760?"Sync":source && source->config["kind"]=="image"?"Sync pan / zoom":"Sync camera");
-    if (dismissIncoming) dismissIncoming->setText(width()<640?"Dismiss":"Dismiss all");
+
     if(explorer && explorer->isVisible() && width()<760 && explorer->width()>width()/3)
         explorerSplitter->setSizes({std::max(170,width()/3),std::max(250,width()*2/3)});
     if (gallerySplitter && gallerySplitter->isVisible() && width()<760 && overview->width()>width()/3)

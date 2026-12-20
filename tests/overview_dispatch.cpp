@@ -157,7 +157,7 @@ static void largeCollectionWarming() {
     const auto path=root.filePath("tile.png"); require(source.save(path),"Cannot write tile");
     preview::PreviewCache cache;
     OverviewGrid grid(&cache,root.path());
-    grid.resize(400,310);
+    grid.resize(490,360);
     QList<OverviewGrid::Item> items;
     for(int i=0;i<600;++i) {
         const auto id=QString("tile-%1").arg(i);
@@ -204,7 +204,7 @@ static void hoverAfterOverflowWarming() {
     QImage source(64,64,QImage::Format_RGBA8888); source.fill(thumbColor);
     const auto path=root.filePath("tile.png"); require(source.save(path),"Cannot write overflow hover image");
     preview::PreviewCache cache;
-    QWidget window; window.resize(400,660);
+    QWidget window; window.resize(400,710);
     OverviewGrid grid(&cache,root.path(),&window);
     grid.setGeometry(window.rect());
     grid.setCompact(true); // Gallery strip layout

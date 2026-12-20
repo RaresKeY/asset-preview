@@ -235,8 +235,17 @@ class ProjectsIntegration(OverviewIntegration):
 
         # Descendant parent filter (grouped vs flat), child leaf filter and @ungrouped filter.
         self.rpc({'method':'layout','layout':'gallery','group_projects':True,'project_filter':'fleet'})
-        self.assertEqual([t['id'] for t in grid()['tiles']],['f1','f2','s1','s2','s3','g1'])
         self.assertEqual(self.state()['selected'],'f1')
+        def check_gallery_order(expected):
+            first=grid()
+            self.assertEqual(first['items'],len(expected))
+            prefix=[t['id'] for t in first['tiles']]
+            self.assertEqual(prefix,expected[:len(prefix)])
+            self.rpc({'method':'select','id':expected[-1]})
+            suffix=[t['id'] for t in grid()['tiles']]
+            self.assertEqual(suffix,expected[-len(suffix):])
+            self.assertEqual(list(dict.fromkeys(prefix+suffix)),expected)
+        check_gallery_order(['f1','f2','s1','s2','s3','g1'])
         self.rpc({'method':'select','id':'s2'})
         self.assertEqual(self.state()['project_filter'],'fleet')
         self.rpc({'method':'layout','layout':'single'})
@@ -245,7 +254,7 @@ class ProjectsIntegration(OverviewIntegration):
         self.assertEqual(self.state()['project_filter'],'')
 
         self.rpc({'method':'layout','layout':'gallery','group_projects':False,'project_filter':'fleet'})
-        self.assertEqual([t['id'] for t in grid()['tiles']],['f1','s1','g1','f2','s2','s3'])
+        check_gallery_order(['f1','s1','g1','f2','s2','s3'])
         self.rpc({'method':'layout','layout':'gallery','group_projects':True,'project_filter':'ships'})
         self.assertEqual([t['id'] for t in grid()['tiles']],['s1','s2','s3'])
         self.rpc({'method':'layout','layout':'gallery','group_projects':True,'project_filter':'@ungrouped'})
@@ -620,7 +629,9 @@ class ProjectsIntegration(OverviewIntegration):
         state=self.state(); self.assertGreater(state['presentation']['projects']['scroll_max'],0)
         before={r['id'] for r in state['entries'] if r['active']}
         pane=state['presentation']['projects']['panes'][0]; input.motion(pane['x']+30,pane['y']+100)
-        for _ in range(18): input.scroll(pane['x']+30,pane['y']+40,up=False)
+        # The pane title scrolls the page. The 3D surface below it zooms the camera.
+        title_y=pane['choice']['y']+pane['choice']['height']//2
+        for _ in range(18): input.scroll(pane['x']+30,title_y,up=False)
         harness.eventually(lambda:self.state()['presentation']['projects']['scroll']>0)
         after={r['id'] for r in self.state()['entries'] if r['active']}
         self.assertNotEqual(before,after); self.assertLess(len(after),len(self.projects()))

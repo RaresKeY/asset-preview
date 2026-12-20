@@ -101,7 +101,12 @@ protected:
         auto label=rect().adjusted(10,0,-26,0);
         const auto glyph=visual({label.left(),height()/2-8,16,16});
         const auto ink=palette().color(QPalette::ButtonText);
-        if(objectName()=="layoutPicker") {
+        if(objectName()=="layoutPicker" && width()<64) {
+            if(width()>=39) {
+                p.setPen(QPen(palette().color(QPalette::Link),1.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+                Rows::layoutGlyph(p,visual({6,height()/2-8,16,16}),currentIndex());
+            }
+        } else if(objectName()=="layoutPicker") {
             p.setPen(QPen(ink,1.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
             Rows::layoutGlyph(p,glyph,currentIndex());
             label.adjust(23,0,0,0);
@@ -109,6 +114,7 @@ protected:
             option.currentIcon.paint(&p,glyph);
             label.adjust(22,0,0,0);
         }
+        if(objectName()=="layoutPicker" && width()<64)option.currentText.clear();
         const bool placeholder=currentIndex()<0 && !placeholderText().isEmpty();
         if(placeholder)option.currentText=placeholderText();
         p.setPen(placeholder?palette().color(QPalette::PlaceholderText):ink);
@@ -117,7 +123,7 @@ protected:
         const bool open=view()->isVisible();
         const auto color=palette().color(open?QPalette::Highlight:QPalette::ButtonText);
         p.setPen(QPen(color,1.4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-        const int y=open?-2:2;
+        const int y=open?-1:1;
         const QPoint middle(isRightToLeft()?12:width()-12,height()/2+y);
         p.drawPolyline(QPolygon{middle-QPoint(4,2*y),middle,middle+QPoint(4,-2*y)});
     }

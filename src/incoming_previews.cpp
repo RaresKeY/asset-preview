@@ -1,5 +1,6 @@
 #include "chrome.h"
 #include "incoming_previews.h"
+#include "library_rail.h"
 #include "service.h"
 #include <QFile>
 #include <QFileInfo>
@@ -172,7 +173,7 @@ QJsonArray Service::mergeClosedIncoming(const QList<ClosedNotice>& notices, QJso
 }
 
 void PreviewWindow::setupIncomingButton() {
-    incomingButton=new QToolButton(menuBar());
+    incomingButton=new QToolButton(this);
     incomingButton->setObjectName("incomingPreviews");
     incomingButton->setAutoRaise(true);
     incomingButton->setIcon(Chrome::icon(Chrome::Symbol::Bell));
@@ -183,7 +184,8 @@ void PreviewWindow::setupIncomingButton() {
     menu->setToolTipsVisible(true);
     menu->setStyleSheet("QMenu { menu-scrollable: 1; }");
     incomingButton->setMenu(menu);
-    menuBar()->setCornerWidget(incomingButton,Qt::TopRightCorner);
+    incomingButton->setFocusPolicy(Qt::StrongFocus);
+    incomingButton->setIconSize({19,19});
     connect(menu,&QMenu::aboutToShow,this,[this,menu] {
         menu->clear();
         const auto displayed=service->incoming;
@@ -245,8 +247,10 @@ void PreviewWindow::refreshIncomingButton() {
         incomingButton->style()->unpolish(incomingButton);
         incomingButton->style()->polish(incomingButton);
     }
-    incomingButton->setText(QString::number(count));
+    incomingButton->setText(count?QString::number(count):QString());
+    incomingButton->setToolButtonStyle(count?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonIconOnly);
     const auto description=QString("Incoming previews (%1)").arg(count);
     incomingButton->setAccessibleName(description);
     incomingButton->setToolTip(description);
+    if(library && library->isVisible())refreshLibrary();
 }

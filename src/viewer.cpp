@@ -201,19 +201,19 @@ void ImageView::paintImage(QPainter& p,bool accelerated) {
     if (background == "checker") {
         static const QPixmap checker = [] {
             QPixmap tile(40, 40);
-            tile.fill(QColor("#171c22"));
+            tile.fill(QColor("#19191c"));
             QPainter tp(&tile);
-            tp.fillRect(0, 0, 20, 20, QColor("#252c34"));
-            tp.fillRect(20, 20, 20, 20, QColor("#252c34"));
+            tp.fillRect(0, 0, 20, 20, QColor("#29292d"));
+            tp.fillRect(20, 20, 20, 20, QColor("#29292d"));
             return tile;
         }();
         // Only transparency inside the image needs a checker. Keep its
         // phase fixed to the viewport while the user pans and zooms.
         const auto visible=target.intersected(QRectF(rect())).toAlignedRect();
-        if(visible!=rect())p.fillRect(rect(),QColor("#0d1017"));
+        if(visible!=rect())p.fillRect(rect(),QColor("#0c0c0e"));
         if(!visible.isEmpty())p.drawTiledPixmap(visible,checker,visible.topLeft());
     } else {
-        p.fillRect(rect(), background == "light" ? QColor("#e0e0e0") : QColor("#171c22"));
+        p.fillRect(rect(), background == "light" ? QColor("#e0e0e0") : QColor("#19191c"));
     }
     if (image.isNull()) return;
     p.setRenderHint(QPainter::SmoothPixmapTransform, !nearest);

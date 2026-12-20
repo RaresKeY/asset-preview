@@ -24,6 +24,9 @@ public:
     void setItems(QList<Item>,const QString& selected,bool grouped=false,bool onlyUnviewed=false,bool onlyIncoming=false,bool bundleHome=false);
     void setSearchText(const QString&,const QString& selected);
     QStringList itemIds() const;
+    QImage cachedThumbnail(const QString& id) const {
+        return cache?cache->peekThumbnail(keys.value(id)):QImage();
+    }
     bool searching() const { return !searchPhrase.isEmpty(); }
     int itemCount() const { return items.size(); }
     QString firstId() const { return items.isEmpty()?QString():items.first().id; }
@@ -31,6 +34,7 @@ public:
     void moveSelection(int delta);
     void setMarked(const QSet<QString>& ids);
     void setCompact(bool);
+    void setThumbnailStep(int);
     QStringList visibleIds() const;
     QJsonObject describe(QWidget* window) const;
     void invalidate();
@@ -40,6 +44,7 @@ public:
     bool backgroundAllowed() const;
     QString selectedId() const { return current; }
     void selectionDemand(QStringList ids,bool open);
+    QToolButton* emptyAction;
     std::function<QString(const QString&)> keyFor;
     std::function<QJsonObject(const QString&)> configFor;
     std::function<void(const QString&)> activated,selected;
@@ -76,6 +81,7 @@ private:
     struct ScrollAnchor { QString id; int top=0; };
     ScrollAnchor scrollAnchor(const QSet<QString>& surviving={}) const;
     void reflow(const ScrollAnchor&);
+    void layoutEmptyAction();
     void syncHeadingButtons(const QHash<QString,int>* preservedSlots=nullptr);
     void pruneKeys(bool forceSync=false);
     void syncProtectedThumbnails();
@@ -89,7 +95,7 @@ private:
     QHash<QString,int> itemIndex;
     QString searchPhrase;
     QString current;
-    bool bundleHome=false,bundled=false;
+    bool bundleHome=false,bundled=false,projectCards=false;
     bool grouped=false,compact=false,unviewedOnly=false,incomingOnly=false;
     bool selectionOnly=false,selectionOpen=false;
     QStringList selectionIds;
@@ -111,6 +117,7 @@ private:
     mutable QHash<int,TileTextCache> tileTextCache;
     mutable QHash<int,QPair<int,QString>> headingTextCache;
     int layoutColumns=1;
+    int thumbnailStep=3;
     bool reflowing=false;
     bool thumbnailStateNotified=false;
     QSet<QString> checked;

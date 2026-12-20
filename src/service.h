@@ -18,7 +18,8 @@
 #include <optional>
 #include <utility>
 
-class QBoxLayout;
+namespace Library { class Rail; }
+class QSlider;
 class QMenu;
 class QAction;
 class QShortcut;
@@ -184,6 +185,7 @@ private:
         bool unviewedOnly;
         bool incomingOnly;
         bool focusSearch;
+        int scroll;
     };
     std::optional<OverviewSearchReturn> overviewSearchReturn;
     struct InlineModel { std::shared_ptr<Entry> entry; QString key; };
@@ -195,9 +197,21 @@ private:
     ProjectGrid* projectGrid=nullptr;
     QSplitter* gallerySplitter=nullptr;
     QWidget* galleryBody=nullptr;
+    QWidget* galleryShelf=nullptr;
     QVBoxLayout* galleryLayout=nullptr;
     void styleChrome();
-    QBoxLayout* filterRow=nullptr;
+    Library::Rail* library=nullptr;
+    QWidget *workspace=nullptr, *modeSwitch=nullptr, *sizeControls=nullptr;
+    QLabel *libraryTitle=nullptr, *libraryCount=nullptr;
+    QSlider *thumbnailSize=nullptr;
+    QToolButton *brand=nullptr, *menuButton=nullptr;
+    QList<QToolButton*> layouts;
+    bool menuPinned=false;
+    void layoutChrome();
+    void refreshLibrary();
+    void setupApplicationMenu();
+    void quickSwitch();
+    QPointer<QDialog> switcher;
     QWidget* projectTools=nullptr;
     QComboBox* projectFilter=nullptr;
     QComboBox* projectDensity=nullptr;

@@ -1,5 +1,45 @@
 # Verification
 
+## Library, controls and media · December 20, 2026
+
+The native Release build passed `--check-backends`. Private Gamescope
+sessions used an NVIDIA GeForce RTX 2080 Ti with a separate registry and
+cache. X11 input used `ASSET_PREVIEW_TEST_XKB=1` on the headless display.
+KWin sessions exercised native Wayland surfaces, popups and screenshots.
+
+The GPU suites passed for Overview (38), Gallery (9), Projects (17), files (10),
+notifications (10), selection (2), themes (3) and Wayland (7). The native
+theme run covers the hardware case excluded from the offscreen theme run.
+Compact layout, project grid, async loading, inspection panel, preview cache,
+thumbnail queue, Overview dispatch, video controls and audio waveform checks
+passed. Focused native checks covered audio/video playback, seeking, hover
+and shortcut routing, two animation transport cases, thumbnail refinement
+and restoring an inspection draft across a restart. The selection capture
+test needed a fresh output directory on rerun.
+
+Breeze and Fusion each passed 109 retained repaints at 100%, 125%, 150%
+and 200%. The Wayland paint run checked three compositor frames at each
+style and scale. The Wayland comparison test now flushes keyboard events
+within the input helper that owns the private display. Project selection
+checks follow the actual header position and cover both ends of a scrolling
+Gallery.
+
+At 125% scale the installed viewer and the development build both hid
+newly native project panes. Restoring visible panes at attachment let 3D and
+paused video render before returning to raster Overview. One development
+run crashed during the mixed-media startup. Its log is retained locally.
+The crash did not recur during a repeat of the transition test, six fresh
+process runs or the subsequent complete Wayland suite. Its cause remains
+unconfirmed.
+
+An isolated library of 2,767 registrations exercised 63 root projects and
+298 groups. Ctrl+K found a collapsed child and an individual preview.
+Escape restored the top-level view. The native Wayland check switched the
+menu bar with Ctrl+M and opened the selected Ctrl+K result with Enter.
+A separate restart retained the keyboard-adjusted thumbnail size and pinned
+menu. Visual review used film stills in both palettes, narrow and wide windows,
+image controls, Markdown, audio and the keyboard switcher.
+
 ## Desktop themes and controls · December 20, 2026
 
 A private Gamescope display used an NVIDIA GeForce RTX 2080 Ti. The final

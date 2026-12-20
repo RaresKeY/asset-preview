@@ -59,6 +59,13 @@ int main(int argc,char** argv) {
     QImage thumb(160,100,QImage::Format_RGBA8888); thumb.fill(QColor(20,130,80,150));
     cache.putThumbnail(key(12),thumb); cache.clear();
     expect(cache.thumbnail(key(12))==thumb,"thumbnail disk round trip");
+    QImage detail(PreviewCache::DetailSize,QImage::Format_RGBA8888); detail.fill(Qt::red);
+    const auto baseBytes=cache.metrics()["thumbnail_bytes"].toInteger();
+    cache.putDetail(key(12),detail);
+    expect(cache.peekDetail(key(12))==detail && cache.peekThumbnail(key(12))==thumb,"detail retains fallback");
+    expect(cache.metrics()["thumbnail_bytes"].toInteger()==baseBytes+detail.sizeInBytes(),"detail uses thumbnail budget");
+    cache.clear();
+    expect(cache.thumbnail(key(12))==thumb && cache.peekDetail(key(12)).isNull(),"detail never reaches disk");
     QFile corrupt(temp.path()+"/cache/v1-"+key(12)+".bin"); expect(corrupt.open(QIODevice::WriteOnly),"corruption fixture"); corrupt.write("broken"); corrupt.close();
     cache.clear(); expect(cache.thumbnail(key(12)).isNull(),"corrupt disk entry rejected");
     cache.putThumbnail(key(12),thumb); cache.clear(); expect(!cache.thumbnail(key(12)).isNull(),"corrupt entry repaired");
@@ -112,6 +119,8 @@ int main(int argc,char** argv) {
         cache.putThumbnail(k,thumb);
     }
     cache.setProtectedThumbnails(fullPinned,&ownerA);
+    cache.putDetail(key(4000),detail);
+    expect(cache.peekDetail(key(4000)).isNull(),"optional detail cannot displace protected tiles");
     cache.putThumbnail(key(5000),thumb);
     {
         QImage payload(2048,2048,QImage::Format_RGBA8888); payload.fill(Qt::yellow);

@@ -26,7 +26,7 @@ QIcon mediaIcon(QWidget* widget,const QString& name,QStyle::StandardPixmap fallb
     for (const auto mode:{QIcon::Normal,QIcon::Disabled}) {
         auto pixmap=source.pixmap(QSize(16,16),widget->devicePixelRatioF());
         QPainter painter(&pixmap); painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(pixmap.rect(),mode==QIcon::Disabled?QColor("#748196"):QColor("#edf2ff")); painter.end();
+        painter.fillRect(pixmap.rect(),mode==QIcon::Disabled?QColor("#7c7c82"):QColor("#f7f6f5")); painter.end();
         result.addPixmap(pixmap,mode);
     }
     return result;
@@ -51,12 +51,11 @@ QRegion pillRegion(const QRect& box) {
 
 VideoControls::VideoControls(QWidget* parent, bool isAudio) : QFrame(parent), audio(isAudio), media(isAudio?"audio":"video") {
     setObjectName(audio?"viewOverlay":"videoPlayback"); setNativeOverlay(this);
-    setStyleSheet(Theme::overlay()+(audio?QString():QStringLiteral(R"(
-        QToolButton { border-radius:20px; }
-        QToolButton#mediaPlay:enabled { background:#365ebd; }
-        QToolButton#mediaPlay:hover { background:#456fd3; }
-        QToolButton#mediaPlay:pressed { background:#274991; }
-    )")));
+    setStyleSheet(Theme::overlay()+QStringLiteral(R"(
+        QToolButton#mediaPlay:enabled { background:#b94a19; }
+        QToolButton#mediaPlay:hover { background:#cf551e; }
+        QToolButton#mediaPlay:pressed { background:#923616; }
+    )")+(audio?"QLabel { padding-left:6px; font-weight:500; }":"QToolButton { border-radius:20px; }"));
     setAccessibleName(audio?"Audio playback controls":"Video playback controls");
     controls=new QGridLayout(this);
     controls->setContentsMargins(audio?6:0,audio?2:0,audio?6:0,audio?2:0); controls->setSpacing(audio?3:4);
@@ -80,16 +79,16 @@ VideoControls::VideoControls(QWidget* parent, bool isAudio) : QFrame(parent), au
     timeline->setAccessibleName(audio?"Audio timeline":"Video timeline");
     timeline->setToolTip("Click or drag to seek · Shift+Left / Right: 5 seconds · Home: restart");
     const QString sliderStyle=
-        "QSlider::groove:horizontal {height:4px;background:#44516b;border-radius:2px;}"
-        "QSlider::sub-page:horizontal {background:#9bbaff;border-radius:2px;}"
-        "QSlider::handle:horizontal {width:10px;margin:-4px 0;background:#edf2ff;border:1px solid #edf2ff;border-radius:5px;}"
-        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#9bbaff;border-color:#9bbaff;}"
-        "QSlider::sub-page:horizontal:disabled,QSlider::handle:horizontal:disabled {background:#748196;border-color:#748196;}";
+        "QSlider::groove:horizontal {height:4px;background:#505055;border-radius:2px;}"
+        "QSlider::sub-page:horizontal {background:#ffa16e;border-radius:2px;}"
+        "QSlider::handle:horizontal {width:10px;margin:-4px 0;background:#f7f6f5;border:1px solid #f7f6f5;border-radius:5px;}"
+        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#ffa16e;border-color:#ffa16e;}"
+        "QSlider::sub-page:horizontal:disabled,QSlider::handle:horizontal:disabled {background:#7c7c82;border-color:#7c7c82;}";
     timeline->setStyleSheet(sliderStyle+(audio?QString():QString(
         "QSlider {background:transparent;border:none;}"
         "QSlider::groove:horizontal {height:3px;}"
-        "QSlider::handle:horizontal {width:9px;margin:-3px 0;background:#9bbaff;border-color:#9bbaff;}"
-        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#edf2ff;border-color:#edf2ff;}")));
+        "QSlider::handle:horizontal {width:9px;margin:-3px 0;background:#ffa16e;border-color:#ffa16e;}"
+        "QSlider::handle:horizontal:hover,QSlider::handle:horizontal:focus {background:#f7f6f5;border-color:#f7f6f5;}")));
     clock=new QLabel(this); clock->setTextFormat(Qt::PlainText); clock->setMinimumWidth(0);
     clock->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     if (!audio) { clock->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred); clock->setContentsMargins(12,0,12,0); clock->setFixedHeight(40); }

@@ -7,7 +7,7 @@
 #include <QStyle>
 
 namespace Chrome {
-enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Down, Folder, File, Desktop };
+enum class Symbol { Sidebar, Back, Forward, Open, Reference, Agent, Bell, Search, Close, More, Fit, Reset, Gallery, Stack, Down, Folder, File, Grid, Single, Menu, Spark, Inbox, Large, Small, Desktop };
 
 // Draw toolbar artwork at the target device scale, including disabled and
 // checked states, independently of which desktop icon set is installed.
@@ -24,8 +24,8 @@ public:
         auto ink=pal.color(state==QIcon::On?QPalette::Link:QPalette::ButtonText);
         if(symbol==Symbol::Open)ink=pal.color(QPalette::HighlightedText);
         if(mode==QIcon::Selected)ink=pal.color(QPalette::HighlightedText);
-        if(overlay)ink=QColor("#eef3ff");
-        if(mode==QIcon::Disabled)ink=overlay?QColor("#748196"):pal.color(QPalette::Disabled,QPalette::ButtonText);
+        if(overlay)ink=QColor("#fafafa");
+        if(mode==QIcon::Disabled)ink=overlay?QColor("#88888e"):pal.color(QPalette::Disabled,QPalette::ButtonText);
         p->save();
         p->setRenderHint(QPainter::Antialiasing);
         p->translate(rect.topLeft()); p->scale(rect.width()/20.,rect.height()/20.);
@@ -57,8 +57,7 @@ public:
             p->drawPolyline(QPolygon{{11,2},{11,7},{16,7}});
             p->drawLine(7,11,13,11); p->drawLine(7,14,11,14); break;
         case Symbol::Open:
-            p->drawPolyline(QPolygon{{2,15},{2,4},{8,4},{10,6},{17,6},{17,9}});
-            p->drawPolygon(QPolygon{{2,16},{5,9},{19,9},{16,16}}); break;
+            p->drawLine(3,10,17,10); p->drawLine(10,3,10,17); break;
         case Symbol::Reference:
             p->drawRoundedRect(QRectF(2,4,16,13),2,2);
             p->drawPolyline(QPolygon{{3,14},{7,10},{10,13},{14,9},{18,13}});
@@ -88,6 +87,26 @@ public:
             p->drawPolyline(QPolygon{{4,2},{4,6},{8,6}}); break;
         case Symbol::Gallery:
             p->drawRoundedRect(QRectF(2,3,16,14),2,2); p->drawLine(8,3,8,17); p->drawLine(2,10,8,10); break;
+        case Symbol::Menu:
+            for(int y:{5,10,15})p->drawLine(3,y,17,y);
+            break;
+        case Symbol::Inbox:
+            p->drawPolygon(QPolygon{{2,11},{5,4},{15,4},{18,11},{18,17},{2,17}});
+            p->drawPolyline(QPolygon{{2,11},{7,11},{8,13},{12,13},{13,11},{18,11}});
+            break;
+        case Symbol::Spark:
+            p->drawPolygon(QPolygonF{{8.5,3},{10.5,9},{16,11},{10.5,13},{8.5,18},{6.5,13},{2,11},{6.5,9}});
+            p->drawLine(16,2,16,6); p->drawLine(14,4,18,4); break;
+        case Symbol::Single:
+            p->drawRoundedRect(QRectF(2,3,16,14),2,2); break;
+        case Symbol::Grid:
+            for(int x:{2,11})for(int y:{2,11})p->drawRoundedRect(QRectF(x,y,6.5,6.5),1.5,1.5);
+            break;
+        case Symbol::Small:
+            for(int x:{5,11})for(int y:{5,11})p->drawRoundedRect(QRectF(x,y,3.5,3.5),.7,.7);
+            break;
+        case Symbol::Large:
+            p->drawRoundedRect(QRectF(3,3,14,14),2,2); break;
         case Symbol::Stack:
             p->drawRoundedRect(QRectF(2,8,16,10),2,2); p->drawLine(4,5,16,5); p->drawLine(6,2,14,2); break;
         }
@@ -114,7 +133,7 @@ inline void check(QPainter& p,const QRectF& box,bool marked,bool hot,const QColo
                   const QColor& outline,const QColor& surface) {
     p.setPen(QPen(hot || marked?accent:outline,hot?2:1.3));
     p.setBrush(marked?accent:surface);
-    p.drawRoundedRect(box,4,4);
+    p.drawEllipse(box);
     if(marked) {
         const auto center=box.center();
         p.setPen(QPen(ink,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
@@ -129,23 +148,28 @@ public:
         setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
         setAttribute(Qt::WA_Hover);
     }
-    QSize sizeHint() const override { return {fontMetrics().horizontalAdvance(text())+39,qMax(30,fontMetrics().height()+10)}; }
+    QSize sizeHint() const override { return {text().isEmpty()?36:fontMetrics().horizontalAdvance(text())+41,qMax(34,fontMetrics().height()+12)}; }
 protected:
     bool hitButton(const QPoint& pos) const override { return rect().contains(pos); }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
         const auto pal=palette();
-        const bool hot=(underMouse() || isDown()) && isEnabled();
         const auto accent=pal.color(QPalette::Highlight);
-        const auto border=hasFocus() || isChecked()?accent:pal.color(hot?QPalette::PlaceholderText:QPalette::Mid);
-        p.setPen(QPen(border,hasFocus()?2:1));
-        p.setBrush(pal.color(isDown()?QPalette::Mid:hot || isChecked()?QPalette::Midlight:QPalette::Button));
-        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),7,7);
+        const bool hot=underMouse() || isDown();
+        const auto ink=pal.color(QPalette::WindowText);
+        p.setPen(hasFocus()?QPen(accent,1.5):QPen(Qt::NoPen));
+        QColor tint=accent; tint.setAlpha(hot?52:33);
+        p.setBrush(isChecked()?tint:pal.color(hot?QPalette::Midlight:QPalette::Button));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),9,9);
         const auto visual=[&](QRect r){ return QStyle::visualRect(layoutDirection(),rect(),r); };
-        check(p,visual({9,(height()-14)/2,14,14}),isChecked(),hot,accent,pal.color(QPalette::HighlightedText),
-              pal.color(QPalette::PlaceholderText),pal.color(QPalette::Base));
-        p.setPen(pal.color(QPalette::ButtonText));
-        p.drawText(visual(rect().adjusted(29,0,-8,0)),Qt::AlignVCenter|Qt::AlignLeading,text());
+        const auto glyph=objectName()=="groupProjects"?Symbol::Stack:objectName()=="incomingOnly"?Symbol::Inbox:
+                         objectName()=="unviewedOnly"?Symbol::Spark:Symbol::Desktop;
+        const auto area=visual({10,(height()-16)/2,16,16});
+        if(glyph==Symbol::Desktop)
+            check(p,area,isChecked(),hot,accent,pal.color(QPalette::HighlightedText),pal.color(QPalette::PlaceholderText),pal.color(QPalette::Base));
+        else Chrome::icon(glyph).paint(&p,area,Qt::AlignCenter,QIcon::Normal,isChecked()?QIcon::On:QIcon::Off);
+        p.setPen(isChecked()?accent:ink);
+        p.drawText(visual(rect().adjusted(31,0,-7,0)),Qt::AlignVCenter|Qt::AlignLeading,text());
     }
 };
 }

@@ -15,6 +15,7 @@ public:
     void settings(const QJsonObject&) override;
     QJsonObject metrics() const override;
     std::shared_ptr<const preview::AudioWaveform> audioWaveform() const override;
+    QImage thumbnailSnapshot(QSize bound) override;
     QImage snapshot() override { return grab().toImage(); }
     bool loading() const override;
     bool seek(double, QString&) override;

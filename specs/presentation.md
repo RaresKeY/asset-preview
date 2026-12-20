@@ -1,34 +1,43 @@
 # Preview presentation by type
 
-Source ownership: `src/preview_presentation.h`, `src/preview_combo.h`, `src/chrome.h`, `src/theme.h`, card/menu routes in
+Source ownership: `src/library_rail.h`, `src/quick_switcher.h`, `src/preview_presentation.h`, `src/preview_combo.h`, `src/chrome.h`, `src/theme.h`, card/menu routes in
 `src/service.cpp` and each native view. Add a row when introducing a kind or a
 distinct content mode. This is the inventory of visible information and controls.
 
-Auto follows the desktop palette. Dark uses a slate canvas, layered blue-gray
-surfaces and pale blue focus. Light uses a cool gray window, white cards and
-cobalt focus. The window menu bar, status bar, toolbars and popups use Qt palette
-roles. Open uses the primary accent. Close actions use rose on hover.
-New items have an amber dot. The selection outline identifies the active card,
-while the check in the caption marks a file for batch actions.
+Auto follows the desktop palette. Dark pairs a charcoal canvas with warm orange
+controls and Light uses white and porcelain surfaces with burnt orange accents.
+Both use the same scalable line icons, focus rings and pressed states. A small
+dot flags new items. The outline identifies the current preview. A check marks
+the file for batch actions. Close controls turn rose on hover.
 
-Toolbars use scalable line icons. Navigation and filter controls have 30–32 px
-targets. A filter accepts clicks anywhere inside its outline. Reference and
-Agent collapse to icons below 920 px, followed by Open below 660 px. Tooltips,
-accessible names and keyboard routes remain available. The layout selector
-shows the same glyph on its face and in its popup.
-On wide windows, navigation and a preview picker up to 320 logical pixels wide
-sit on the left. Spare width separates them from the right-aligned actions.
-Search is capped at 330 px on the shared row and uses the full width when stacked.
-The central widget measures the visible filters and search field on resize and
-layout requests, stacking search when the remaining width is insufficient.
-The Overview and Gallery pages stay mounted across same-page publications.
-Preview overlays remain dark on both themes so their text
-does not depend on the displayed asset.
+The app icon returns to grouped Overview across all projects. The next button
+toggles the file explorer (Ctrl+B). Search occupies the main toolbar in Overview.
+Other views use the space for navigation and the selected preview. Overview,
+Gallery and Single have direct buttons on wide windows. The adjacent menu
+contains every layout and becomes the sole layout control at small widths.
+The action area includes notifications, Reference, Agent, selection actions
+and Open. The application menu and F10 expose the native menus. Ctrl+M pins
+the menu bar and saves that preference in `window.ini`. The status bar
+appears for messages. Preview controls retain a dark backing over content.
 
-The window owns the selected-preview picker, navigation, layout, Reference,
-Agent, Open and Close actions. Card actions offer options, remove and selection.
-Its leftmost toolbar button toggles the fully collapsible category/file explorer;
-folder activation opens Gallery and file selection opens Single. See [Projects](projects.md).
+The Library sidebar appears in Overview when the workspace is at least 840 × 350,
+outside fullscreen and with the file explorer closed. All previews resets the
+filters. New and Incoming work within the current project. Counts for parent
+projects include their groups. Libraries with more than 18 project and group
+rows expand only the selected branch. Right-click a project to organize it.
+Smaller windows move those filters to the content header. The Overview and
+Gallery pages stay mounted across same-page publications.
+
+Ctrl+K opens Jump to. A blank query starts with five recent previews, followed
+by projects. Type words from labels, IDs, paths or displayed details to search.
+Matches ignore case and rank exact labels before prefixes, other label hits
+and metadata. The popup presents at most 80 results and reports the total.
+Tab cycles through All, Projects and Previews. Arrows navigate, Enter opens
+and Escape cancels. Opening a project goes to its Overview. Opening a preview
+uses the ordinary Single route. The popup reads resident thumbnails only.
+The `presentation.library` diagnostics expose visible controls, project row
+count, size step and popup visibility for native input tests.
+
 The top-right notification button counts pending agent previews. Its menu lists newest
 first and holds the displayed order while open. Choosing a file opens it in Single.
 Choosing a layout, comparison or inspection opens that view. **Open all incoming**
@@ -50,7 +59,7 @@ the View menu and context menus.
 | Type / mode | Content and information shown | Controls and conditional details |
 |---|---|---|
 | Selection (`selection`) | Sectioned selectable Markdown proposals and stable decision counts | Batch / One at a time, search, answer filter, large square green check/red X, Clear choice; saved separate results with changed-content invalidation. No Fit or duplicate title overlay. [Selection](selection.md). |
-| Image (`image`) | Image, title, live/loading/error status | Fit, options, remove, select; pan/zoom. Anti-aliasing (checked = smooth), Automatic anti-aliasing and background in options. Automatic keeps raster sources up to 256 × 256 crisp. View > Compare With opens a searchable thumbnail/name grid; optional Sync pan / zoom for image pairs. [Images](images.md). |
+| Image (`image`) | Image, title or format and dimensions, live/loading/error status | Fit, options, remove, selection, pan and zoom. Anti-aliasing (checked = smooth), Automatic anti-aliasing and background in options. Automatic keeps raster sources up to 256 × 256 crisp. View > Compare With opens a searchable thumbnail/name grid; optional Sync pan / zoom for image pairs. [Images](images.md). |
 | Model (`model`) | Exported geometry, title, status, enabled triangle count | Fit, Reset, options, remove, select; orbit/pan/zoom. Camera, projection, materials/textures, edges, grid/axes, lighting and texture detail in menus. [Models](models.md). |
 | Scene / modular assembly (`model`) | Complete authoritative export and model information above | Model controls; companion registrations can show owner-generated part/fit proof views. These are content uses of `model`. [Scenes](scenes.md), [modular assets](modular.md). |
 | Animation / rig (`model`) | Model information, available clips, timeline and position | Model controls plus clip, play/pause, loop, speed, seek, exact time entry and stepped playback. Transport appears only when clips exist. [Animations](animations.md). |
@@ -84,16 +93,15 @@ the resizable divider belong to [Projects](projects.md#gallery).
 
 ## Interface laws
 
-- Dark window and canvas share one slate base. Raised surfaces are lighter
-  than the canvas. Selection, text and tooltip contrast stay at least 4.5:1.
+- Dark uses lighter surfaces above the charcoal canvas. Selection, text and tooltip contrast stay at least 4.5:1.
   Auto releases every forced palette role when selected.
 - A selector opens without changing the active entry. The tick denotes the
   committed selection even while a different row is highlighted. Closing
   without activation preserves the selection and current layout.
 - Selectors keep Qt keyboard navigation and a uniform row height. Show up
   to 14 rows before scrolling. Long labels elide in the middle.
-- Resize redistributes space between navigation and actions. Only the search
-  row stacks. Existing project membership, selection and scroll anchors survive.
+- Resize redistributes space between navigation and actions. Filters follow
+  the sidebar and Gallery strip. Existing project membership, selection and scroll anchors survive.
 
 The theme test checks palette and selector invariants. The Overview resize
 fixture covers narrow and wide layouts with the same 21 registrations.

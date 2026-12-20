@@ -36,7 +36,8 @@ theme-aware native frames with
 Code-style basic syntax colors for recognized fence languages, including italic
 green comments; unlabelled, text and unknown-language fences retain literal
 coloring. Inline code
-has a subtle background. Tables have bold headers, padded cells and horizontal
+has a subtle background. Page and body text follow the active Qt palette.
+Code backgrounds use neutral shades in both themes. Tables have bold headers, padded cells and horizontal
 separators. Quotes use continuous shaded frames and nested grey left bars; lists
 use 40 px indentation with hollow bullets at the second level.
 Long code wraps within narrow cards. This remains a native QTextDocument view,

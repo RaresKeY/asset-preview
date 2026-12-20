@@ -34,7 +34,7 @@ public:
     ThumbnailQueue(preview::PreviewCache*,QString directory,QObject* parent=nullptr);
     ~ThumbnailQueue() override;
     void setItems(const QList<Item>&);
-    void demand(QStringList visible,QStringList nearby,QSet<QString> excluded,bool enabled,bool warm);
+    void demand(QStringList visible,QStringList nearby,QSet<QString> excluded,bool enabled,bool warm,bool detail=false);
     void refresh(bool reset=false);
     bool needsRecovery(const QString& id,const QString& key) const;
     void recoverVisible();
@@ -58,14 +58,14 @@ private:
     struct Decode {
         uint64_t serial=0;
         QString id,key;
-        bool foreground=false;
+        bool foreground=false,detailOnly=false;
         std::shared_ptr<std::atomic_bool> cancelled;
     };
     void schedule(int delay=25,bool debounce=true);
     void work();
-    void decode(const Item&,const QString&,bool);
+    void decode(const Item&,const QString&,bool,bool detailOnly=false);
     void finishDecode(uint64_t serial,const QString& key,const std::shared_ptr<std::atomic_bool>& token,
-        bool raced,qint64 elapsed,int nice,QImage image);
+        bool raced,qint64 elapsed,int nice,QImage image,bool detailOnly,QImage detail);
     bool render(const Item&,const QString&,bool);
     void cancelRender(bool preempted=false);
     void publish(const QString& key,QSize bound,const QImage& image);
@@ -92,6 +92,8 @@ private:
     QHash<QString,int> indexById;
     QHash<QString,QVarLengthArray<int,2>> indicesByKey;
     QStringList visible,nearby;
+    QSet<QString> detailAttempts;
+    bool wantDetail=false;
     QSet<QString> visibleSet,nearbySet,excluded,failed,warmed,protectedKeys;
     std::vector<int> frontOrder;
     std::array<std::vector<int>,4> backBuckets;
@@ -109,5 +111,5 @@ private:
     QPointer<QProcess> process;
     std::unique_ptr<QTemporaryDir> directory;
     QString renderId,renderKey,lastRenderer,lastError;
-    int rendered=0,decoded=0,peakImages=0;
+    int rendered=0,decoded=0,peakImages=0,refined=0;
 };

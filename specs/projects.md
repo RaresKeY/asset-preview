@@ -159,7 +159,9 @@ at the Projects branch, preserving the shared canvas/Overview raster backing
 store under [Preview lifecycle](preview.md).
 Panes receiving native cards establish their native window before card construction,
 so overlay windows inherit the pane's clipping and stacking boundary before
-the model surface exists. Raster-only panes retain normal backing-store input
+the model surface exists. Attaching a card re-shows its pane if the native
+window promotion hid it on Wayland. This allows the first GL frame to paint
+for models and paused video. Raster-only panes retain normal backing-store input
 routing. The projects GPU lane checks the native parent of real model chrome.
 Switching a pane's member hides and detaches the departing card from the layout
 without changing its QObject parent. The service then retires that card through
@@ -255,13 +257,14 @@ to that group, including Ungrouped, through the atomic layout/filter operation.
 An existing selection in the group is retained; otherwise the first member is
 selected. A following X closes every registered preview in that group through
 the atomic batch-close operation. File > Undo Close restores that complete group
-in one step, including Ungrouped and hidden members. The 26 px header actions
-start 3 px below the heading edge with 6 px between them. A heading narrower
+in one step, including Ungrouped and hidden members. The 30 px header actions
+start 3 px below the heading edge with 4 px between them. A heading narrower
 than 360 px uses the Gallery icon with the full accessible label. Buttons support mouse and keyboard focus, track scrolling/resizing,
 and are hidden in the compact Gallery sidebar and flat Overview.
 
 `layout gallery` / View > Image Gallery / Ctrl+8 keeps a compact scrollable
 thumbnail grid on the left and one ordinary selected preview on the right. The
+project, incoming and grouping controls sit directly above the thumbnail strip. The
 shared Overview widget, thumbnail queue/cache and project filter/order are reused;
 there is no second queue, media player or full image decode per thumbnail. Click
 selects in place; Left/Right and the picker follow the filtered project order,
