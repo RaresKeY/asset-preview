@@ -55,6 +55,11 @@ Writes use a nonblocking result-specific `QLockFile`, reread/merge existing resu
 
 Metrics include `loads`, selection identity/title/mode, totals, accepted/denied/pending counts, exact current option digests/decisions, result path, writable flag and error. Model thumbnail metrics expose declared thumbnails, distinct visible model sources and ready thumbnails. Counts exclude obsolete entries; historical unmatched records remain in the result JSON.
 
+Watch the decisions directory before testing whether the result file exists.
+Attach its file watch before reading and preserve both watches across events.
+This covers creation, replacement and the final write after a partial save.
+Keep the previous valid results visible while a partial file is unreadable.
+
 ## Verification
 
 `tools/test.sh selection` checks the document/decision contract and actual Qt controls. `selection-gpu` repeats under headless Gamescope and checks a hardware OpenGL renderer. It covers opposite choices, toggle/clear, keyboard Space/focus, merge/locking, changed-option invalidation, stale-view refusal, restoration, output aliases, corruption retention, duplicate IDs, single/empty/filter states lone-card sizing, inline model/reference coexistence and desktop/narrow dark/light captures. The GPU service test also verifies real thumbnail rendering, watched model arrival and edits, and hide/reopen. `tests/selection_integration.py` checks CLI detection, background registration, real service activation/watch/reload, hidden unload, output paths and restart persistence. Results belong in existing `evidence/verification.md`.

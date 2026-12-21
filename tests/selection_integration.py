@@ -80,9 +80,26 @@ class SelectionIntegration(unittest.TestCase):
         self.assertFalse(output.exists(), 'viewing must never record acceptance')
         # Simulate another local viewer's result; native clicks are covered by
         # selection_preview.cpp, using private fixture files only.
-        output.write_text(json.dumps({'schema': 'asset-preview-decisions/v1', 'selection_id': 'release-options',
-                                     'decisions': {'a': dict(metrics['selection_decisions'][0], actor='user', decision='accepted')}}))
+        def answer(decision):
+            record = dict(metrics['selection_decisions'][0], actor='user', decision=decision)
+            return json.dumps({'schema': 'asset-preview-decisions/v1', 'selection_id': 'release-options',
+                               'decisions': {'a': record}})
+
+        output.write_text(answer('accepted'))
         eventually(lambda: self.row()['metrics']['selection_accepted'] == 1)
+        replacement = output.with_suffix('.tmp')
+        replacement.write_text(answer('denied'))
+        replacement.replace(output)
+        eventually(lambda: self.row()['metrics']['selection_denied'] == 1)
+        # The new inode can be modified without another directory notification.
+        with output.open('w') as stream:
+            stream.write('{')
+            stream.flush()
+            eventually(lambda: not self.row()['metrics']['selection_writable'])
+            self.assertEqual(self.row()['metrics']['selection_denied'], 1)
+            stream.write(answer('accepted')[1:])
+        eventually(lambda: self.row()['metrics']['selection_accepted'] == 1)
+        self.assertTrue(self.row()['metrics']['selection_writable'])
         manifest['items'][0]['markdown'] = '**Exact version:** 2.0'
         source.write_text(json.dumps(manifest))
         eventually(lambda: self.row()['metrics']['selection_pending'] == 1)

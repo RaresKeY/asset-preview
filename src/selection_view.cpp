@@ -360,15 +360,22 @@ void SelectionView::rebuild() {
 }
 void SelectionView::readResults() {
     if (document.path.isEmpty()) return;
+    // A directory event can report creation before the writer has finished.
+    // Subscribe before reading so the final write cannot fall into a gap.
+    const QFileInfo target(resultPath);
+    const auto parent=target.absolutePath();
+    for (const auto& path:watcher.directories())
+        if (path!=parent) watcher.removePath(path);
+    if (!watcher.directories().contains(parent) && QFileInfo(parent).isDir()) watcher.addPath(parent);
+    for (const auto& path:watcher.files())
+        if (path!=resultPath) watcher.removePath(path);
+    if (!watcher.files().contains(resultPath) && target.isFile()) watcher.addPath(resultPath);
+
     QJsonObject nextResults; QString error;
     const bool validResults=Selection::readDecisions(resultPath,document,nextResults,error);
     writable=sourceValid && validResults;
     if (sourceValid) resultError=error;
     if (validResults) results=std::move(nextResults);
-    if (!watcher.files().isEmpty()) watcher.removePaths(watcher.files());
-    if (!watcher.directories().isEmpty()) watcher.removePaths(watcher.directories());
-    if (QFileInfo(resultPath).isFile()) watcher.addPath(resultPath);
-    if (QFileInfo(QFileInfo(resultPath).absolutePath()).isDir()) watcher.addPath(QFileInfo(resultPath).absolutePath());
     refresh();
 }
 void SelectionView::choose(int index,const QString& value) {

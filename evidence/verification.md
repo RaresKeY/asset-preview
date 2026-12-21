@@ -2,6 +2,12 @@
 
 ## Platform checks · December 21, 2026
 
+The selection service previously missed an externally saved decision on the
+fifth local run. With the directory and file watches active before the read,
+25 consecutive runs passed creation, atomic replacement, incomplete writes,
+revision invalidation and restart. The native selection fixture and both
+Gamescope service tests passed with the same desktop build.
+
 The crash fixture passed 12 tests with expression-style signal macros. The
 macOS runner then built and launched both the development app and its staged
 copy. The touch navigation checks passed locally at both scales with an explicit
