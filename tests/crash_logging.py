@@ -29,7 +29,15 @@ class CrashLogging(unittest.TestCase):
         source = root / "fault.cpp"
         # Include the production implementation to hold its diagnostic buffer
         # deterministically, reproducing a concurrent Qt message publication.
-        source.write_text('''#include "crash_log.cpp"
+        source.write_text('''#include <signal.h>
+// Exercise the expression-macro calling convention used by the Apple SDK.
+#ifndef sigemptyset
+#define sigemptyset(set) (sigemptyset)(set)
+#endif
+#ifndef sigaddset
+#define sigaddset(set, member) (sigaddset)(set, member)
+#endif
+#include "crash_log.cpp"
 #include <QByteArray>
 #include <QDebug>
 #include <QJsonArray>

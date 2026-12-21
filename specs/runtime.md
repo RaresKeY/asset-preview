@@ -69,6 +69,8 @@ normal CLI startup behavior is unchanged when the variable is unset.
 
 Native `src/crash_log.*` owns crash-only diagnostics for every launcher. It is
 installed before QApplication and remains active through service/Qt teardown.
+Call `sigemptyset` and `sigaddset` without namespace qualifiers. The Apple SDK
+defines both as expression macros. The native fault fixture covers this form.
 `crash.log` in the state directory appends fatal SIGSEGV/ABRT/BUS/ILL/FPE/SYS/TRAP,
 failed service startup and nonzero event-loop exits, with UTC time, PID/TID,
 executable/build identity, preview IDs/paths/settings, uncaught C++ exception

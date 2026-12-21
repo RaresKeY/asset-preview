@@ -467,9 +467,9 @@ bool report(const char* event, int signal = 0, siginfo_t* info = nullptr, void* 
 void fatalSignal(int signal, siginfo_t* info, void* context) {
     report("fatal_signal", signal, info, context);
     // Preserve the real signal and the host's normal core-dump handling.
-    struct sigaction action{}; action.sa_handler = SIG_DFL; ::sigemptyset(&action.sa_mask);
+    struct sigaction action{}; action.sa_handler = SIG_DFL; sigemptyset(&action.sa_mask);
     ::sigaction(signal, &action, nullptr);
-    sigset_t unblocked; ::sigemptyset(&unblocked); ::sigaddset(&unblocked, signal);
+    sigset_t unblocked; sigemptyset(&unblocked); sigaddset(&unblocked, signal);
     ::sigprocmask(SIG_UNBLOCK, &unblocked, nullptr);
 #ifdef __linux__
     ::syscall(SYS_tgkill, ::getpid(), ::syscall(SYS_gettid), signal);
@@ -555,7 +555,7 @@ CrashLog::CrashLog(const QString& statePath) {
     stack_t stack{}; stack.ss_sp = alternateStack; stack.ss_size = sizeof(alternateStack);
     stackInstalled = ::sigaltstack(&stack,&previousStack) == 0;
     for (size_t i = 0; i < std::size(FatalSignals); ++i) {
-        struct sigaction action{}; action.sa_sigaction = fatalSignal; ::sigemptyset(&action.sa_mask);
+        struct sigaction action{}; action.sa_sigaction = fatalSignal; sigemptyset(&action.sa_mask);
         action.sa_flags = SA_SIGINFO | SA_ONSTACK;
         ::sigaction(FatalSignals[i], &action, &previousSignals[i]);
     }
