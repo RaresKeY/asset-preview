@@ -26,6 +26,16 @@ foreach(plugin IN ITEMS QOffscreenIntegrationPlugin QSvgPlugin QSvgIconPlugin)
         string(APPEND extra_modules " \"${directory}/$<TARGET_FILE_NAME:Qt6::${plugin}>\"")
     endif()
 endforeach()
+# Homebrew's Brotli decoder loads its sibling via @rpath. macdeployqt may
+# otherwise search only the app's lib directory when it scans the decoder.
+set(extra_search "")
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.7)
+    find_library(BROTLI_COMMON_LIBRARY NAMES brotlicommon)
+    if(BROTLI_COMMON_LIBRARY)
+        get_filename_component(brotli_dir "${BROTLI_COMMON_LIBRARY}" DIRECTORY)
+        set(extra_search "DEPLOY_TOOL_OPTIONS \"-libpath=${brotli_dir}\"")
+    endif()
+endif()
 qt6_generate_deploy_script(
     TARGET asset-preview-server
     OUTPUT_SCRIPT deploy_script
@@ -33,6 +43,7 @@ qt6_generate_deploy_script(
 qt6_deploy_runtime_dependencies(
     EXECUTABLE \"$<TARGET_FILE_NAME:asset-preview-server>.app\"
     ADDITIONAL_MODULES${extra_modules}
+    ${extra_search}
 )
 ")
 install(SCRIPT "${deploy_script}")

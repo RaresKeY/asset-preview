@@ -95,7 +95,9 @@ jobs:
           fi
           env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
             python3 tests/desktop_startup.py "$staged/MacOS/Asset Preview" --profile core
-          cmake -S . -B touch -DCMAKE_PREFIX_PATH="$prefix" -DASSET_PREVIEW_PROFILE=touch -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B touch -DCMAKE_PREFIX_PATH="$prefix" \
+            -DQt6Svg_DIR="$(brew --prefix qtsvg)/lib/cmake/Qt6Svg" \
+            -DASSET_PREVIEW_PROFILE=touch -DCMAKE_BUILD_TYPE=Release
           cmake --build touch --parallel 3
           ctest --test-dir touch --output-on-failure
 

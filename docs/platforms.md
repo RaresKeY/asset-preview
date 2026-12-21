@@ -73,6 +73,16 @@ python3 tests/desktop_startup.py "build/Asset Preview.app/Contents/MacOS/Asset P
 open "build/Asset Preview.app"
 ```
 
+To test the touch viewer on macOS, point Qt to Homebrew's separate SVG package.
+
+```sh
+cmake -S . -B build/touch -DCMAKE_PREFIX_PATH="$prefix" \
+  -DQt6Svg_DIR="$(brew --prefix qtsvg)/lib/cmake/Qt6Svg" \
+  -DASSET_PREVIEW_PROFILE=touch -DCMAKE_BUILD_TYPE=Release
+cmake --build build/touch --parallel 3
+ctest --test-dir build/touch --output-on-failure
+```
+
 Finder can send local images and documents to the app. The Dock menu offers
 **Show Asset Preview**. Test file-open delivery both on cold launch and while
 hidden, Finder reveal, Command shortcuts, external displays and Retina scaling.
