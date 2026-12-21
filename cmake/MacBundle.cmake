@@ -53,3 +53,16 @@ qt6_deploy_runtime_dependencies(
 )
 ")
 install(SCRIPT "${deploy_script}")
+
+# Once Qt has deployed the common library, both lookup paths must resolve
+# to one image. Refresh the developer signature after changing the bundle.
+if(common_name)
+    string(CONFIGURE [[
+        set(app "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/Asset Preview.app")
+        if(EXISTS "${app}/Contents/Frameworks/@common_name@")
+            file(CREATE_LINK "../Frameworks/@common_name@" "${app}/Contents/lib/@common_name@" SYMBOLIC)
+            execute_process(COMMAND codesign --force --sign - "${app}" COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+    ]] link_brotli @ONLY)
+    install(CODE "${link_brotli}")
+endif()

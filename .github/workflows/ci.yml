@@ -96,8 +96,9 @@ jobs:
           fi
           env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH DYLD_PRINT_LIBRARIES=1 \
             "$staged/MacOS/Asset Preview" --check-backends > "$RUNNER_TEMP/loaded.txt" 2>&1
-          if grep 'libbrotlicommon' "$RUNNER_TEMP/loaded.txt" | grep -vF 'Asset Preview.app/Contents/'; then exit 1; fi
           grep 'libbrotli' "$RUNNER_TEMP/loaded.txt" || true
+          if grep 'libbrotlicommon' "$RUNNER_TEMP/loaded.txt" | grep -vF 'Asset Preview.app/Contents/'; then exit 1; fi
+          test "$(grep -c 'libbrotlicommon' "$RUNNER_TEMP/loaded.txt" || true)" -le 1
           env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
             python3 tests/desktop_startup.py "$staged/MacOS/Asset Preview" --profile core
           cmake -S . -B touch -DCMAKE_PREFIX_PATH="$prefix" \

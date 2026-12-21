@@ -12,7 +12,9 @@ includes license notices and uses Qt deployment for the app and plugins. The
 CI job checks Cocoa, offscreen and SVG plugins and repeats the startup test
 from an install prefix containing spaces. If the Homebrew Brotli decoder references
 its common library via `@rpath`, stage the exact filename in `Contents/lib`.
-CI rejects unresolved install paths and loading that library outside the app. The touch
+If Qt deploys a second copy in Frameworks, link the lookup path to that copy
+and renew the local signature. CI checks for unresolved paths, duplicate loads
+and loading that library outside the app. The touch
 build sets `Qt6Svg_DIR` for Homebrew's separate SVG prefix. Local ad-hoc signing does not
 produce a notarized release.
 
