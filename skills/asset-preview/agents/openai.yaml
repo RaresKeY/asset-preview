@@ -1,4 +1,4 @@
 interface:
   display_name: "Asset Preview"
   short_description: "Project previews for media, 3D scenes, rigs and materials"
-  default_prompt: "Use $asset-preview to group this work in a project, choose its current exported preview, and verify refresh as I iterate."
+  default_prompt: "Use $asset-preview to identify the requested deliverables, group them in the owning project and verify registration."

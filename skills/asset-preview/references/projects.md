@@ -1,8 +1,7 @@
 # Projects and current previews
 
 Use one stable project for the wider owning project, with separate groups/galleries
-for its individual parts. Create it as work starts, or let the first send create
-it. Keep related model, image, material and media views within their part's group;
+for its individual parts. Let the first selected deliverable create it by default. Keep related model, image, material and media views within their part's group;
 preview IDs still identify individual outputs. All registrations stay in the background.
 
 ```sh
@@ -39,8 +38,8 @@ project. The following remains useful for one small standalone asset:
 preview="${ASSET_PREVIEW_PROJECT:-$HOME/workspace/asset-preview}/bin/asset-preview"
 "$preview" project create chair --label "Chair"
 "$preview" add /absolute/project/exports/chair.glb --id chair-model --project chair
+# Optional supporting view when contact is under review
 "$preview" add /absolute/project/proof/contact.png --id chair-contact --project chair --no-current
-"$preview" project current chair chair-model
 "$preview" project list --json
 ```
 

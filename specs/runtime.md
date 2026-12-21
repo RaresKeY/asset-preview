@@ -304,6 +304,10 @@ stable registration per view and ordinary output watching during iteration;
 reconnection replaces configuration, so agents retain explicit generator inputs
 and user settings. It distinguishes visible-only generation and asynchronous
 audio/video publication from registration, and routes detailed options to the protocol.
+Agents infer deliverables from the request and register them when ready.
+Early connections are for requested live previews. Intermediate views belong
+in the same bundle only on request or when directly useful for evaluation.
+Routine verification stays quiet unless delivery needs attention.
 The compact skill entry keeps the connect/watch/verify flow and desktop-state
 rules. Its connection, generator and verification references retain detailed
 commands, settings, lifecycle and failure checks; five asset-specific references
