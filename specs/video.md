@@ -40,8 +40,9 @@ update the controls without polling or requesting video paints. Unknown duration
 or non-seekable media disable the timeline and restart; unloaded videos disable
 all playback actions. Narrow cards hide time,
 restart and loop as needed. The time pill also checks its measured text width,
-including long durations and enlarged desktop fonts; font/layout changes update
-the overlay height without clipping. A shorter replacement duration can reveal a
+including long durations, enlarged desktop fonts and the gaps between all seven
+columns spanned by the timeline, even while Restart is hidden. Font and layout
+changes update the overlay height without clipping. A shorter replacement duration can reveal a
 previously hidden time pill without resizing. Short cards use 28 px buttons with the timeline
 above play plus mute/fullscreen when space permits;
 the options menu keeps all playback actions available. Playing after EOF restarts.

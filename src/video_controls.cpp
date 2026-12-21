@@ -223,13 +223,13 @@ void VideoControls::place() {
         mute->setVisible(width()>=(condensed?130:180));
         fullscreen->setVisible(width()>=(condensed?100:140));
         updateTime();
-        int buttons=0,buttonWidth=0;
-        for (auto* button:{play,mute,restart,loop,fullscreen}) if (!button->isHidden()) {
-            ++buttons; buttonWidth+=button->width();
-        }
-        // Include both sides of the flexible gap. A fixed breakpoint alone
-        // clips long timestamps or text enlarged by the desktop font setting.
-        const int required=buttonWidth+clock->sizeHint().width()+(buttons+1)*controls->horizontalSpacing();
+        int buttonWidth=0;
+        for (auto* button:{play,mute,restart,loop,fullscreen})
+            if (!button->isHidden()) buttonWidth+=button->width();
+        // The full-width timeline spans every column. Its grid still reserves
+        // the gap beside Restart when that button is hidden on narrow cards.
+        const int gaps=(controls->columnCount()-1)*controls->horizontalSpacing();
+        const int required=buttonWidth+clock->sizeHint().width()+gaps;
         clock->setVisible(!condensed && width()>=std::max(330,required));
         controls->activate(); shape(); return;
     }

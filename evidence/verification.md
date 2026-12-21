@@ -1,5 +1,17 @@
 # Verification
 
+## Platform checks · December 21, 2026
+
+The crash fixture passed 12 tests with expression-style signal macros. The
+macOS runner then built and launched both the development app and its staged
+copy. The touch navigation checks passed locally at both scales with an explicit
+Qt SVG package directory.
+
+With only Adwaita fonts, a 330 px video bar offered 176 px for the 178 px
+elapsed and total label at 100 hours. Accounting for all timeline column gaps
+passed the playback and fullscreen checks with the normal font set and with
+Adwaita at both standard and 125% scale.
+
 ## Browser demo and native captures · December 21, 2026
 
 Linux Release and the static Pages build were exercised on private Gamescope

@@ -47,7 +47,10 @@ void checkBounds(VideoControls& controls,QWidget& window) {
         visible.append(box);
     }
     for (auto* label:controls.findChildren<QLabel*>()) if (label->isVisible()) {
-        require(label->width()>=label->sizeHint().width(),"Playback time is horizontally clipped");
+        require(label->width()>=label->sizeHint().width(),
+                QString("Playback time %1 needs %2 px, got %3 in a %4 px bar (%5, %6 pt)")
+                    .arg(label->text()).arg(label->sizeHint().width()).arg(label->width()).arg(controls.width())
+                    .arg(label->fontInfo().family()).arg(label->fontInfo().pointSizeF()));
         require(label->contentsRect().height()>=label->fontMetrics().height(),"Playback time is vertically clipped");
     }
 }
