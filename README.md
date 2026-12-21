@@ -2,11 +2,22 @@
 
 Keep one desktop window open while your AI agents send images, 3D models, materials, videos, audio and code for review. New work lands in the inbox without taking focus. Save a file again and its preview refreshes.
 
-[**Try the interactive demo**](https://rareskey.github.io/asset-preview/) · [Downloads](#downloads) · [Quick start](#quick-start) · [Agent workflow](docs/agent-flow.md) · [Shortcuts](#key-shortcuts) · [Build](#build-from-source)
+[**Open the web demo**](https://rareskey.github.io/asset-preview/) · [Downloads](#downloads) · [Quick start](#quick-start) · [Agent workflow](docs/agent-flow.md) · [Shortcuts](#key-shortcuts) · [Build](#build-from-source)
 
 [![CI](https://github.com/RaresKeY/asset-preview/actions/workflows/ci.yml/badge.svg)](https://github.com/RaresKeY/asset-preview/actions/workflows/ci.yml)
 
-![The desktop Gallery showing an expedition rover beside three grouped sets of renders](docs/screenshots/expedition.png)
+[![Asset Preview on Linux showing the ice rover in Gallery with the thumbnail strip on the left](docs/screenshots/desktop-gallery.png)](https://rareskey.github.io/asset-preview/)
+
+**[Try the expedition library in your browser](https://rareskey.github.io/asset-preview/)**. Zoom in on the rover, choose **Send sample** (+), then open the bell. The new preview waits in the inbox while you keep your place.
+
+The demo runs the desktop app’s C++ search ranking, grid layout and image transforms through WebAssembly. It uses nine bundled images. Reload to reset it. Local files, agent connections, 3D and media playback stay in the desktop app.
+
+| Overview | Projects |
+| --- | --- |
+| ![All nine expedition images in the desktop Overview, with search and project filters](docs/screenshots/desktop-overview.png) | ![Desktop Projects with individual pickers for Vehicles, Stations and Equipment](docs/screenshots/desktop-projects.png) |
+| Find previews by name or project. Turn on **Group** to browse collections. | Keep one preview from each project in view and switch them independently. |
+
+All three screenshots show the current Linux desktop build from `main`. Published downloads can lag behind this view.
 
 ## Downloads
 
@@ -35,17 +46,14 @@ Open **Overview** with `Ctrl+0`. One Vehicles cover holds both renders. Open it 
 
 ### Give an agent a standing instruction
 
-> Send reviewable outputs to Asset Preview as you work. Check existing previews first, reuse stable IDs, and organize earlier and new work in named project bundles. Use `--no-current` to preserve my view and verify registration with `asset-preview status --json`.
+> Send the requested deliverables to Asset Preview when ready. Check existing previews first, reuse stable IDs and keep related work in named project bundles. Use `--no-current` to preserve my view and verify registration with `asset-preview status --json`.
 
 See the [agent guide](docs/agent-flow.md) for automation, generators and sender detection.
 
 ## What you can review
 
-| Image comparison | 3D inspection |
-| --- | --- |
-| ![Two render variants](docs/screenshots/image-preview-hauler.png) | ![A model in the desktop viewer](docs/screenshots/model-preview-hauler.png) |
-| Toggle before and after, link pan and zoom, or review selection cards. | Orbit, compare cameras, isolate parts, cut sections and leave annotations. |
-
+- Toggle before and after, link pan and zoom, or review selection cards.
+- Orbit a model, compare cameras, isolate parts, cut sections and leave annotations.
 - Scrub animations frame by frame or switch to four orthographic views. Use the optional 1024 px texture cache for heavy GLBs.
 - Inspect baked materials and live `.ptex` graphs, play video and audio, or compare code and Markdown side by side.
 - Return to your saved layout, cameras and projects. Hidden players unload, caches are bounded and paused views have no continuous render loop.
@@ -76,7 +84,7 @@ To rebuild an asset automatically on source saves while its view is visible, att
 | Area | Shortcuts / controls |
 |---|---|
 | Navigation | `Ctrl+0` Overview · `Ctrl+8` Gallery · `Ctrl+9` Projects · `Ctrl+B` Explorer · `Esc` return to Overview · `Left`/`Right` step · `F11` fullscreen |
-| Management | `Ctrl+O` open · `Ctrl+W` close · `Ctrl+Shift+T` undo close · checkboxes/`Ctrl+click` multi-select · `Ctrl+F` search in Overview/files |
+| Management | `Ctrl+K` jump to a preview · `Ctrl+F` search in Overview or the active file · `F3` / `Shift+F3` next / previous file match · `Ctrl+O` open · `Ctrl+W` close · `Ctrl+Shift+T` undo close · checkboxes/`Ctrl+click` multi-select |
 | 3D models | Drag orbit · right/middle/Shift drag pan · `F` fit · `Ctrl+Home` reset · `1`/`3`/`7`/`9` views · `5` ortho · `E` edges · `M` tris · `Ctrl+Alt+Q` 4-View |
 | 3D animation & inspection | `Space` play/pause · `,`/`.` step frames · `Home` restart · **Preview / Part mode / Cut mode** toolbar selector for parts, cuts, explosion, and review notes |
 | Images, media & files | `T` toggle linked before/after images · `Ctrl+Shift+S` save screenshot · `Ctrl+Shift+C` copy image/frame · `Alt+Z` wrap · `Shift+Left`/`Right` seek |

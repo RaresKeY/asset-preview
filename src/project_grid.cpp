@@ -1,6 +1,7 @@
 #include "theme.h"
 #include "preview_combo.h"
 #include "project_grid.h"
+#include "preview_core.h"
 #include "loading_label.h"
 #include "project_identity.h"
 #include <QComboBox>
@@ -15,7 +16,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
-#include <cmath>
 
 namespace {
 QString headerStyle() {
@@ -201,9 +201,8 @@ void ProjectGrid::reflow() {
     // and visible polish state are unchanged since the last reflow.
     if (!layoutDirty && layoutWidth==width && layoutHeight==height && layoutDensity==density && (!visible || layoutVisible)) return;
     const bool becameVisible=visible && !layoutVisible;
-    const int requested=density?density:std::max(1,int(std::ceil(std::sqrt(count))));
     constexpr int gap=8;
-    columns=std::clamp(requested,1,std::max(1,(width+gap)/(220+gap)));
+    columns=preview_core::projectColumns(width,count,density);
     const int margin=std::clamp((width+gap-columns*(220+gap))/2,0,12);
     const int span=width-2*margin+gap;
     rows=std::max(1,(count+columns-1)/columns);

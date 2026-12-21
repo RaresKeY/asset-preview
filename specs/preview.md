@@ -365,13 +365,12 @@ checks verify grid paging, live/busy/error visibility and restart persistence.
 the hardware count test checks save refresh, last-good counts, overlay placement
 and toggling without reloading or moving the camera.
 
-README component screenshots use isolated Gamescope hardware sessions with KDE
-Breeze Dark chrome and dark preview backgrounds, recording the historical 2×2
-and 3×3 layouts. `docs/screenshots/capture-settings.json` records their current
-source hashes, renderer, display settings and fitted camera states. The GPU's
-inspection root is turned to retain the prior fan-facing presentation, leaving
-its exported geometry and material buffer unchanged. Other current PC exports
-and the authoritative chef/patron GLBs are loaded directly.
+The README uses native Gallery, Overview and Projects captures from the desktop
+build on a private headless Gamescope display. Use an isolated state and runtime,
+load the nine `site/art/` images into Vehicles, Stations and Equipment in catalogue
+order, select Ice rover and wait for thumbnail publication before capturing.
+Use the dark theme with grouping off in Overview. Keep the original window
+captures in `docs/screenshots/desktop-*.png` without desktop or browser chrome.
 
 ## Asset families
 

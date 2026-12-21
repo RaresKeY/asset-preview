@@ -1,5 +1,20 @@
 # Verification
 
+## Browser demo and native captures · December 21, 2026
+
+Linux Release and the static Pages build were exercised on private Gamescope
+displays with an RTX 2080 Ti. Native startup and backend checks, four Overview
+tests, pointer zoom, project grid, eleven Gallery tests, compact layout and
+seven platform contracts passed. The three 1180 × 780 README screenshots were
+captured from the desktop service after loading the nine bundled images.
+
+Qt WebEngine exercised the built app over loopback. Gallery, Single, Overview
+and Projects fit widths from 320 to 1260 px. The check covered keyboard search,
+project selection, the inbox, per-image zoom retention, background deliveries,
+dark and light themes, expanded view and reset. The WebAssembly build has no
+imports. Column counts matched the desktop formulas across nine size steps and
+1,200 viewport widths. Pointer zoom round trips preserved the anchor.
+
 ## Desktop controls and search · December 21, 2026
 
 Linux Release, Qt 6.12.1, isolated Gamescope and nested Wayland on the RTX

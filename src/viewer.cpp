@@ -1,4 +1,5 @@
 #include "viewer.h"
+#include "preview_core.h"
 #include "backend_loader.h"
 #include "platform_compat.h"
 #include "preview_cache.h"
@@ -212,7 +213,7 @@ void ImageView::paintImage(QPainter& p,bool accelerated) {
     const bool placeholder=pending && image.isNull();
     const auto& pixels=placeholder?previewImage:image;
     if(!pixels.isNull()) {
-        const double scale=std::min(double(width())/pixels.width(),double(height())/pixels.height())*zoom;
+        const double scale=preview_core::fitScale(width(),height(),pixels.width(),pixels.height())*zoom;
         const QSizeF size(pixels.width()*scale,pixels.height()*scale);
         target={QPointF((width()-size.width())/2+pan.x()*width(),(height()-size.height())/2+pan.y()*height()),size};
     }
@@ -243,10 +244,9 @@ void ImageView::wheelEvent(QWheelEvent* e) {
 }
 void ImageView::zoomBy(double factor,QPointF anchor) {
     if(!std::isfinite(factor) || factor<=0 || width()<=0 || height()<=0)return;
-    const double next = std::clamp(zoom * factor, 0.05, 32.0);
-    const QPointF offset = anchor - QPointF(width()/2.0, height()/2.0);
-    const auto moved=offset - (offset - QPointF(pan.x()*width(),pan.y()*height())) * (next / zoom);
-    pan={moved.x()/width(),moved.y()/height()};
+    const double next=preview_core::zoomLevel(zoom,factor);
+    pan={preview_core::anchoredPan(pan.x(),width(),anchor.x(),next/zoom),
+         preview_core::anchoredPan(pan.y(),height(),anchor.y(),next/zoom)};
     zoom = next;
     repaintImage(); remember();
 }

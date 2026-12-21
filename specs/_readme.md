@@ -6,6 +6,7 @@
 
 | Spec | Owning sources | Scope | Read when |
 |---|---|---|---|
+| [Web demo](web-demo.md) | `site/`, `src/preview_core.h`, `src/web_demo.cpp`, `tools/build_demo.py`, Pages workflow | Shared desktop behavior, sample library and browser checks | Updating the browser demo or its deployment |
 | [Selection and decisions](selection.md) | `src/selection_document.*`, `src/selection_view.*`, service/CLI and focused tests | Reusable sectioned Markdown choices, batch/single presentation and durable author decisions | Presenting or implementing accept/deny selection |
 | [Presentation by type](presentation.md) | `src/library_rail.h`, `src/quick_switcher.h`, `src/preview_presentation.h`, `src/incoming_previews.*`, card/menu routes and native views | Inventory of each type's visible information, controls and conditional details | Adding a type or changing chrome, density or controls |
 | [Projects](projects.md) | `src/project_grid.*`, `src/project_identity.h`, project service/CLI and Overview routes | Persistent agent groups, current-preview publication, filters, gallery and interactive project panes | Changing project ownership, sends or project layouts |

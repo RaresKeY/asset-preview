@@ -3,7 +3,8 @@
 Source ownership: `src/service.*`, `src/project_grid.*`, `src/project_identity.h`,
 `src/overview_grid.*`, `bin/asset-preview`, Fish completion and the project skill.
 
-The interactive demo in `site/` shows simulated deliveries and revisions in the inbox and status line silently.
+The [web demo](web-demo.md) uses a fixed catalogue and an in-memory inbox.
+Sample deliveries keep the current image, zoom and project selection.
 
 ## Library state during navigation
 

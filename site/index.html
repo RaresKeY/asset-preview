@@ -1,28 +1,84 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Asset Preview · Interactive gallery</title>
-<meta name="description" content="Try a project gallery, browse an Arctic expedition and simulate a background delivery from an agent.">
-<link rel="stylesheet" href="style.css">
-<script defer src="demo.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Try Asset Preview with a sample Arctic expedition. Browse projects, inspect images and send a sample to the inbox.">
+  <meta name="theme-color" content="#1e1e21">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Asset Preview · Web demo</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="demo.js"></script>
 </head>
 <body>
-<header><a href="./" class="brand"><svg viewBox="0 0 32 32" width="30" aria-hidden="true"><rect x="2" y="7" width="25" height="21" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 3h18q6 0 6 6v12M6 22l6-8 4 5 3-3 5 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>Asset Preview</a><nav><a href="https://github.com/RaresKeY/asset-preview">GitHub ↗</a><a class="download" href="https://github.com/RaresKeY/asset-preview/releases/latest">Download</a></nav></header>
-<main>
-<section class="intro"><div><small>Interactive demo</small><h1>Keep your work in view.</h1><p>Browse a bundle, then send a new render. The agent adds it to your inbox while your current preview stays in place.</p></div>
-<div class="actions"><button id="send">Send from agent ↗</button></div></section>
-<section class="app" aria-label="Simulated desktop viewer">
-<div class="bar"><button id="home">Overview</button><strong>Arctic expedition</strong><button id="bell" aria-expanded="false" aria-controls="inbox"><svg width="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 17h16l-2-4V9a6 6 0 00-12 0v4zM10 20q2 3 4 0"/></svg>Incoming <b id="count">0</b></button></div>
-<div id="inbox" hidden></div>
-<div id="stage"></div>
-<div class="status"><span id="status" role="status">Choose a collection to open Gallery.</span><button id="reset">Reset demo</button></div>
-</section>
-<section class="guide"><div><h2>Try it on your desktop</h2><p>Open Asset Preview, then run this command from a folder containing a render. Reuse its ID to update the same entry on the next pass.</p></div>
-<pre><code>asset-preview add rover.png --id rover \
-  --project expedition --group vehicles \
-  --group-label Vehicles --no-current</code></pre></section>
-</main>
-<footer>Local simulation with nine Omni Flow illustrations. Demo deliveries are silent. Desktop agent deliveries are quiet by default.</footer>
-</body></html>
+  <section id="loading" role="status">
+    <img width="48" height="48" src="icon.svg" alt="">
+    <strong>Asset Preview</strong>
+    <span id="message">Opening the sample library…</span>
+    <noscript>Enable JavaScript and WebAssembly to use this demo.</noscript>
+    <a href="https://github.com/RaresKeY/asset-preview">View on GitHub</a>
+  </section>
+  <div id="app" hidden>
+    <header>
+      <div class="brand"><img src="icon.svg" width="24" height="24" alt=""><strong>Asset Preview</strong><span>Demo</span></div>
+      <button id="sidebar" data-icon="sidebar" title="Toggle sidebar"></button>
+      <div id="navigation">
+        <button id="prev" data-icon="left" title="Previous preview (←)"></button>
+        <button id="next" data-icon="right" title="Next preview (→)"></button>
+        <button id="current" title="Jump to preview (Ctrl+K)"><span></span><i data-icon="down"></i></button>
+        <span id="position"></span>
+      </div>
+      <label id="find"><i data-icon="search"></i><input type="search" id="query" maxlength="100" placeholder="Search previews" aria-label="Search previews"></label>
+      <button id="search" title="Search previews (Ctrl+F)" data-icon="search"></button>
+      <nav id="modes" aria-label="Layout">
+        <button data-view="overview" title="Overview" data-icon="grid"></button>
+        <button data-view="gallery" title="Gallery" data-icon="gallery"></button>
+        <button data-view="single" title="Single" data-icon="single"></button>
+        <button data-view="projects" title="Projects" data-icon="folder"></button>
+      </nav>
+      <button id="inbox" title="Incoming previews" aria-expanded="false"><i data-icon="bell"></i><span></span></button>
+      <button id="send" title="Send a sample preview to the inbox"><i data-icon="plus"></i><span>Send sample</span></button>
+      <button id="menu" title="Application menu" aria-expanded="false" data-icon="menu"></button>
+    </header>
+    <main>
+      <aside id="library" aria-label="Library"></aside>
+      <aside id="film" aria-label="Gallery thumbnails">
+        <div class="bar">
+          <button class="filter" title="Filter projects"><i data-icon="folder"></i><span></span><i data-icon="down"></i></button>
+          <button id="incoming" title="Show incoming previews" data-icon="tray"></button>
+          <button id="new" title="Show new previews" data-icon="spark"></button>
+        </div>
+        <div id="strip"></div>
+      </aside>
+      <section id="collection">
+        <div class="toolbar">
+          <h1></h1><span id="count"></span>
+          <button id="group" title="Group by project"><i data-icon="folder"></i>Group</button>
+          <label id="size"><i data-icon="grid"></i><input type="range" aria-label="Thumbnail size" min="0" max="8" value="3"></label>
+        </div>
+        <div id="tiles"></div>
+      </section>
+      <section id="viewer" aria-label="Image viewer">
+        <div id="stage"><img id="picture" alt="" draggable="false"></div>
+        <footer>
+          <div class="metadata">WEBP <span id="resolution"></span></div>
+          <div class="zoom">
+            <button id="minus" title="Zoom out (−)" data-icon="minus"></button>
+            <button id="fit" title="Fit image (F)">Fit</button>
+            <button id="plus" title="Zoom in (+)" data-icon="plus"></button>
+          </div>
+          <button id="full" data-icon="full" title="Expand image"></button>
+          <button id="more" data-icon="more" title="Image options" aria-expanded="false"></button>
+        </footer>
+      </section>
+    </main>
+    <div id="popup" hidden></div>
+    <dialog id="jump" aria-label="Jump to preview">
+      <label><i data-icon="search"></i><input type="search" maxlength="100" aria-label="Jump to preview" placeholder="Jump to preview…" autofocus></label>
+      <div id="results"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </div>
+</body>
+</html>

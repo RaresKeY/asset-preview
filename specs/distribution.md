@@ -12,8 +12,9 @@ includes license notices and uses Qt deployment for the app and plugins. The
 CI job checks Cocoa, offscreen and SVG plugins and repeats the startup test
 from an install prefix containing spaces. Local ad-hoc signing does not
 produce a notarized release.
-The Pages workflow publishes only the self-contained site/ simulation.
-Its optional sound uses Web Audio after a user action. No agent connection is made.
+
+The Pages workflow builds the [web demo](web-demo.md) and publishes only its
+static output. It shares desktop C++ logic and cannot connect to agents.
 
 The Ubuntu 24.04 build image compiles FFmpeg 7.1.5 without GPL/nonfree components,
 libmpv 0.41.0 in LGPL mode, VTK 9.7.2, F3D 4.0.1 with native/Assimp 6.0.5 readers,

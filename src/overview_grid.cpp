@@ -1,5 +1,6 @@
 #include "chrome.h"
 #include "overview_grid.h"
+#include "preview_core.h"
 #include "thumbnail_queue.h"
 #include "project_identity.h"
 #include "theme.h"
@@ -17,7 +18,6 @@
 #include <QToolButton>
 #include <QTimer>
 #include <algorithm>
-#include <array>
 #include <tuple>
 
 namespace {
@@ -255,7 +255,7 @@ void OverviewGrid::applyItems(const QString& id,bool groups) {
         auto containsWords=[&](const QString& text) {
             return std::all_of(words.begin(),words.end(),[&](const QString& word) { return text.contains(word); });
         };
-        struct Match { std::tuple<int,bool,bool,bool,bool> rank; int index; };
+        struct Match { std::tuple<int,int> rank; int index; };
         QList<Match> matches;
         int groupStart=0;
         for (int i=0;i<allItems.size();++i) {
@@ -264,10 +264,8 @@ void OverviewGrid::applyItems(const QString& id,bool groups) {
             const auto name=item.label.toCaseFolded(), key=item.id.toCaseFolded();
             const auto identity=name+' '+key;
             const auto metadata=QStringList{item.path,item.kind,item.projectLabel,item.project,item.parentLabel,item.parent}.join(' ').toCaseFolded();
-            if (!containsWords(identity+' '+metadata)) continue;
-            // Keep project order, then prefer exact names/IDs, prefixes and identity-only matches.
-            matches.append({{groupStart,name!=searchPhrase && key!=searchPhrase,!name.startsWith(searchPhrase),
-                             !key.startsWith(searchPhrase),!containsWords(identity)},i});
+            const int rank=preview_core::searchRank(name,key,identity,identity+' '+metadata,searchPhrase,containsWords);
+            if (rank>=0) matches.append({{groupStart,rank},i});
         }
         std::stable_sort(matches.begin(),matches.end(),[](const Match& a,const Match& b) { return a.rank<b.rank; });
         next.reserve(matches.size());
@@ -352,7 +350,7 @@ void OverviewGrid::setCompact(bool value) {
     reflow(anchor); syncDemand();
 }
 void OverviewGrid::reflow(const ScrollAnchor& anchor) {
-    const int Gap=compact?8:thumbnailStep<2?10 : ::Gap;
+    const int Gap=preview_core::tileGap(thumbnailStep,compact);
     // A library of standalone project covers can share a row without
     // detaching a heading from any of its siblings.
     if(reflowing)return;
@@ -360,7 +358,6 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
         std::all_of(items.cbegin(),items.cend(),[](const Item& item) {
             return item.bundleSize>0 && item.parent.isEmpty();
         });
-    const int tileWidth=compact?170:std::array{120,144,170,190,240,284,340,404,480}[thumbnailStep];
     const int headingHeight=compact?26:HeadingIconSize+2*HeadingInset;
     const QScopedValueRollback guard(reflowing,true);
     QHash<QString,int> preservedSlots;
@@ -383,11 +380,8 @@ void OverviewGrid::reflow(const ScrollAnchor& anchor) {
     QSize extent;
     do {
         extent=viewport()->size();
-        int cols=std::max(1,(extent.width()-Gap)/(tileWidth+Gap));
-        // Keep two candidates side by side while both fit the small tile size.
-        if (selectionOnly && extent.width()>=2*144+3*Gap) cols=std::max(2,cols);
-        if(projectCards && items.size()<cols && extent.width()<=items.size()*500)
-            cols=int(items.size());
+        const int cols=preview_core::overviewColumns(extent.width(),thumbnailStep,compact,selectionOnly,
+                                                     projectCards ? int(items.size()) : 0);
         const int available=std::max(cols,extent.width()-Gap*(cols+1));
         const int TileHeight=(compact || projectCards?FilmCaptionHeight:CaptionHeight)+
             std::clamp(qRound((available/cols-6)*(compact?.45:.56)),60,compact && incomingOnly?62:320)+(bundled?10:3);

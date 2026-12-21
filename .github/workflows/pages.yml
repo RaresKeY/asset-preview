@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'icon.svg', 'src/preview_core.h', 'src/web_demo.cpp', 'tools/build_demo.py', '.github/workflows/pages.yml']
 permissions:
   contents: read
 concurrency:
@@ -14,10 +14,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: node --check site/demo.js
+      - name: Build the sample library and shared C++ viewer
+        run: |
+          python3 tools/build_demo.py build/web
+          sha256sum build/web/*.{html,wasm,js,css,svg} build/web/art/*.webp
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: build/web
   deploy:
     needs: build
     runs-on: ubuntu-24.04
