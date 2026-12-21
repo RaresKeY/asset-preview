@@ -74,6 +74,7 @@ private:
     void setItemKey(int index,const QString& nextKey);
     QString findJobOwner(const QString& key,const QString& preferredId,bool isRender,bool wasForeground,bool& outForeground) const;
     void reconcileInFlight();
+    int pendingVisibleAlias(const QString& key,const QString& owner) const;
     QString resolveCompletionOwner(const QString& key,const QString& preferredId,bool isRender,
         QSize& outBound,bool& outForeground);
     void rebuildFrontOrder();

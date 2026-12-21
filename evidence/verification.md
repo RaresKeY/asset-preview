@@ -2,6 +2,13 @@
 
 ## Platform checks · December 21, 2026
 
+The thumbnail queue reproduced redundant worker creation when switching to
+an alias before its key was known. Six repeat runs and the standard queue test
+kept the child PID for matching keys, replaced it for different settings and
+rejected stale output. Two native Overview checks covered navigation and
+foreground input preemption. The macOS loader trace showed one copy of the
+Brotli common library inside the staged app's Frameworks directory.
+
 The selection service previously missed an externally saved decision on the
 fifth local run. With the directory and file watches active before the read,
 25 consecutive runs passed creation, atomic replacement, incomplete writes,

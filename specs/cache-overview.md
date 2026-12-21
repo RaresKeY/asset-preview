@@ -295,6 +295,11 @@ Overview stays in the top-level raster backing store under the
 The scheduler indexes registration IDs and shared keys separately. An
 in-flight job can transfer to another eligible alias of the same key without
 starting a second decoder. Completion checks current ownership before publishing.
+If navigation happens between preparation slices, a visible item with the same
+path, kind and thumbnail dimensions can keep a foreground renderer alive until
+its key is prepared. Only a full key match transfers ownership or permits
+publication. Completion also validates that key when it beats the next slice.
+Hiding or removing the source still cancels the worker immediately.
 Front demand and four background buckets retain their ordering between slices.
 Each background bucket has independent preparation and completion cursors.
 A demand change invalidates the relevant order. A reentrant change during

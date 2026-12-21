@@ -149,6 +149,22 @@ QString ThumbnailQueue::findJobOwner(const QString& key,const QString& preferred
     if (!backgroundMatch.isEmpty()) { outForeground=false; return backgroundMatch; }
     return {};
 }
+int ThumbnailQueue::pendingVisibleAlias(const QString& key,const QString& owner) const {
+    if (!enabled || visibleSet.contains(owner)) return -1;
+    const int previous=indexById.value(owner,-1);
+    if (previous<0 || states[previous].key!=key) return -1;
+    const auto& source=items[previous];
+    for (const auto& id:visible) {
+        const int idx=indexById.value(id,-1);
+        if (idx<0 || excluded.contains(id)) continue;
+        const auto& state=states[idx];
+        if (state.hydrated && !state.dirty) continue;
+        const auto& candidate=items[idx];
+        if (candidate.path==source.path && candidate.kind==source.kind && candidate.bound()==source.bound())
+            return idx;
+    }
+    return -1;
+}
 void ThumbnailQueue::reconcileInFlight() {
     for (auto& job:decodes) {
         if (job.cancelled->load(std::memory_order_relaxed)) continue;
@@ -160,8 +176,10 @@ void ThumbnailQueue::reconcileInFlight() {
     if (process && !cancelled) {
         bool fg=false;
         const auto owner=findJobOwner(renderKey,renderId,true,renderForeground,fg);
-        if (owner.isEmpty()) cancelRender(false);
-        else { renderId=owner; renderForeground=fg; }
+        if (!owner.isEmpty()) { renderId=owner; renderForeground=fg; }
+        // A preparation slice can yield between two aliases. Keep the child
+        // until the visible candidate's full key is known, without doing I/O here.
+        else if (!renderForeground || pendingVisibleAlias(renderKey,renderId)<0) cancelRender(false);
     }
 }
 QString ThumbnailQueue::resolveCompletionOwner(const QString& key,const QString& preferredId,bool isRender,
@@ -184,6 +202,9 @@ QString ThumbnailQueue::resolveCompletionOwner(const QString& key,const QString&
         if (id!=preferredId && !excluded.contains(id) && visibleSet.contains(id))
             candidates.append(idx);
     }
+    // The child can also finish before the next scheduled preparation slice.
+    const int pending=isRender ? pendingVisibleAlias(key,preferredId) : -1;
+    if (pending>=0 && !candidates.contains(pending)) candidates.append(pending);
     if (backgroundAllowed()) {
         for (int idx:indices) {
             const auto& id=items[idx].id;
@@ -198,6 +219,10 @@ QString ThumbnailQueue::resolveCompletionOwner(const QString& key,const QString&
         const QString currentKey=keyFor(item.id);
         if (!enabled || stateGeneration!=gen) return {};
         if (currentKey==key) {
+            if (idx==pending) {
+                setItemKey(idx,key);
+                syncProtectedThumbnails();
+            }
             outBound=item.bound();
             outForeground=visibleSet.contains(item.id);
             return item.id;
@@ -209,7 +234,6 @@ QString ThumbnailQueue::resolveCompletionOwner(const QString& key,const QString&
         backDoneCursor={};
         backPrepCursor={};
     }
-    (void)isRender;
     return {};
 }
 void ThumbnailQueue::setItems(const QList<Item>& next) {
@@ -451,7 +475,7 @@ void ThumbnailQueue::work() {
             states[size_t(idx)].dirty=false;
             states[size_t(idx)].hydrated=true;
             if (front && !key.isEmpty() && !protectedKeys.contains(key)) syncProtectedThumbnails();
-            if (key!=old) {
+            if (key!=old || (process && renderForeground && !visibleSet.contains(renderId))) {
                 reconcileInFlight();
                 if (front && !old.isEmpty()) syncProtectedThumbnails();
             }

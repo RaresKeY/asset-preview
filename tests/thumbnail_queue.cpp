@@ -8,14 +8,15 @@
 #include <QThread>
 #include <QTimer>
 #include <iostream>
+#include <source_location>
 #include <stdexcept>
 
 static void require(bool ok,const char* message) { if(!ok)throw std::runtime_error(message); }
 static void settle(int ms) { QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec(); }
-template<class F> static void until(F condition,int limit=4000) {
+template<class F> static void until(F condition,int limit=4000,std::source_location where=std::source_location::current()) {
     QElapsedTimer clock; clock.start();
     while(!condition() && clock.elapsed()<limit)settle(2);
-    require(condition(),"Queue condition timed out");
+    if (!condition()) throw std::runtime_error("Queue condition timed out at line "+std::to_string(where.line()));
 }
 int main(int argc,char** argv) {
     if(argc>1 && QString::fromLocal8Bit(argv[1])=="--thumbnail-job") {
@@ -191,8 +192,7 @@ int main(int argc,char** argv) {
         until([&] { return queue.metrics()["worker_id"].toString()=="m1" && queue.metrics()["worker_pid"].toDouble()>0; });
         const auto transferPid=queue.metrics()["worker_pid"].toDouble();
         queue.demand({"m2"}, {}, {}, true, false);
-        settle(40);
-        require(queue.metrics()["worker_id"].toString()=="m2","Render ownership did not transfer to surviving visible alias");
+        until([&] { return queue.metrics()["worker_id"].toString()=="m2"; });
         require(queue.metrics()["worker_pid"].toDouble()==transferPid,"Surviving visible alias needlessly restarted the render child");
         {
             QFile gate(releaseTransfer);
@@ -202,6 +202,28 @@ int main(int argc,char** argv) {
         require(!cache.peekThumbnail("shared-model-render").isNull(),"Transferred alias render did not publish");
         require(notifiedIds.contains("m2"),"Transferred alias was not notified on publication");
         queue.changed={};
+
+        // Force navigation before the next alias has ever had its key prepared.
+        // A shared path alone must not authorize publication under different settings.
+        for (bool sameKey:{true,false}) {
+            queue.demand({}, {}, {}, false, false); cache.clear(true);
+            const auto gatePath=root.filePath(sameKey?"cold-match":"cold-mismatch");
+            identities["m1"]=sameKey?"first-cold":"second-cold";
+            identities["m2"]=sameKey?identities["m1"]:QStringLiteral("different-settings");
+            queue.configFor=[gatePath](const QString&) {
+                return QJsonObject{{"kind","model"},{"release",gatePath}};
+            };
+            queue.demand({"m1"}, {}, {}, true, false);
+            until([&] { return queue.metrics()["worker_pid"].toDouble()>0; });
+            const auto pid=queue.metrics()["worker_pid"].toDouble();
+            queue.demand({"m2"}, {}, {}, true, false);
+            until([&] { return queue.metrics()["worker_id"].toString()=="m2" && queue.metrics()["worker_pid"].toDouble()>0; });
+            require((queue.metrics()["worker_pid"].toDouble()==pid)==sameKey,"Unprepared alias did not respect the complete render key");
+            { QFile gate(gatePath); require(gate.open(QIODevice::WriteOnly),"Cannot release alias gate"); }
+            until([&] { return !queue.metrics()["worker_active"].toBool(); });
+            require(!cache.peekThumbnail(identities["m2"]).isNull(),"New visible alias did not receive its thumbnail");
+            if (!sameKey) require(cache.peekThumbnail(identities["m1"]).isNull(),"Previous settings leaked a stale thumbnail");
+        }
 
         // Regression 2: Background-to-foreground promotion prevents false
         // preemption by another visible content item ordered ahead of it.
