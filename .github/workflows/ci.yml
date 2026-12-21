@@ -81,7 +81,8 @@ jobs:
           python3 bin/asset-preview capabilities
           python3 tests/desktop_startup.py "$app/MacOS/Asset Preview" --profile core
           stage="$RUNNER_TEMP/Asset Preview Stage"
-          cmake --install build --prefix "$stage"
+          cmake --install build --prefix "$stage" 2>&1 | tee "$RUNNER_TEMP/deploy.log"
+          if grep -F 'Cannot resolve rpath' "$RUNNER_TEMP/deploy.log"; then exit 1; fi
           staged="$stage/Asset Preview.app/Contents"
           test -d "$staged/Frameworks/QtCore.framework"
           test -s "$staged/PlugIns/platforms/libqcocoa.dylib"
@@ -93,6 +94,10 @@ jobs:
             grep -F '@executable_path/../Frameworks/libmd4c.dylib' "$RUNNER_TEMP/linked.txt"
             test -s "$staged/Frameworks/libmd4c.dylib"
           fi
+          env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH DYLD_PRINT_LIBRARIES=1 \
+            "$staged/MacOS/Asset Preview" --check-backends > "$RUNNER_TEMP/loaded.txt" 2>&1
+          if grep 'libbrotlicommon' "$RUNNER_TEMP/loaded.txt" | grep -vF 'Asset Preview.app/Contents/'; then exit 1; fi
+          grep 'libbrotli' "$RUNNER_TEMP/loaded.txt" || true
           env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
             python3 tests/desktop_startup.py "$staged/MacOS/Asset Preview" --profile core
           cmake -S . -B touch -DCMAKE_PREFIX_PATH="$prefix" \

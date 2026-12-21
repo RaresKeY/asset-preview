@@ -10,8 +10,9 @@ With Qt 6.5 or newer, the macOS core install target stages a separate developer
 bundle. It redirects a dynamic MD4C dependency to a local copy in Frameworks,
 includes license notices and uses Qt deployment for the app and plugins. The
 CI job checks Cocoa, offscreen and SVG plugins and repeats the startup test
-from an install prefix containing spaces. On Qt 6.7 and later, deployment adds
-the detected Brotli library directory to macdeployqt's search path. The touch
+from an install prefix containing spaces. If the Homebrew Brotli decoder references
+its common library via `@rpath`, stage the exact filename in `Contents/lib`.
+CI rejects unresolved install paths and loading that library outside the app. The touch
 build sets `Qt6Svg_DIR` for Homebrew's separate SVG prefix. Local ad-hoc signing does not
 produce a notarized release.
 

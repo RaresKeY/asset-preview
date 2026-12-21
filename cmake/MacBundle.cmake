@@ -26,14 +26,21 @@ foreach(plugin IN ITEMS QOffscreenIntegrationPlugin QSvgPlugin QSvgIconPlugin)
         string(APPEND extra_modules " \"${directory}/$<TARGET_FILE_NAME:Qt6::${plugin}>\"")
     endif()
 endforeach()
-# Homebrew's Brotli decoder loads its sibling via @rpath. macdeployqt may
-# otherwise search only the app's lib directory when it scans the decoder.
-set(extra_search "")
-if(Qt6_VERSION VERSION_GREATER_EQUAL 6.7)
-    find_library(BROTLI_COMMON_LIBRARY NAMES brotlicommon)
-    if(BROTLI_COMMON_LIBRARY)
-        get_filename_component(brotli_dir "${BROTLI_COMMON_LIBRARY}" DIRECTORY)
-        set(extra_search "DEPLOY_TOOL_OPTIONS \"-libpath=${brotli_dir}\"")
+# The Homebrew decoder resolves its sibling at @loader_path/../lib. After
+# deployment the loader is in Contents/Frameworks, so stage that exact name
+# before macdeployqt walks the decoder's @rpath dependencies and signs the app.
+find_library(BROTLI_DECODER_LIBRARY NAMES brotlidec)
+if(BROTLI_DECODER_LIBRARY MATCHES "\\.dylib$")
+    execute_process(COMMAND otool -L "${BROTLI_DECODER_LIBRARY}"
+        OUTPUT_VARIABLE decoder_links COMMAND_ERROR_IS_FATAL ANY)
+    if(decoder_links MATCHES "@rpath/(libbrotlicommon(\\.[0-9]+)*\\.dylib)")
+        set(common_name "${CMAKE_MATCH_1}")
+        file(REAL_PATH "${BROTLI_DECODER_LIBRARY}" decoder)
+        get_filename_component(brotli_dir "${decoder}" DIRECTORY)
+        file(REAL_PATH "${brotli_dir}/${common_name}" common)
+        install(FILES "${common}" DESTINATION "${contents}/lib" RENAME "${common_name}")
+        install(FILES "${brotli_dir}/../LICENSE" DESTINATION "${contents}/Resources"
+            RENAME LICENSE.brotli OPTIONAL)
     endif()
 endif()
 qt6_generate_deploy_script(
@@ -43,7 +50,6 @@ qt6_generate_deploy_script(
 qt6_deploy_runtime_dependencies(
     EXECUTABLE \"$<TARGET_FILE_NAME:asset-preview-server>.app\"
     ADDITIONAL_MODULES${extra_modules}
-    ${extra_search}
 )
 ")
 install(SCRIPT "${deploy_script}")
